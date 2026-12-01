@@ -1,0 +1,540 @@
+// Logistics: procurement, deliveries, unloading, crane lift planning, rigging,
+// concrete pours (pump + mixers + crew) and parking.
+import type { World } from './world.ts';
+import type { Task } from './tasks.ts';
+import type { Store } from './inventory.ts';
+import { MATERIALS, type Material, DELIVERY_SIZE, MATERIAL_COST, MIXER_CAPACITY, PUMP_RATE, CONCRETE_COST_M3, MATERIAL_LABEL } from './config.ts';
+import { PAD_SIZE, zoneById } from './layout.ts';
+import { F, WPS, type WP } from './building.ts';
+import { Flatbed, Mixer, PumpTruck, Forklift } from './agents/trucks.ts';
+import type { Vehicle } from './vehicle.ts';
+import type { Entity } from './entity.ts';
+import { DumpTruck } from './agents/earthmovers.ts';
+import type { Worker } from './agents/worker.ts';
+import { craneLanding, handLanding, liftLandingsOpen } from './landing.ts';
+
+export interface PourJob {
+  id: number; wp: number; b: string; station: string; mixStation: string;
+  elems: number[]; cur: number; need: number; ordered: number; poured: number;
+  pump: number; pumpReady: boolean; mixers: number[]; crewTasks: number[];
+  state: 'waitPump' | 'active' | 'done'; lastDispatch: number; waitReason: string; lvl: number;
+  blinding?: boolean;
+}
+export interface Demand { store: string; mat: Material; units: number; prio: number }
+
+const LIFT_CAP: Record<Material, number> = { rebar: 6, formwork: 8, facade: 4, mep: 4, blocks: 4 };
+
+export class Logistics {
+  jobs: Record<number, PourJob> = {};
+  nextJob = 1;
+  demands: Demand[] = [];
+  lastOrderT: Record<string, number> = {};
+
+  // ------------------------------------------------------------------ helpers
+  zonePose(id: string) { const z = zoneById.get(id); return z ? { ...z.pose } : null; }
+
+  // ------------------------------------------------------------------ main update (2 Hz)
+  update(w: World) {
+    this.procure(w);
+    this.spawnDeliveries(w);
+    this.planUnloads(w);
+    this.planLifts(w);
+    this.planTransfers(w);
+    this.dispatchMixers(w);
+  }
+
+  // ------------------------------------------------------------------ procurement
+  procure(w: World) {
+    if (!w.settings.autoProcure) return;
+    for (const m of MATERIALS) {
+      const cap = w.inv.yardCap(m);
+      const have = w.inv.yardStock(m) + w.inv.inTransit(m);
+      const reorder = cap * w.settings.reorder[m];
+      // demand-aware: also order when total open demand exceeds stock
+      const dem = this.demands.filter((d) => d.mat === m).reduce((a, d) => a + d.units, 0);
+      if ((have < reorder || (dem > w.inv.yardStock(m) && have < cap)) && w.inv.yardFree(m) - w.inv.inTransit(m) >= DELIVERY_SIZE[m] * 0.6) {
+        if (w.gm - (this.lastOrderT[m] ?? -999) < 60) continue;
+        if (w.inv.orders.filter((o) => o.state !== 'done').length >= 3) break;
+        this.order(w, m, DELIVERY_SIZE[m], true);
+      }
+    }
+  }
+  order(w: World, m: Material, units: number, auto: boolean): boolean {
+    const cost = MATERIAL_COST[m] * units;
+    if (w.inv.budget < cost) { if (auto) w.stats.flag('budget'); return false; }
+    w.inv.pay(w.gm, cost, 'material');
+    const lead = 35 + w.rng.range(0, 40);
+    w.inv.orders.push({ id: w.inv.nextOrder++, material: m, units, eta: w.gm + lead, truck: 0, state: 'scheduled', auto });
+    this.lastOrderT[m] = w.gm;
+    w.log(`${auto ? '自動' : ''}訂購 ${MATERIAL_LABEL[m]} ${units}`, 'order');
+    return true;
+  }
+  spawnDeliveries(w: World) {
+    for (const o of w.inv.orders) {
+      if (o.state !== 'scheduled' || w.gm < o.eta) continue;
+      if (!w.isDeliveryTime()) continue;
+      const f = new Flatbed();
+      f.mat = o.material; f.units = o.units; f.order = o.id;
+      const ql = (k: string) => { const l = w.locks.get('z:' + k, 1); return l.holders.length + l.queue.length + w.list.filter((e) => e instanceof Flatbed && (e as Flatbed).bay === k && (e as Flatbed).phase === 'toSite').length; };
+      // the supplier holds the truck back until a bay is free: a queue inside the gate blocks the mixers
+      if (Math.min(ql('unload'), ql('unload2')) > 0) { w.stats.flag('bayFull'); break; }
+      f.bay = ql('unload') <= ql('unload2') ? 'unload' : 'unload2';
+      f.name = `材料車 #${o.id}（${MATERIAL_LABEL[o.material]}）`;
+      w.add(f);
+      f.spawnAt(w, 'WN');
+      o.truck = f.id; o.state = 'enroute';
+    }
+  }
+  onFlatbedArrived(f: Flatbed) { void f; }
+  flatbedWait(f: Flatbed) { return f.units > 0 ? 'unloading' : ''; }
+
+  // ------------------------------------------------------------------ unloading
+  planUnloads(w: World) {
+    for (const e of w.list) {
+      if (!(e instanceof Flatbed) || e.phase !== 'unloading' || (!e.tanker && (e.gate < 1 || e.strapRelease < 1))) continue;
+      const committed = w.tasks.list().filter((t) => (t.type === 'unload' && t.d.truck === e.id) || (t.type === 'lift' && t.d.from.type === 'truck' && t.d.from.id === e.id)).reduce((a, t) => a + t.d.units, 0);
+      let left = e.units - committed;
+      let slot = w.tasks.countBy((t) => t.type === 'unload' && t.d.truck === e.id);
+      while (left > 0.01) {
+        const pad = this.padWithSpace(w, e.mat);
+        if (!pad) { w.stats.flag('yardFull'); e.wait = 'yardFull'; break; }
+        const u = Math.min(left, e.mat === 'rebar' ? LIFT_CAP.rebar : 2, w.inv.space(pad, e.mat));
+        pad.inbound[e.mat] += u;
+        const useCrane = e.mat === 'rebar' || !w.list.some((x) => x.kind === 'forklift' && x.active);
+        if (useCrane) {
+          w.tasks.add(w, { type: 'lift', prio: 6, kinds: ['towerCrane', 'mobileCrane'], x: e.x, z: e.z, zone: 'yard', b: '', label: `卸貨吊運 ${MATERIAL_LABEL[e.mat]}`, d: { from: { type: 'truck', id: e.id }, to: { type: 'store', id: pad.id }, mat: e.mat, units: u, unload: true } });
+        } else {
+          w.tasks.add(w, { type: 'unload', prio: 6, kinds: ['forklift'], x: e.x, z: e.z, zone: 'yard', b: '', label: `卸貨 ${MATERIAL_LABEL[e.mat]}`, d: { truck: e.id, to: pad.id, mat: e.mat, units: u, slot: slot++ } });
+        }
+        left -= u;
+      }
+    }
+  }
+  padWithSpace(w: World, m: Material): Store | null {
+    let best: Store | null = null, bs = 0;
+    for (const p of w.inv.pads(m)) { const s = w.inv.space(p, m); if (s > bs) { bs = s; best = p; } }
+    return bs >= 0.99 ? best : null;
+  }
+  /** Forklift lifts `n` units (the top of the last stack) off the truck or store of task t. */
+  forkPick(t: Task, n: number): number {
+    const w = this.w!;
+    if (t.type === 'unload') {
+      const f = w.ent(t.d.truck) as Flatbed | undefined;
+      const u = f ? Math.min(f.units, n) : 0;
+      if (f) f.units -= u;
+      return u;
+    }
+    const s = w.inv.stores[t.d.from];
+    s.reserved[t.d.mat as Material] -= t.d.units;
+    return w.inv.take(s, t.d.mat, Math.min(n, t.d.units));
+  }
+  forkPlace(t: Task, units: number) {
+    const w = this.w!;
+    const s = w.inv.stores[t.d.to];
+    s.inbound[t.d.mat as Material] = Math.max(0, s.inbound[t.d.mat as Material] - t.d.units);
+    w.inv.put(s, t.d.mat, units);
+    w.stats.count('forkMoves');
+  }
+  w: World | null = null;
+
+  // ------------------------------------------------------------------ staging lifts
+  setDemands(d: Demand[]) { this.demands = d; }
+  /** Stores holding at least half a unit of `m` to spare: yard pads, and floors with more than their own unfinished
+   *  work will use (and no open demand there). */
+  sources(w: World, m: Material, exclude: string, ear: Map<string, number>): Store[] {
+    const out: Store[] = [];
+    for (const k in w.inv.stores) {
+      const s = w.inv.stores[k];
+      if (s.id === exclude) continue;
+      if (this.spare(w, s, m, ear) < 0.5) continue;
+      if (s.kind === 'stage' && this.demands.some((d) => d.store === s.id && d.mat === m)) continue;
+      out.push(s);
+    }
+    return out;
+  }
+  /**
+   * Facade panels on each floor still set aside for that floor's own unfinished facade (`stageId|facade`): they were
+   * craned in before the deck above closed (Construction.preloadFor) and wait there for the fixers, so they are not
+   * surplus to hand on to another floor. Derived from the work packages every pass, never stored.
+   */
+  earmarks(w: World): Map<string, number> {
+    const ear = new Map<string, number>();
+    for (const b of w.buildings) for (const id of b.wps) {
+      const wp = w.wps[id], spec = WPS[wp.kind];
+      if (wp.state === 'done' || spec.mat !== 'facade') continue;
+      for (let k = 0; k < wp.items.length; k++) {
+        if (wp.claim[k] !== 0) continue;
+        const e = b.elems[wp.items[k]];
+        const key = `stg:${b.id}:${w.construction.standLevel(b, wp, e)}|${spec.mat}`;
+        ear.set(key, (ear.get(key) ?? 0) + spec.amt(e));
+      }
+    }
+    return ear;
+  }
+  /** What can be taken from a store: everything unreserved on a yard pad, only the surplus on a floor. */
+  spare(w: World, s: Store, m: Material, ear: Map<string, number>): number {
+    const a = w.inv.available(s, m);
+    return s.kind === 'stage' ? a - (ear.get(`${s.id}|${m}`) ?? 0) : a;
+  }
+  craneCanReach(w: World, a: { x: number; z: number }, b: { x: number; z: number }): boolean {
+    for (const e of w.list) {
+      if (e.kind === 'towerCrane') { const c = e as any; if (c.reach(a) && c.reach(b)) return true; }
+      if (e.kind === 'mobileCrane' && (e.state === 'ready' || e.state === 'setup')) { const c = e as any; if (c.reach(a) && c.reach(b)) return true; }
+    }
+    return false;
+  }
+  /**
+   * Material to the floors. A crane only lands on (or picks from) a floor landing with open sky above it
+   * (src/sim/landing.ts). What a floor needs after the deck above has closed over it is craned in beforehand
+   * (Construction.preloadFor); hand carrying through the hoist / stairs covers the rest — stripped formwork turned over
+   * to the working deck or back to the yard, and whatever did not make it in before the landing closed.
+   */
+  planLifts(w: World) {
+    // lifts still waiting for a crane whose floor landing has since closed over (or is about to): hand delivery
+    // takes over on the next pass
+    for (const t of w.tasks.list()) if (t.type === 'lift' && t.state === 'pending' && !t.d.unload && !liftLandingsOpen(w, t)) this.liftFailed(t);
+    const ear = this.earmarks(w);
+    const spare = (s: Store, m: Material) => this.spare(w, s, m, ear);
+    const open = w.tasks.countBy((t) => t.type === 'lift' && !t.d.unload);
+    let made = 0;
+    /** Crane lifts from `srcs` (in order) into `st`; returns the need still uncovered. */
+    const byCrane = (st: Store, m: Material, need: number, prio: number, srcs: Store[]): number => {
+      for (const src of srcs) {
+        while (need > 1e-6 && made < 6 && open <= 10) {
+          const space = st.cap - w.inv.total(st) - w.inv.totalIn(st);
+          if (space < 0.5) return need;
+          const u = Math.min(LIFT_CAP[m], Math.ceil(need * 2) / 2, spare(src, m), space);
+          if (u < 0.25) break;
+          src.reserved[m] += u; st.inbound[m] += u;
+          w.tasks.add(w, { type: 'lift', prio, kinds: ['towerCrane', 'mobileCrane'], x: src.x, z: src.z, zone: st.b, b: st.b, label: `吊運 ${MATERIAL_LABEL[m]} → ${w.storeLabel(st)}`, d: { from: { type: 'store', id: src.id }, to: { type: 'store', id: st.id }, mat: m, units: u } });
+          need -= u; made++;
+        }
+      }
+      return need;
+    };
+    const sorted = [...this.demands].sort((a, b) => b.prio - a.prio);
+    for (const d of sorted) {
+      const st = w.inv.stores[d.store]; if (!st) continue;
+      if (!handLanding(w, st)) continue;   // no floor under that landing yet
+      const m = d.mat;
+      let need = d.units - st.stock[m] - st.inbound[m];
+      if (need <= 1e-6) continue;          // any shortfall (a 0.05 cut-off deadlocked on float residue)
+      const pads = w.inv.pads(m).filter((p) => w.inv.available(p, m) >= 0.5).sort((a, b) => w.inv.available(b, m) - w.inv.available(a, m));
+      if (m === 'mep' || m === 'blocks') {
+        // light materials are always hand-carried via the hoist / stairs
+        if (!pads.length) { w.stats.flag('yardEmpty'); continue; }
+        this.planCarries(w, st, m, need, d.prio, 2, pads, ear);
+        continue;
+      }
+      // surplus on this building's other floors, nearest floor first
+      const floors = this.sources(w, m, st.id, ear).filter((s) => s.kind === 'stage' && s.b === st.b && handLanding(w, s))
+        .sort((a, b) => Math.abs(a.level - st.level) - Math.abs(b.level - st.level) || (a.id < b.id ? -1 : 1));
+      if (!craneLanding(w, st)) {
+        // a floor closed over by the deck above, short of what was craned in before: the rest comes by hand
+        if (!floors.length && !pads.length) { w.stats.flag(m === 'formwork' ? 'formwork' : 'yardEmpty'); continue; }
+        this.planCarries(w, st, m, need, d.prio, 3, [...floors, ...pads], ear);
+        continue;
+      }
+      const crane = this.sources(w, m, st.id, ear).filter((s) => craneLanding(w, s) && this.craneCanReach(w, s, st));
+      crane.sort((a, b) => Math.hypot(a.x - st.x, a.z - st.z) - Math.hypot(b.x - st.x, b.z - st.z));
+      const closed = floors.filter((s) => !craneLanding(w, s));
+      if (!crane.length && !closed.length) { w.stats.flag(m === 'formwork' ? 'formwork' : 'yardEmpty'); continue; }
+      // surplus on open floors by crane, surplus turned over by hand from closed floors (a few carriers at a time),
+      // the rest from the yard by crane
+      need = byCrane(st, m, need, d.prio, crane.filter((s) => s.kind === 'stage'));
+      need = this.planCarries(w, st, m, need, d.prio, 3, closed, ear);
+      byCrane(st, m, need, d.prio, crane.filter((s) => s.kind !== 'stage'));
+    }
+    // surplus formwork on finished floors goes back to the yard (and from there on to the other buildings): by crane
+    // from an open landing when nothing needs formwork; by hand from a closed floor once its own building has no more
+    // formwork work, or when the yard has run dry while another building waits for formwork
+    const fwDemand = this.demands.filter((d) => d.mat === 'formwork');
+    const fwLeft = new Set<string>();
+    for (const b of w.buildings) if (b.wps.some((id) => w.wps[id].state !== 'done' && WPS[w.wps[id].kind].mat === 'formwork')) fwLeft.add(b.id);
+    const yardDry = w.inv.pads('formwork').reduce((a, p) => a + w.inv.available(p, 'formwork'), 0) < 1;
+    let returned = false;
+    for (const k in w.inv.stores) {
+      const s = w.inv.stores[k];
+      if (s.kind !== 'stage' || spare(s, 'formwork') < 1 || !handLanding(w, s)) continue;
+      const pad = this.padWithSpace(w, 'formwork');
+      if (!pad) break;
+      if (!craneLanding(w, s)) {
+        if (fwLeft.has(s.b) && !(yardDry && fwDemand.some((d) => w.inv.stores[d.store]?.b !== s.b))) continue;
+        if (w.tasks.countBy((t) => t.type === 'carry' && t.d.from === s.id) >= 2) continue;
+        this.planCarries(w, pad, 'formwork', spare(s, 'formwork'), 1, 4, [s], ear);
+        continue;
+      }
+      if (returned || made > 0 || open >= 4 || fwDemand.length || !this.craneCanReach(w, s, pad)) continue;
+      const u = Math.min(2, spare(s, 'formwork'), w.inv.space(pad, 'formwork'));
+      if (u < 1) continue;
+      s.reserved.formwork += u; pad.inbound.formwork += u;
+      w.tasks.add(w, { type: 'lift', prio: 1, kinds: ['towerCrane', 'mobileCrane'], x: s.x, z: s.z, zone: s.b, b: s.b, label: `模板回收 → 材料場`, d: { from: { type: 'store', id: s.id }, to: { type: 'store', id: pad.id }, mat: 'formwork', units: u } });
+      returned = true;
+    }
+  }
+  /**
+   * Hand deliveries — a laborer per unit, through the hoist / stairs — from `srcs` (in order) into `st`, with at most
+   * `max` carries to `st` under way at once. Returns the need still uncovered.
+   */
+  planCarries(w: World, st: Store, m: Material, need: number, prio: number, max: number, srcs: Store[], ear: Map<string, number>): number {
+    let open = w.tasks.countBy((t) => t.type === 'carry' && t.d.to === st.id);
+    for (const src of srcs) {
+      while (need > 1e-6 && open < max) {
+        const u = Math.min(1, Math.ceil(need * 2) / 2, this.spare(w, src, m, ear), w.inv.space(st, m));
+        if (u < 0.25) break;
+        src.reserved[m] += u; st.inbound[m] += u;
+        const b = src.kind === 'stage' ? src.b : st.b;
+        w.tasks.add(w, { type: 'carry', prio: prio - 0.5, kinds: ['worker'], trade: 'laborer', x: src.x, z: src.z, y: src.kind === 'stage' ? src.y : 0, zone: b, b, label: `搬運 ${MATERIAL_LABEL[m]} → ${w.storeLabel(st)}`, d: { from: src.id, to: st.id, mat: m, units: u } });
+        need -= u; open++;
+      }
+      if (need <= 1e-6 || open >= max) break;
+    }
+    return need;
+  }
+  /** Forklift transfers yard → laydown B (only when a mobile crane serves B). */
+  planTransfers(w: World) {
+    const mc = w.list.find((e) => e.kind === 'mobileCrane' && e.assignZone === 'B');
+    if (!mc) return;
+    for (const lay of w.inv.pads(undefined, 'laydown')) {
+      const m = lay.material as Material;
+      const want = this.demands.filter((d) => d.mat === m && w.inv.stores[d.store]?.b === 'B').reduce((a, d) => a + d.units, 0);
+      if (want <= 0) continue;
+      const have = lay.stock[m] + lay.inbound[m];
+      if (have >= Math.min(lay.cap, want)) continue;
+      if (w.tasks.countBy((t) => t.type === 'transfer' && t.d.to === lay.id) >= 2) continue;
+      const src = w.inv.pads(m).filter((p) => w.inv.available(p, m) >= 1).sort((a, b) => w.inv.available(b, m) - w.inv.available(a, m))[0];
+      if (!src) continue;
+      const u = Math.min(2, w.inv.available(src, m), w.inv.space(lay, m));
+      if (u < 1) continue;
+      src.reserved[m] += u; lay.inbound[m] += u;
+      w.tasks.add(w, { type: 'transfer', prio: 3, kinds: ['forklift'], x: src.x, z: src.z, zone: 'yard', b: 'B', label: `轉運 ${MATERIAL_LABEL[m]} → 轉運區B`, d: { from: src.id, to: lay.id, mat: m, units: u } });
+    }
+  }
+
+  // ------------------------------------------------------------------ lift callbacks
+  onLiftAssigned(t: Task) {
+    const w = this.w!;
+    const p = this.liftPickLoc(w, t);
+    w.tasks.add(w, { type: 'rig', prio: 9, kinds: ['worker'], trade: 'laborer', x: p.x, z: p.z, zone: '', b: p.b ?? '', label: '吊掛作業', d: { lift: t.id, ...p } });
+  }
+  liftPickLoc(w: World, t: Task): { mode: 'g' | 'b'; x: number; z: number; b?: string; level?: number } {
+    if (t.d.from.type === 'truck') {
+      const f = w.ent(t.d.from.id) as Vehicle; const rx = -Math.cos(f.yaw), rz = Math.sin(f.yaw);
+      return { mode: 'g', x: f.x + rx * 2.4, z: f.z + rz * 2.4 };
+    }
+    const s = w.inv.stores[t.d.from.id];
+    if (s.kind === 'stage') return { mode: 'b', b: s.b, level: s.level, x: s.x + 1.6, z: s.z + 0.8 };
+    const [pw] = PAD_SIZE[s.material || 'mep'];
+    return { mode: 'g', x: s.x + pw / 2 + 0.9, z: s.z + 1.6 };
+  }
+  riggerReady(t: Task): boolean {
+    const w = this.w!;
+    const rig = w.tasks.list().find((r) => r.type === 'rig' && r.d.lift === t.id);
+    if (!rig) { this.onLiftAssigned(t); return false; }
+    return rig.state === 'executing';
+  }
+  riggerDone(t: Task) {
+    const w = this.w!;
+    const rig = w.tasks.list().find((r) => r.type === 'rig' && r.d.lift === t.id);
+    if (rig) { rig.d.released = true; }
+  }
+  pickLoad(t: Task): number {
+    const w = this.w!;
+    if (t.d.from.type === 'truck') {
+      const f = w.ent(t.d.from.id) as Flatbed | undefined;
+      const u = f ? Math.min(f.units, t.d.units) : 0;
+      if (f) f.units -= u;
+      return u;
+    }
+    const s = w.inv.stores[t.d.from.id];
+    s.reserved[t.d.mat as Material] = Math.max(0, s.reserved[t.d.mat as Material] - t.d.units);
+    return w.inv.take(s, t.d.mat, t.d.units);
+  }
+  dropLoad(t: Task, units: number) {
+    const w = this.w!;
+    const s = w.inv.stores[t.d.to.id];
+    s.inbound[t.d.mat as Material] = Math.max(0, s.inbound[t.d.mat as Material] - t.d.units);
+    w.inv.put(s, t.d.mat, units);
+    w.stats.count('lifts');
+  }
+  liftFailed(t: Task) {
+    const w = this.w!;
+    this.unreserve(w, t);
+    w.tasks.cancel(w, t);
+  }
+  unreserve(w: World, t: Task) {
+    if (t.type === 'lift' || t.type === 'transfer') {
+      const from = t.type === 'lift' ? (t.d.from.type === 'store' ? w.inv.stores[t.d.from.id] : null) : w.inv.stores[t.d.from];
+      const to = t.type === 'lift' ? w.inv.stores[t.d.to.id] : w.inv.stores[t.d.to];
+      const m = t.d.mat as Material;
+      if (from && t.state !== 'executing' && t.state !== 'completing') from.reserved[m] = Math.max(0, from.reserved[m] - t.d.units);
+      if (to) to.inbound[m] = Math.max(0, to.inbound[m] - t.d.units);
+    }
+    if (t.type === 'carry') { const f = w.inv.stores[t.d.from], to = w.inv.stores[t.d.to]; if (f && !t.d.picked) f.reserved[t.d.mat as Material] = Math.max(0, f.reserved[t.d.mat as Material] - t.d.units); if (to) to.inbound[t.d.mat as Material] = Math.max(0, to.inbound[t.d.mat as Material] - t.d.units); }
+    if (t.type === 'unload') { const to = w.inv.stores[t.d.to]; if (to) to.inbound[t.d.mat as Material] = Math.max(0, to.inbound[t.d.mat as Material] - t.d.units); }
+  }
+
+  // ------------------------------------------------------------------ concrete
+  startPour(w: World, wp: WP): PourJob | null {
+    const b = w.bmap[wp.b];
+    if (Object.values(this.jobs).some((j) => j.wp === wp.id)) return null;
+    const blinding = wp.kind === 'blinding';
+    const flag = blinding ? F.BLIND : F.CONC;
+    const elems = [...wp.items].filter((id) => !(b.elems[id].st & flag)).sort((a, c) => {
+      const A = b.elems[a], C = b.elems[c]; return A.x - C.x || A.z - C.z;
+    });
+    // pour order: ground beams before raft bays (both sorted closest to pump first)
+    const st = zoneById.get(b.def.pumpStation)!.pose;
+    elems.sort((a, c) => {
+      const A = b.elems[a], C = b.elems[c];
+      const ga = A.t === 'gbeam' ? 0 : 1, gc = C.t === 'gbeam' ? 0 : 1;
+      return ga - gc || Math.hypot(A.x - st.x, A.z - st.z) - Math.hypot(C.x - st.x, C.z - st.z);
+    });
+    const blindVol = (e: { t: string; w: number; d: number }) => e.t === 'gbeam' ? Math.max(e.w, e.d) * 0.6 * 0.06 : e.w * e.d * 0.08;
+    const need = elems.reduce((s, id) => {
+      const e = b.elems[id];
+      const vol = blinding ? blindVol(e) : e.vol;
+      const fill = blinding ? e.bFill : e.fill;
+      return s + vol * (1 - fill);
+    }, 0) + 0.3;
+    const job: PourJob = { id: this.nextJob++, wp: wp.id, b: wp.b, station: b.def.pumpStation, mixStation: b.def.mixerStation, elems, cur: 0, need, ordered: 0, poured: 0, pump: 0, pumpReady: false, mixers: [], crewTasks: [], state: 'waitPump', lastDispatch: -999, waitReason: 'noPump', lvl: WPS[wp.kind].stand(wp.lv, b.base, b.top), blinding };
+    this.jobs[job.id] = job;
+    w.tasks.add(w, { type: 'pour', prio: 7 + b.priority, kinds: ['pump'], x: st.x, z: st.z, zone: wp.b, b: wp.b, label: `${b.id}棟 ${WPS[wp.kind].label}`, d: { job: job.id } });
+    const crewN = WPS[wp.kind].crew;
+    for (let k = 0; k < crewN; k++) {
+      const ct = w.tasks.add(w, { type: 'pourCrew', prio: 7 + b.priority, kinds: ['worker'], trade: 'concrete', x: b.def.staging.x, z: b.def.staging.z, zone: wp.b, b: wp.b, label: '混凝土澆置作業', d: { job: job.id, k } });
+      job.crewTasks.push(ct.id);
+    }
+    w.log(`${b.def.name} ${WPS[wp.kind].label}（${wp.lv}F/${wp.zn + 1}區）開始調度 ${need.toFixed(1)} m³`, 'info');
+    return job;
+  }
+  pourTarget(job: PourJob): { x: number; y: number; z: number } | null {
+    const w = this.w!;
+    const b = w.bmap[job.b];
+    const id = job.elems[Math.min(job.cur, job.elems.length - 1)];
+    const e = b.elems[id]; if (!e) return null;
+    const y = e.t === 'col' || e.t === 'wall' ? b.levelY(e.lv) - 0.2
+      : job.blinding ? b.levelY(e.lv) - (e.t === 'gbeam' ? 0.85 : 0.51)
+      : e.t === 'gbeam' ? b.levelY(e.lv) - 0.5
+      : b.levelY(e.lv);
+    return { x: e.x, y, z: e.z };
+  }
+  crewPresent(w: World, job: PourJob): number {
+    let n = 0;
+    for (const id of job.crewTasks) { const t = w.tasks.get(id); if (t && t.state === 'executing') n++; }
+    return n;
+  }
+  dispatchMixers(w: World) {
+    for (const k in this.jobs) {
+      const job = this.jobs[k];
+      if (job.state === 'done') continue;
+      const t = w.tasks.list().find((x) => x.type === 'pour' && x.d.job === job.id);
+      if (t && t.agent) { job.pump = t.agent; if (job.state === 'waitPump') job.state = 'active'; }
+      if (!job.pump) { job.waitReason = 'noPump'; continue; }
+      job.mixers = job.mixers.filter((id) => { const m = w.ent(id); return m && !m.removed; });
+      const live = job.mixers.filter((id) => { const m = w.ent(id) as Mixer; return m.load > 0.01; }).length;
+      if (job.ordered < job.need - 0.01 && live < 3 && w.gm - job.lastDispatch >= w.settings.concreteInterval && w.isDeliveryTime()) {
+        const vol = Math.min(MIXER_CAPACITY, job.need - job.ordered);
+        const cost = vol * CONCRETE_COST_M3;
+        if (w.inv.budget < cost) { job.waitReason = 'budget'; continue; }
+        w.inv.pay(w.gm, cost, 'concrete');
+        const m = new Mixer();
+        m.load = vol; m.job = job.id; m.name = `預拌車 #${w.stats.n('mixers') + 1}`;
+        w.add(m); m.spawnAt(w, w.rng.chance(0.5) ? 'NE' : 'EN');
+        job.mixers.push(m.id); job.ordered += vol; job.lastDispatch = w.gm;
+        w.stats.count('mixers');
+      }
+    }
+  }
+  /** Per-tick concrete flow simulation. */
+  tickPours(w: World, dt: number) {
+    for (const k in this.jobs) {
+      const job = this.jobs[k];
+      if (job.state === 'done') { continue; }
+      const pump = job.pump ? (w.ent(job.pump) as PumpTruck | undefined) : undefined;
+      if (pump) pump.flow = 0;
+      if (!pump || !job.pumpReady) { job.waitReason = 'noPump'; continue; }
+      const crew = this.crewPresent(w, job);
+      const docked = job.mixers.map((id) => w.ent(id) as Mixer).filter((m) => m && m.phase === 'ready' && m.load > 0.01);
+      for (const m of job.mixers.map((id) => w.ent(id) as Mixer)) if (m) m.discharging = 0;
+      if (crew < Math.min(2, job.crewTasks.length)) { job.waitReason = 'noCrew'; continue; }
+      if (!docked.length) { job.waitReason = job.ordered < job.need ? 'noMixer' : 'noMixer'; continue; }
+      job.waitReason = '';
+      const m = docked[0];
+      const b = w.bmap[job.b];
+      const e = b.elems[job.elems[job.cur]];
+      const rate = PUMP_RATE * (w.weather.rain > 0.6 ? 0.7 : 1);
+      const vol = job.blinding ? (e.t === 'gbeam' ? Math.max(e.w, e.d) * 0.6 * 0.06 : e.w * e.d * 0.08) : e.vol;
+      const fill = job.blinding ? e.bFill : e.fill;
+      const take = Math.min(rate * dt, m.load, vol * (1 - fill));
+      m.load -= take; m.discharging = 1; pump.flow = 1;
+      const nextFill = fill + take / vol;
+      if (job.blinding) e.bFill = nextFill; else e.fill = nextFill;
+      job.poured += take;
+      b.version++;
+      if (nextFill >= 0.999 || vol * (1 - nextFill) < 0.005) {
+        if (job.blinding) { e.bFill = 1; e.st |= F.BLIND; e.bPourT = w.gm; }
+        else { e.fill = 1; e.st |= F.CONC; e.pourT = w.gm; }
+        job.cur++;
+        if (job.cur >= job.elems.length) this.finishJob(w, job);
+      }
+    }
+  }
+  finishJob(w: World, job: PourJob) {
+    job.state = 'done';
+    for (const id of job.crewTasks) { const t = w.tasks.get(id); if (t) w.tasks.complete(w, t); }
+    const wp = w.wps[job.wp];
+    w.construction.finishWP(w, wp);
+    w.stats.add('concrete', job.poured);
+    delete this.jobs[job.id];
+    // the pump task keeps running until folded (it notices the job is gone)
+  }
+
+
+  // ------------------------------------------------------------------ parking
+  /** `leaveStock`: a truck waiting for its next job may not idle at the stockpile entrance (its
+   *  tail stands on the road there) — it moves on to a parking bay. */
+  /** Send a vehicle to a parking bay, which is assigned to it before it sets off (so it never
+   *  arrives to find the bay taken and waits on the road). No free bay: with `fallback`, the edge of
+   *  the stockpile area; without, nothing is planned and false is returned (the caller decides). */
+  parkVehicle(v: Vehicle, leaveStock = false, fallback = true): boolean {
+    const w = this.w!;
+    if (v.zoneId.startsWith('park') || (v.zoneId === 'stockpile' && !leaveStock)) return true;
+    for (const p of ['park1', 'park2', 'park3']) {
+      const key = 'z:' + p, l = w.locks.get(key, 1);
+      if (l.holders.length || l.queue.length) continue;
+      w.locks.acquire(key, v.id); if (!v.held.includes(key)) v.held.push(key);
+      if (v.plan(w, { zone: p })) return true;
+      v.releaseLock(w, key);
+    }
+    if (!fallback) return false;
+    v.plan(w, { zone: 'stockpile', target: { x: 59 + (v.id % 3) * 1.5, z: 38 - (v.id % 4) * 4 } });
+    return true;
+  }
+
+  // ------------------------------------------------------------------ loader ↔ trucks
+  loaderTruckSpot() { return { x: 57.5, z: 17.5 }; }
+  loaderTruck(loader: Entity): DumpTruck | null {
+    const w = this.w!;
+    for (const e of w.list) {
+      if (!(e instanceof DumpTruck) || !e.taskId) continue;
+      const t = w.tasks.get(e.taskId);
+      if (t && t.type === 'haul' && t.d.src === 'stock' && e.phase === 'loading' && !e.loaded) return e;
+    }
+    // request a truck
+    if (!w.tasks.countBy((t) => t.type === 'haul' && t.d.src === 'stock')) {
+      w.tasks.add(w, { type: 'haul', prio: 3, kinds: ['dumpTruck'], x: 57, z: 18, zone: '', b: '', label: '土方外運', d: { src: 'stock', loader: loader.id } });
+    }
+    return null;
+  }
+  /** Concrete pour: worker lookup helper. */
+  crewSpot(job: PourJob, k: number): { x: number; z: number } {
+    const w = this.w!;
+    const b = w.bmap[job.b];
+    const e = b.elems[job.elems[Math.min(job.cur, job.elems.length - 1)]];
+    const a = k * 2.1 + w.t * 0.05;
+    return { x: e.x + Math.cos(a) * 1.4, z: e.z + Math.sin(a) * 1.4 };
+  }
+  isWorker(e: Entity): e is Worker { return e.kind === 'worker'; }
+}
+void Forklift;

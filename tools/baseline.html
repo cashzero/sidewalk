@@ -1,0 +1,10 @@
+<!doctype html><html><body style="margin:0"><canvas id="c" style="width:100vw;height:100vh;display:block"></canvas>
+<script type="module">
+import * as THREE from 'three';
+const r = new THREE.WebGLRenderer({ canvas: document.getElementById('c') });
+r.setSize(innerWidth, innerHeight, false);
+const s = new THREE.Scene(), cam = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 100); cam.position.z = 3;
+const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshNormalMaterial()); s.add(m);
+window.__peak = {}; window.__perf = {};
+const loop = () => { m.rotation.y += 0.02; r.render(s, cam); requestAnimationFrame(loop); }; loop();
+</script></body></html>

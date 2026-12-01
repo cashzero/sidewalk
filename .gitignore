@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+
+# Build output (npm run build)
+dist/
+*.tsbuildinfo
+.vite/
+
+# Scratch work: screenshots, probes, logs
+.work/
+# Test run reports written by tools/test/kit.ts
+tools/test/.out/
+# Ad-hoc screenshots at the repo root (tools/shot.mjs defaults to shot.png)
+/*.png
+*.log
+
+# Blender auto-backups (source .blend files in assets/blender/ are tracked)
+*.blend1
+*.blend2
+*.blend@
+
+# Python bytecode (tools/blender/*.py)
+__pycache__/
+*.py[cod]
+
+# Agent / tool local state (keep shareable config such as .claude/settings.json)
+.claude/worktrees/
+.claude/scheduled_tasks.lock
+.claude/settings.local.json
+.aws/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

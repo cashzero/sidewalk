@@ -1,0 +1,89 @@
+import { buildStatic, scenarioById } from './sim/scenario.ts';
+import { World } from './sim/world.ts';
+import { SIM_DT } from './sim/config.ts';
+import { SceneRenderer } from './render/renderer.ts';
+import { UI, type AppCtl } from './ui/ui.ts';
+
+const canvas = document.getElementById('view') as HTMLCanvasElement;
+const uiRoot = document.getElementById('ui') as HTMLElement;
+const params = new URLSearchParams(location.search);
+
+let world!: World;
+let renderer!: SceneRenderer;
+let ui!: UI;
+
+const app: AppCtl = {
+  speed: Number(params.get('speed') ?? 1),
+  paused: false,
+  setSpeed(s) { this.speed = s; this.paused = false; },
+  togglePause() { this.paused = !this.paused; },
+  save() {
+    try { localStorage.setItem('cstr-save', world.serialize()); ui.toast('已存檔'); } catch { ui.toast('存檔失敗（瀏覽器儲存空間不可用）'); }
+  },
+  load() {
+    let json: string | null = null;
+    try { json = localStorage.getItem('cstr-save'); } catch { /* ignore */ }
+    if (!json) { ui.toast('沒有存檔'); return; }
+    const w = new World();
+    w.load(json, buildStatic);
+    start(w);
+    ui.toast('已讀取存檔');
+  },
+  reset(id) { start(scenarioById(id).make(Math.floor(Math.random() * 1e9))); },
+};
+
+function start(w: World) {
+  world = w;
+  // tear down the previous world's UI / camera / renderer listeners before building new ones
+  if (ui) ui.dispose();
+  if (renderer) renderer.dispose();
+  renderer = new SceneRenderer(canvas, world);
+  ui = new UI(uiRoot, world, renderer, app);
+  (window as any).__cstr = { world, renderer, ui, app };
+}
+
+start(scenarioById(params.get('scenario') ?? 'active').make(20261130));
+if (params.get('observer')) ui.setObserver(true);
+if (params.get('notilt')) renderer.tiltOn = false;
+if (params.get('q')) renderer.setQuality(params.get('q') as 'high' | 'medium' | 'low');
+ui.update();
+const hh = params.get('hour');
+if (hh) { const target = Number(hh) * 60; while (Math.abs(world.clock.minOfDay - target) > 1) world.step(); }
+
+let last = performance.now();
+let acc = 0;
+let uiT = 0;
+// lightweight profiler (exponential moving averages, ms)
+const perf = { frame: 0, sim: 0, update: 0, submit: 0, ui: 0, calls: 0, tris: 0, steps: 0 };
+(window as any).__perf = perf;
+const peak: Record<string, number> = {};
+(window as any).__peak = peak;
+const ema = (k: keyof typeof perf, v: number) => { perf[k] = perf[k] * 0.9 + v * 0.1; if (v > (peak[k] ?? 0)) peak[k] = v; };
+function loop(now: number) {
+  // rAF timestamps can predate `last` after a long synchronous task (fast-forward, load): never let dt go negative
+  const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
+  ema('frame', now - last);
+  last = now;
+  let t0 = performance.now();
+  if (!app.paused) {
+    const skip = world.settings.nightSkip && !world.isWorkTime() ? 8 : 1;
+    acc += dt * app.speed * skip;
+    let n = 0;
+    const max = 120;
+    while (acc >= SIM_DT && n < max) { world.step(); acc -= SIM_DT; n++; }
+    if (n >= max) acc = 0;
+    ema('steps', n);
+  }
+  let t1 = performance.now(); ema('sim', t1 - t0);
+  renderer.paused = app.paused;
+  renderer.frame(world, Math.min(1, acc / SIM_DT), dt);
+  ema('update', renderer.timings.update); ema('submit', renderer.timings.submit);
+  ema('calls', renderer.timings.calls); ema('tris', renderer.timings.tris);
+  uiT += dt;
+  t0 = performance.now();
+  if (uiT > 0.25) { uiT = 0; ui.update(); }
+  t1 = performance.now(); ema('ui', t1 - t0);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+setTimeout(() => document.getElementById('loading')?.classList.add('done'), 200);

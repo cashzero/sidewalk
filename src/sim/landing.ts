@@ -1,0 +1,91 @@
+// Floor staging landings. A crane can only set a load down on (or pick one up from) a floor staging area that has
+// a floor under it and open sky above it. Once the deck of the storey above starts closing over the landing, that
+// floor is served by hand through the hoist / stairs. The landing bay (the 吊料口) is formed last, so the crane can
+// keep landing material on the floor below until the rest of the deck is up.
+// Everything here is derived live from element and task state (the geometry index is static), so it is identical
+// after save / load.
+import type { World } from './world.ts';
+import { F, type Building, type Elem } from './building.ts';
+import type { Store } from './inventory.ts';
+import type { Task } from './tasks.ts';
+
+/** Half extents (x, z) of the landing area around a staging point: a load on the hook and the stacks set down there. */
+export const LANDING_HX = 3.0, LANDING_HZ = 1.9;
+
+/** 'none': no floor under the landing yet; 'open': crane can land / pick; 'closing': the deck above is about to
+ *  close over it (no new lifts); 'covered': the deck above is being formed or built over it. */
+export type LandingState = 'none' | 'open' | 'closing' | 'covered';
+
+interface LandingIx { over: number[]; under: number[] }
+const cache = new WeakMap<Building, Map<number, LandingIx>>();
+
+const overlaps = (e: Elem, x: number, z: number) =>
+  Math.abs(e.x - x) < e.w / 2 + LANDING_HX - 0.02 && Math.abs(e.z - z) < e.d / 2 + LANDING_HZ - 0.02;
+
+/** Deck elements (slabs, beams) of the storey above the landing at `level`, and the slabs the landing stands on. */
+export function landingElems(b: Building, level: number): LandingIx {
+  let m = cache.get(b);
+  if (!m) { m = new Map(); cache.set(b, m); }
+  let ix = m.get(level);
+  if (ix) return ix;
+  const { x, z } = b.def.staging;
+  const over: number[] = [], under: number[] = [];
+  for (const e of b.elems) {
+    if (e.t !== 'slab' && e.t !== 'beam') continue;
+    if (!overlaps(e, x, z)) continue;
+    if (e.lv === level + 1) over.push(e.id);
+    else if (e.lv === level && e.t === 'slab') under.push(e.id);
+  }
+  ix = { over, under };
+  m.set(level, ix);
+  return ix;
+}
+
+/** Is element `id` part of the deck that closes over the landing at `level`? */
+export function coversLanding(b: Building, level: number, id: number): boolean {
+  return landingElems(b, level).over.includes(id);
+}
+
+export function landingState(w: World, s: Store): LandingState {
+  const b = w.bmap[s.b];
+  const ix = landingElems(b, s.level);
+  if (s.level > b.base && !ix.under.every((id) => b.elems[id].st & (F.FORM | F.CONC))) return 'none';
+  if (ix.over.some((id) => b.elems[id].st !== 0 || b.elems[id].wk > 0.02)) return 'covered';
+  let closing = false;
+  for (const wid of b.wps) {
+    const wp = w.wps[wid];
+    if (wp.kind !== 'slabForm' || wp.lv !== s.level + 1 || wp.state !== 'active') continue;
+    let rest = true, left = false;
+    for (let k = 0; k < wp.items.length; k++) {
+      const cov = ix.over.includes(wp.items[k]);
+      if (cov && wp.claim[k] > 0) return 'covered';   // a carpenter is on the way to close it
+      if (cov && wp.claim[k] === 0) left = true;
+      if (!cov && wp.claim[k] === 0) rest = false;
+    }
+    if (rest && left) closing = true;
+  }
+  return closing ? 'closing' : 'open';
+}
+
+/** A crane may set down on / pick up from this store (yard pads, laydowns and open floor landings). */
+export function craneLanding(w: World, s: Store): boolean {
+  return s.kind !== 'stage' || landingState(w, s) === 'open';
+}
+/** People can reach this store and put material down / pick it up (any floor that exists). */
+export function handLanding(w: World, s: Store): boolean {
+  return s.kind !== 'stage' || landingState(w, s) !== 'none';
+}
+/** Both ends of a lift task are stores / trucks a crane may work at right now. */
+export function liftLandingsOpen(w: World, t: Task): boolean {
+  const ok = (end: { type: string; id: string | number }) => {
+    if (end.type !== 'store') return true;
+    const s = w.inv.stores[end.id as string];
+    return !s || craneLanding(w, s);
+  };
+  return ok(t.d.from) && ok(t.d.to);
+}
+/** Crane lifts already under way (assigned) to or from this floor landing. */
+export function liftsAtLanding(w: World, stageId: string): number {
+  return w.tasks.countBy((t) => t.type === 'lift' && t.state !== 'pending'
+    && ((t.d.from.type === 'store' && t.d.from.id === stageId) || (t.d.to.type === 'store' && t.d.to.id === stageId)));
+}

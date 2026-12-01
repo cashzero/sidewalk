@@ -1,0 +1,327 @@
+// Building model: modular construction components (columns, beams, slabs, walls,
+// facade panels, fit-out) and the work-package dependency graph that builds them.
+import type { BuildingDef } from './layout.ts';
+import { bRect } from './layout.ts';
+import type { Material, Trade } from './config.ts';
+import { CURE_BLINDING, CURE_COLUMN, CURE_SLAB_SET, CURE_RAFT } from './config.ts';
+
+export type ElemType = 'col' | 'beam' | 'slab' | 'raft' | 'gbeam' | 'pile' | 'wall' | 'facade' | 'fit' | 'roof' | 'scaf';
+export const F = { REBAR: 1, FORM: 2, CONC: 4, CURED: 8, STRIP: 16, DONE: 32, MEP: 64, COMPACT: 128, BLIND: 256 } as const;
+/** Height-based piling criterion: tall buildings (>= 20 m above grade) get cast-in-place foundation piles. */
+export const needsPiles = (def: BuildingDef) => def.floors * def.floorH >= 20;
+
+export interface Elem {
+  id: number; t: ElemType; lv: number; zn: number;
+  ix: number; iz: number; ax: number;
+  x: number; z: number; w: number; d: number; vol: number;
+  st: number; fill: number; pourT: number; wk: number;
+  /** PC blinding concrete fill (0..1) and completion game-minute (-1 = not done), used on raft bays and ground beams. */
+  bFill: number; bPourT: number;
+}
+
+export type WPKind =
+  | 'prep' | 'piling' | 'retainingPile' | 'excavate' | 'pileChip' | 'pitCompact' | 'pitCompactHand' | 'blinding' | 'blindingCure'
+  | 'gbeamRebar' | 'raftRebar' | 'raftForm' | 'raftPour' | 'raftCure' | 'raftStrip'
+  | 'colRebar' | 'colForm' | 'colPour' | 'colCure' | 'colStrip'
+  | 'slabForm' | 'slabRebar' | 'slabPour' | 'slabSet' | 'slabStrip'
+  | 'scaffold' | 'facade' | 'mep' | 'finish' | 'roof' | 'backfill' | 'scaffoldDown' | 'cleanup';
+export type WPCat = 'worker' | 'pour' | 'cure' | 'machine';
+export type WPState = 'locked' | 'ready' | 'active' | 'done';
+
+export interface WP {
+  id: number; b: string; kind: WPKind; lv: number; zn: number;
+  items: number[]; claim: number[]; done: number;
+  deps: number[]; state: WPState;
+  t0: number; t1: number; cureEnd: number; minT: number;
+  block: string;
+}
+
+export interface WPSpec {
+  label: string; cat: WPCat; trade?: Trade; mat?: Material; returns?: Material;
+  anim: string; flag: number;
+  dur: (e: Elem) => number; amt: (e: Elem) => number;
+  stand: (k: number, base: number, top: number) => number;
+  valuePerItem: number; crew: number;
+}
+const one = () => 1;
+export const WPS: Record<WPKind, WPSpec> = {
+  prep: { label: '整地與壓實', cat: 'machine', anim: '', flag: 0, dur: one, amt: () => 0, stand: (k) => k, valuePerItem: 0, crew: 0 },
+  piling: { label: '基樁鑽掘', cat: 'machine', anim: '', flag: F.CONC, dur: one, amt: () => 0, stand: (_k, b) => b, valuePerItem: 2800, crew: 0 },
+  retainingPile: { label: '擋土樁打設', cat: 'machine', anim: '', flag: 0, dur: one, amt: () => 0, stand: (_k, b) => b, valuePerItem: 0, crew: 0 },
+  excavate: { label: '土方開挖', cat: 'machine', anim: '', flag: 0, dur: one, amt: () => 0, stand: (k) => k, valuePerItem: 0, crew: 0 },
+  pileChip: { label: '樁頭打除', cat: 'worker', trade: 'laborer', anim: 'chip', flag: F.DONE, dur: () => 8, amt: () => 0, stand: (_k, b) => b, valuePerItem: 450, crew: 6 },
+  pitCompact: { label: '坑底壓實', cat: 'machine', anim: '', flag: 0, dur: one, amt: () => 0, stand: (_k, b) => b, valuePerItem: 0, crew: 0 },
+  pitCompactHand: { label: '坑底夯實', cat: 'worker', trade: 'laborer', anim: 'compact', flag: F.COMPACT, dur: () => 12, amt: () => 0, stand: (_k, b) => b, valuePerItem: 250, crew: 4 },
+  blinding: { label: 'PC 墊底澆置', cat: 'pour', anim: 'vibrate', flag: F.BLIND, dur: one, amt: () => 0, stand: (_k, b) => b, valuePerItem: 600, crew: 2 },
+  blindingCure: { label: 'PC 墊底養護', cat: 'cure', anim: '', flag: 0, dur: one, amt: () => 0, stand: (_k, b) => b, valuePerItem: 0, crew: 0 },
+  gbeamRebar: { label: '地梁鋼筋', cat: 'worker', trade: 'rebar', mat: 'rebar', anim: 'tie', flag: F.REBAR, dur: () => 12, amt: () => 0.22, stand: (_k, b) => b, valuePerItem: 650, crew: 6 },
+  raftRebar: { label: '筏基鋼筋', cat: 'worker', trade: 'rebar', mat: 'rebar', anim: 'tie', flag: F.REBAR, dur: () => 34, amt: () => 0.7, stand: (_k, b) => b, valuePerItem: 2600, crew: 6 },
+  raftForm: { label: '筏基側模', cat: 'worker', trade: 'carpenter', mat: 'formwork', anim: 'hammer', flag: F.FORM, dur: () => 16, amt: () => 0.25, stand: (_k, b) => b, valuePerItem: 900, crew: 6 },
+  raftPour: { label: '筏基澆置', cat: 'pour', anim: 'vibrate', flag: F.CONC, dur: one, amt: () => 0, stand: (_k, b) => b, valuePerItem: 3200, crew: 3 },
+  raftCure: { label: '筏基養護', cat: 'cure', anim: '', flag: F.CURED, dur: one, amt: () => 0, stand: (_k, b) => b, valuePerItem: 0, crew: 0 },
+  raftStrip: { label: '筏基拆側模', cat: 'worker', trade: 'carpenter', returns: 'formwork', anim: 'pry', flag: F.STRIP, dur: () => 10, amt: () => 0.25, stand: (_k, b) => b, valuePerItem: 250, crew: 6 },
+  colRebar: { label: '柱牆鋼筋', cat: 'worker', trade: 'rebar', mat: 'rebar', anim: 'tie', flag: F.REBAR, dur: (e) => (e.t === 'wall' ? 30 : 24), amt: (e) => (e.t === 'wall' ? 0.45 : 0.25), stand: (k) => k - 1, valuePerItem: 700, crew: 6 },
+  colForm: { label: '柱牆模板', cat: 'worker', trade: 'carpenter', mat: 'formwork', anim: 'hammer', flag: F.FORM, dur: (e) => (e.t === 'wall' ? 26 : 20), amt: (e) => (e.t === 'wall' ? 0.4 : 0.25), stand: (k) => k - 1, valuePerItem: 600, crew: 6 },
+  colPour: { label: '柱牆澆置', cat: 'pour', anim: 'vibrate', flag: F.CONC, dur: one, amt: () => 0, stand: (k) => k - 1, valuePerItem: 900, crew: 2 },
+  colCure: { label: '柱牆養護', cat: 'cure', anim: '', flag: F.CURED, dur: one, amt: () => 0, stand: (k) => k - 1, valuePerItem: 0, crew: 0 },
+  colStrip: { label: '柱牆拆模', cat: 'worker', trade: 'carpenter', returns: 'formwork', anim: 'pry', flag: F.STRIP, dur: () => 10, amt: (e) => (e.t === 'wall' ? 0.4 : 0.25), stand: (k) => k - 1, valuePerItem: 200, crew: 6 },
+  slabForm: { label: '樑板模板支撐', cat: 'worker', trade: 'carpenter', mat: 'formwork', anim: 'hammer', flag: F.FORM, dur: (e) => (e.t === 'slab' ? 30 : 11), amt: (e) => (e.t === 'slab' ? 1.0 : 0.2), stand: (k) => k - 1, valuePerItem: 900, crew: 6 },
+  slabRebar: { label: '樑板鋼筋', cat: 'worker', trade: 'rebar', mat: 'rebar', anim: 'tie', flag: F.REBAR, dur: (e) => (e.t === 'slab' ? 30 : 11), amt: (e) => (e.t === 'slab' ? 0.5 : 0.15), stand: (k) => k, valuePerItem: 900, crew: 6 },
+  slabPour: { label: '樑板澆置', cat: 'pour', anim: 'vibrate', flag: F.CONC, dur: one, amt: () => 0, stand: (k) => k, valuePerItem: 1400, crew: 3 },
+  slabSet: { label: '樓板養護', cat: 'cure', anim: '', flag: 0, dur: one, amt: () => 0, stand: (k) => k, valuePerItem: 0, crew: 0 },
+  slabStrip: { label: '樓板拆模', cat: 'worker', trade: 'carpenter', returns: 'formwork', anim: 'pry', flag: F.STRIP | F.CURED, dur: (e) => (e.t === 'slab' ? 16 : 6), amt: (e) => (e.t === 'slab' ? 1.0 : 0.2), stand: (k) => k - 1, valuePerItem: 250, crew: 6 },
+  scaffold: { label: '外架搭設', cat: 'worker', trade: 'laborer', anim: 'install', flag: F.DONE, dur: () => 12, amt: () => 0, stand: (k) => k - 1, valuePerItem: 300, crew: 3 },
+  facade: { label: '外牆板安裝', cat: 'worker', trade: 'facade', mat: 'facade', anim: 'install', flag: F.DONE, dur: () => 26, amt: () => 1, stand: (k) => k - 1, valuePerItem: 2800, crew: 4 },
+  mep: { label: '機電管線', cat: 'worker', trade: 'mep', mat: 'mep', anim: 'drill', flag: F.MEP, dur: () => 32, amt: () => 0.6, stand: (k) => k - 1, valuePerItem: 2400, crew: 4 },
+  finish: { label: '室內隔間裝修', cat: 'worker', trade: 'laborer', mat: 'blocks', anim: 'trowel', flag: F.DONE, dur: () => 30, amt: () => 0.6, stand: (k) => k - 1, valuePerItem: 2000, crew: 4 },
+  roof: { label: '屋頂女兒牆與設備', cat: 'worker', trade: 'laborer', mat: 'blocks', anim: 'trowel', flag: F.DONE, dur: () => 18, amt: () => 0.4, stand: (_k, _b, t) => t, valuePerItem: 1200, crew: 3 },
+  backfill: { label: '基礎回填', cat: 'machine', anim: '', flag: 0, dur: one, amt: () => 0, stand: (k) => k, valuePerItem: 0, crew: 0 },
+  scaffoldDown: { label: '外架拆除', cat: 'worker', trade: 'laborer', anim: 'pry', flag: F.STRIP, dur: () => 7, amt: () => 0, stand: (k) => k - 1, valuePerItem: 120, crew: 3 },
+  cleanup: { label: '場地清理', cat: 'worker', trade: 'laborer', anim: 'sweep', flag: F.DONE, dur: () => 16, amt: () => 0, stand: () => 0, valuePerItem: 600, crew: 4 },
+};
+export const CURE_TIME: Partial<Record<WPKind, number>> = { blindingCure: CURE_BLINDING, colCure: CURE_COLUMN, slabSet: CURE_SLAB_SET, raftCure: CURE_RAFT };
+export const MACHINE_VALUE: Partial<Record<WPKind, number>> = { prep: 30000, retainingPile: 65000, excavate: 160000, pitCompact: 12000, backfill: 40000 };
+
+export class Building {
+  def: BuildingDef;
+  id: string;
+  xs: number[] = []; zs: number[] = [];
+  nx = 0; nz = 0;
+  base = 0; top = 0;
+  elems: Elem[] = [];
+  wps: number[] = [];     // ids of work packages (stored in world.wps)
+  priority = 1;
+  version = 0;
+  phase = '';
+  complete = false;
+  navBlocked = false;
+  colSize = 0.6;
+
+  constructor(def: BuildingDef) {
+    this.def = def; this.id = def.id;
+    let x = def.x0; this.xs.push(x); for (const b of def.bayX) { x += b; this.xs.push(x); }
+    let z = def.z0; this.zs.push(z); for (const b of def.bayZ) { z += b; this.zs.push(z); }
+    this.nx = def.bayX.length; this.nz = def.bayZ.length;
+    this.base = -def.basements; this.top = def.floors;
+    this.colSize = def.id === 'A' ? 0.6 : 0.5;
+  }
+  get rect() { return bRect(this.def); }
+  /** Top-of-slab elevation for slab level k. */
+  levelY(k: number): number {
+    const d = this.def;
+    return k <= 0 ? d.groundY + k * d.basementH : d.groundY + k * d.floorH;
+  }
+  /** Actual walkable surface elevation at (x, z) on level k: pit floor → blinding → rebar mat → cast raft. */
+  floorYAt(k: number, x: number, z: number, groundY: number): number {
+    if (k !== this.base) return this.levelY(k);
+    const r = this.rect, baseY = this.levelY(k);
+    if (x < r.x0 - 0.5 || x > r.x1 + 0.5 || z < r.z0 - 0.5 || z > r.z1 + 0.5) {
+      return this.structureTop() >= this.base ? baseY : groundY;
+    }
+    let best: Elem | undefined, bd = Infinity;
+    for (const e of this.elems) {
+      if (e.t !== 'raft') continue;
+      const d = Math.max(0, Math.abs(x - e.x) - e.w / 2) + Math.max(0, Math.abs(z - e.z) - e.d / 2);
+      if (d < bd) { bd = d; best = e; if (d === 0) break; }
+    }
+    if (!best) return baseY;
+    if ((best.st & F.CONC) || best.fill > 0.5) return baseY;
+    if (best.st & F.REBAR) return baseY - 0.05;
+    if ((best.st & F.BLIND) || best.bFill > 0.5) return baseY - 0.51;
+    return groundY;
+  }
+  storeyH(k: number) { return this.levelY(k) - this.levelY(k - 1); }
+  zoneOf(x: number): number {
+    const r = this.rect, Z = this.def.zones;
+    return Math.max(0, Math.min(Z - 1, Math.floor(((x - 0.01) - r.x0) / ((r.x1 - r.x0) / Z))));
+  }
+  /** Highest slab level whose concrete is placed everywhere. */
+  structureTop(): number {
+    let top = this.base - 1;
+    for (let k = this.base; k <= this.top; k++) {
+      const all = this.elems.filter((e) => (e.t === 'slab' || e.t === 'raft') && e.lv === k);
+      if (all.length && all.every((e) => e.st & F.CONC)) top = k; else break;
+    }
+    return top;
+  }
+  /** Highest structure point (for crane clearance). */
+  heightNow(): number {
+    let h = this.levelY(this.base);
+    for (const e of this.elems) {
+      if ((e.t === 'col' || e.t === 'wall') && e.st) h = Math.max(h, this.levelY(e.lv) + 1.2);
+      if ((e.t === 'slab' || e.t === 'beam') && e.st) h = Math.max(h, this.levelY(e.lv) + 1.2);
+    }
+    return h;
+  }
+
+  generateElements() {
+    const E = this.elems;
+    const add = (t: ElemType, lv: number, ix: number, iz: number, ax: number, x: number, z: number, w: number, d: number, vol: number) => {
+      E.push({ id: E.length, t, lv, zn: this.zoneOf(x), ix, iz, ax, x, z, w, d, vol, st: 0, fill: 0, pourT: -1, wk: 0, bFill: 0, bPourT: -1 });
+    };
+    const { xs, zs, nx, nz } = this;
+    const perim = (fn: (side: number, idx: number, x: number, z: number, len: number) => void) => {
+      for (let i = 0; i < nx; i++) fn(0, i, (xs[i] + xs[i + 1]) / 2, zs[0], xs[i + 1] - xs[i]);
+      for (let i = 0; i < nx; i++) fn(1, i, (xs[i] + xs[i + 1]) / 2, zs[nz], xs[i + 1] - xs[i]);
+      for (let k = 0; k < nz; k++) fn(2, k, xs[0], (zs[k] + zs[k + 1]) / 2, zs[k + 1] - zs[k]);
+      for (let k = 0; k < nz; k++) fn(3, k, xs[nx], (zs[k] + zs[k + 1]) / 2, zs[k + 1] - zs[k]);
+    };
+    // foundation piles under every column grid node for tall buildings (>= 20 m)
+    if (needsPiles(this.def)) {
+      const pileVol = Math.PI * 0.4 * 0.4 * 22; // 0.8 m dia x 22 m deep cast-in-place shaft
+      for (let k = 0; k <= nz; k++) for (let i = 0; i <= nx; i++) add('pile', this.base, i, k, 0, xs[i], zs[k], 0.8, 0.8, pileVol);
+    }
+    // raft + ground beams (along every column grid line, inset 0.3 m on perimeter edges so side forms stay outside)
+    for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
+      const w = xs[i + 1] - xs[i], d = zs[k + 1] - zs[k];
+      add('raft', this.base, i, k, 0, (xs[i] + xs[i + 1]) / 2, (zs[k] + zs[k + 1]) / 2, w, d, w * d * 0.5);
+    }
+    for (let k = 0; k <= nz; k++) for (let i = 0; i < nx; i++) {
+      const len = xs[i + 1] - xs[i];
+      const gz = k === 0 ? zs[0] + 0.3 : k === nz ? zs[nz] - 0.3 : zs[k];
+      add('gbeam', this.base, i, k, 0, (xs[i] + xs[i + 1]) / 2, gz, len, 0.6, len * 0.6 * 0.34);
+    }
+    for (let i = 0; i <= nx; i++) for (let k = 0; k < nz; k++) {
+      const len = zs[k + 1] - zs[k];
+      const gx = i === 0 ? xs[0] + 0.3 : i === nx ? xs[nx] - 0.3 : xs[i];
+      add('gbeam', this.base, i, k, 1, gx, (zs[k] + zs[k + 1]) / 2, 0.6, len, len * 0.6 * 0.34);
+    }
+    const cs = this.colSize;
+    for (let s = this.base + 1; s <= this.top; s++) {
+      const h = this.storeyH(s) - 0.2;
+      for (let k = 0; k <= nz; k++) for (let i = 0; i <= nx; i++) add('col', s, i, k, 0, xs[i], zs[k], cs, cs, cs * cs * h);
+      if (s <= 0) perim((side, idx, x, z, len) => add('wall', s, idx, side, side, x, z, len, 0.3, len * 0.3 * h));
+      for (let k = 0; k <= nz; k++) for (let i = 0; i < nx; i++) {
+        const len = xs[i + 1] - xs[i]; add('beam', s, i, k, 0, (xs[i] + xs[i + 1]) / 2, zs[k], len, 0.3, len * 0.3 * 0.35);
+      }
+      for (let i = 0; i <= nx; i++) for (let k = 0; k < nz; k++) {
+        const len = zs[k + 1] - zs[k]; add('beam', s, i, k, 1, xs[i], (zs[k] + zs[k + 1]) / 2, 0.3, len, len * 0.3 * 0.35);
+      }
+      for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
+        const w = xs[i + 1] - xs[i], d = zs[k + 1] - zs[k];
+        add('slab', s, i, k, 0, (xs[i] + xs[i + 1]) / 2, (zs[k] + zs[k + 1]) / 2, w, d, w * d * 0.18);
+      }
+      if (s >= 1) {
+        perim((side, idx, x, z, len) => add('scaf', s, idx, side, side, x, z, len, 1.2, 0));
+        perim((side, idx, x, z, len) => add('facade', s, idx, side, side, x, z, len, 0.25, 0));
+      }
+      for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
+        add('fit', s, i, k, 0, (xs[i] + xs[i + 1]) / 2, (zs[k] + zs[k + 1]) / 2, xs[i + 1] - xs[i], zs[k + 1] - zs[k], 0);
+      }
+    }
+    perim((side, idx, x, z, len) => add('roof', this.top + 1, idx, side, side, x, z, len, 0.25, 0));
+    add('roof', this.top + 1, -1, -1, 9, (xs[0] + xs[nx]) / 2, (zs[0] + zs[nz]) / 2, 4, 3, 0);
+    // cleanup points (ground level, around the building)
+    const r = this.rect;
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2;
+      const cx = (r.x0 + r.x1) / 2 + Math.cos(a) * ((r.x1 - r.x0) / 2 + 3), cz = (r.z0 + r.z1) / 2 + Math.sin(a) * ((r.z1 - r.z0) / 2 + 3);
+      E.push({ id: E.length, t: 'roof', lv: -99, zn: 0, ix: k, iz: 0, ax: 8, x: cx, z: cz, w: 1, d: 1, vol: 0, st: 0, fill: 0, pourT: -1, wk: 0, bFill: 0, bPourT: -1 });
+    }
+  }
+
+  /** Generate work packages; `mk` allocates a WP in the world and returns its id. */
+  generateWPs(mk: (kind: WPKind, lv: number, zn: number, items: number[], deps: number[]) => number) {
+    const Z = this.def.zones, base = this.base, top = this.top;
+    const E = this.elems;
+    const sel = (pred: (e: Elem) => boolean) => E.filter(pred).map((e) => e.id);
+    const zones = Array.from({ length: Z }, (_, i) => i);
+    const hasPrep = this.def.startState === 'siteprep';
+    const prep = hasPrep ? mk('prep', 0, 0, [], []) : -1;
+    const preExc: number[] = [];
+    if (prep >= 0) preExc.push(prep);
+    if (needsPiles(this.def)) preExc.push(mk('piling', base, 0, sel((e) => e.t === 'pile'), []));
+    if (this.def.pit?.ramp) preExc.push(mk('retainingPile', base, 0, [], []));
+    const exc = this.def.pit ? mk('excavate', base, 0, [], preExc) : -1;
+    let pre = exc >= 0 ? [exc] : preExc;
+    if (needsPiles(this.def)) {
+      const chip = mk('pileChip', base, 0, sel((e) => e.t === 'pile'), pre);
+      pre = [chip];
+    }
+    if (this.def.pit) {
+      const pc = this.def.pit.ramp
+        ? mk('pitCompact', base, 0, [], pre)
+        : mk('pitCompactHand', base, 0, sel((e) => e.t === 'raft'), pre);
+      pre = [pc];
+    }
+    const raftCure: number[] = [];
+    const raftStrip: number[] = [];
+    for (const z of zones) {
+      const items = sel((e) => e.t === 'raft' && e.zn === z);
+      const gbItems = sel((e) => e.t === 'gbeam' && e.zn === z);
+      const pourItems = [...gbItems, ...items];
+      const edge = items.filter((id) => { const e = E[id]; return e.ix === 0 || e.ix === this.nx - 1 || e.iz === 0 || e.iz === this.nz - 1; });
+      const formItems = edge.length ? edge : items;
+      const bl = mk('blinding', base, z, pourItems, pre);
+      const bc = mk('blindingCure', base, z, pourItems, [bl]);
+      const gb = mk('gbeamRebar', base, z, gbItems, [bc]);
+      const a = mk('raftRebar', base, z, items, [gb]);
+      const b = mk('raftForm', base, z, formItems, [a]);
+      const c = mk('raftPour', base, z, pourItems, [b]);
+      const rc = mk('raftCure', base, z, pourItems, [c]);
+      raftCure.push(rc);
+      raftStrip.push(mk('raftStrip', base, z, formItems, [rc]));
+    }
+    const shallowBackfill = this.def.pit && this.def.basements === 0 ? mk('backfill', 0, 0, [], raftStrip) : -1;
+    let prevSet = raftCure;
+    const facades: number[] = [], finishes: number[] = [];
+    let slabStripTop: number[] = [];
+    let backfillDep: number[] = [];
+    const scafIds: number[] = [];
+    const setByLevel: number[][] = [];
+    const stripByLevel: number[][] = [];
+    const scafByLevel: number[] = [];
+    for (let s = base + 1; s <= top; s++) {
+      const set: number[] = [], strip: number[] = [];
+      for (const z of zones) {
+        const vert = sel((e) => (e.t === 'col' || e.t === 'wall') && e.lv === s && e.zn === z);
+        const horiz = sel((e) => (e.t === 'slab' || e.t === 'beam') && e.lv === s && e.zn === z);
+        const cr = mk('colRebar', s, z, vert, [prevSet[z]]);
+        const cf = mk('colForm', s, z, vert, [cr]);
+        const cp = mk('colPour', s, z, vert, [cf]);
+        const cc = mk('colCure', s, z, vert, [cp]);
+        const cs = mk('colStrip', s, z, vert, [cc]);
+        const sf = mk('slabForm', s, z, horiz, [cs]);
+        const sr = mk('slabRebar', s, z, horiz, [sf]);
+        const sp = mk('slabPour', s, z, horiz, [sr]);
+        const ss = mk('slabSet', s, z, horiz, [sp]);
+        const st = mk('slabStrip', s, z, horiz, [ss]);
+        set.push(ss); strip.push(st);
+      }
+      setByLevel[s] = set; stripByLevel[s] = strip;
+      if (s >= 1) {
+        const scDeps = [...prevSet];
+        if (s === 1 && shallowBackfill >= 0) scDeps.push(shallowBackfill);
+        const sc = mk('scaffold', s, 0, sel((e) => e.t === 'scaf' && e.lv === s), scDeps);
+        scafByLevel[s] = sc; scafIds.push(sc);
+      }
+      if (s === 0) backfillDep = set;
+      prevSet = set;
+      slabStripTop = strip;
+    }
+    for (let s = base + 1; s <= top; s++) {
+      let fac = -1;
+      if (s >= 1) {
+        const deps = [...stripByLevel[s], scafByLevel[s]];
+        if (s < top) deps.push(...setByLevel[s + 1]);
+        fac = mk('facade', s, 0, sel((e) => e.t === 'facade' && e.lv === s), deps);
+        facades.push(fac);
+      }
+      const mep = mk('mep', s, 0, sel((e) => e.t === 'fit' && e.lv === s), fac >= 0 ? [fac] : [...stripByLevel[s]]);
+      finishes.push(mk('finish', s, 0, sel((e) => e.t === 'fit' && e.lv === s), [mep]));
+    }
+    const roof = mk('roof', top, 0, sel((e) => e.t === 'roof' && e.lv === top + 1), slabStripTop);
+    const bf = shallowBackfill >= 0 ? shallowBackfill : (this.def.basements > 0 ? mk('backfill', 0, 0, [], backfillDep) : -1);
+    // scaffolding is dismantled storey by storey once that storey's facade is closed
+    const sds: number[] = [];
+    let fi = 0;
+    for (let s = 1; s <= top; s++) {
+      const fac = facades[fi++];
+      const deps = [fac];
+      if (s === top) deps.push(roof);
+      sds.push(mk('scaffoldDown', s, 0, sel((e) => e.t === 'scaf' && e.lv === s), deps));
+    }
+    mk('cleanup', 0, 0, sel((e) => e.lv === -99), [...finishes, ...sds, roof, ...raftStrip, ...(bf >= 0 ? [bf] : [])]);
+    void scafIds;
+  }
+}

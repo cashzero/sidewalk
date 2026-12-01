@@ -1,0 +1,41 @@
+import { clamp } from '../core/math.ts';
+
+export const DOZER_RIPPER = { rear: 2.60, travel: 0.71, side: 0.68 };
+export const EXCAVATOR = {
+  boom: 5.7, stick: 2.9, x: -0.15, baseY: 1.75, baseZ: 0.9,
+  toothY: -1.12, toothZ: 0.82, toothSpacing: 0.245, bucketZero: 0.6,
+} as const;
+
+export function excavatorIk(r: number, h: number, secondR: number, secondH = 0) {
+  const l = EXCAVATOR.boom, second = Math.hypot(secondR, secondH);
+  const dx = r - EXCAVATOR.baseZ, dy = h - EXCAVATOR.baseY;
+  const d = clamp(Math.hypot(dx, dy), Math.abs(l - second) + 0.3, l + second - 0.05);
+  const boom = Math.atan2(dy, dx) + Math.acos(clamp((l * l + d * d - second * second) / (2 * l * d), -1, 1));
+  const elbow = Math.PI - Math.acos(clamp((l * l + second * second - d * d) / (2 * l * second), -1, 1));
+  return { boom, arm: -elbow - Math.atan2(secondH, secondR) };
+}
+
+export function excavatorArmTip(boom: number, arm: number) {
+  const g = EXCAVATOR;
+  return { r: g.baseZ + g.boom * Math.cos(boom) + g.stick * Math.cos(boom + arm),
+           h: g.baseY + g.boom * Math.sin(boom) + g.stick * Math.sin(boom + arm) };
+}
+
+export function excavatorToothLink(curl: number) {
+  const g = EXCAVATOR, pitch = curl - g.bucketZero;
+  const c = Math.cos(pitch), s = Math.sin(pitch);
+  return { r: g.stick + g.toothZ * c + g.toothY * s, h: g.toothY * c - g.toothZ * s };
+}
+
+export function excavatorTooth(boom: number, arm: number, curl: number) {
+  const g = EXCAVATOR, second = excavatorToothLink(curl), angle = boom + arm;
+  return { r: g.baseZ + g.boom * Math.cos(boom) + second.r * Math.cos(angle) - second.h * Math.sin(angle),
+           h: g.baseY + g.boom * Math.sin(boom) + second.r * Math.sin(angle) + second.h * Math.cos(angle) };
+}
+export function vehicleGroundFrame(ground: (x: number, z: number) => number, x: number, z: number,
+                                   yaw: number, halfL: number, halfW: number) {
+  const fx = Math.sin(yaw), fz = Math.cos(yaw), hl = Math.max(0.6, halfL * 0.8), hw = Math.max(0.5, halfW * 0.8);
+  const f = ground(x + fx * hl, z + fz * hl), b = ground(x - fx * hl, z - fz * hl);
+  const r = ground(x - fz * hw, z + fx * hw), l = ground(x + fz * hw, z - fx * hw);
+  return { y: (f + b + r + l) / 4, pitch: Math.atan2(f - b, 2 * hl), roll: Math.atan2(r - l, 2 * hw) };
+}

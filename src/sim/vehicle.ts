@@ -1,0 +1,553 @@
+// Vehicle base: path following (pure pursuit, forward & reverse), lock events,
+// route planning over road tiles + zone entries/exits + off-road A*.
+import { Entity } from './entity.ts';
+import type { World } from './world.ts';
+import { angleDiff, clamp, wrapAngle, type V2 } from '../core/math.ts';
+import { zoneById, EDGE_PORTS, GATE_TILES, tileCx, tileCz, washingOut, type ZoneDef } from './layout.ts';
+import { DX, DZ, dirOf } from './nav.ts';
+
+export interface LockEv { s: number; acq?: string; cap?: number; rel?: string; hold?: number; done?: boolean }
+export interface Chunk { p: number[]; rev: boolean; vmax: number; ev: LockEv[]; len: number; san?: boolean }
+
+/** Remove short stubs that reverse direction (cusps) — they make pursuit controllers orbit. */
+export function sanitizeChunk(ch: Chunk, x: number, z: number) {
+  const P = ch.p;
+  if (P.length < 6) { ch.san = true; return; }
+  let changed = true;
+  while (changed && P.length >= 6) {
+    changed = false;
+    for (let k = 1; k < P.length / 2 - 1; k++) {
+      const ax = k === 1 ? x : P[(k - 1) * 2], az = k === 1 ? z : P[(k - 1) * 2 + 1];
+      const bx = P[k * 2], bz = P[k * 2 + 1], cx = P[k * 2 + 2], cz = P[k * 2 + 3];
+      const l1 = Math.hypot(bx - ax, bz - az), l2 = Math.hypot(cx - bx, cz - bz);
+      if (l1 < 0.01 || l2 < 0.01) { P.splice(k * 2, 2); changed = true; break; }
+      const dot = ((bx - ax) * (cx - bx) + (bz - az) * (cz - bz)) / (l1 * l2);
+      if (dot < -0.35 && l1 < 3.5) { P.splice(k * 2, 2); changed = true; break; }
+    }
+  }
+  P[0] = x; P[1] = z;
+  let len = 0; for (let k = 2; k < P.length; k += 2) len += Math.hypot(P[k] - P[k - 2], P[k + 1] - P[k - 1]);
+  ch.len = len; ch.san = true;
+}
+
+/** `wait`: extra locks to take at the zone's hold point before its single-lane access (e.g. the
+ *  excavator's loading slot, so a truck never goes down the ramp to queue behind another one). */
+export type Dest = { zone: string; target?: { x: number; z: number; yaw?: number }; wait?: string[] } | { port: string };
+
+const V_CITY = 10.5, V_SITE = 6.5, V_FREE = 3.2, V_REV = 1.7;
+/** Driving forward on an off-road leg (a zone's way in or out), or along a road. */
+const merging = (v: { route: Chunk[]; ci: number }) => { const c = v.route[v.ci]; return !!c && !c.rev && Math.abs(c.vmax - V_FREE) < 0.01; };
+const onRoad = (v: { route: Chunk[]; ci: number }) => { const c = v.route[v.ci]; return !!c && c.vmax >= V_SITE - 0.01; };
+
+class RouteBuilder {
+  chunks: Chunk[] = [];
+  cur: Chunk | null = null;
+  lastX: number; lastZ: number;
+  constructor(x: number, z: number) { this.lastX = x; this.lastZ = z; }
+  private open(rev: boolean, vmax: number) {
+    if (this.cur && this.cur.rev === rev && this.cur.vmax === vmax) return;
+    this.cur = { p: [this.lastX, this.lastZ], rev, vmax, ev: [], len: 0 };
+    this.chunks.push(this.cur);
+  }
+  add(x: number, z: number, rev: boolean, vmax: number) {
+    if (Math.hypot(x - this.lastX, z - this.lastZ) < 0.6) return;
+    this.open(rev, vmax);
+    const c = this.cur!;
+    c.len += Math.hypot(x - this.lastX, z - this.lastZ);
+    c.p.push(x, z);
+    this.lastX = x; this.lastZ = z;
+  }
+  addPts(pts: V2[], rev: boolean, vmax: number) { for (const p of pts) this.add(p.x, p.z, rev, vmax); }
+  /** Event at the current end of the route (offset may be negative). */
+  event(ev: Omit<LockEv, 's'>, offset = 0, rev = false, vmax = V_FREE) {
+    if (!this.cur) this.open(rev, vmax);
+    this.cur!.ev.push({ ...ev, s: Math.max(0, this.cur!.len + offset) });
+  }
+}
+
+export class Vehicle extends Entity {
+  route: Chunk[] = [];
+  ci = 0; si = 0; cs = 0;
+  arrived = true;
+  zoneId = '';
+  rti = 0; rtj = 0; rdir = 0;
+  maxV = 7; accel = 1.3; decel = 3; turnR = 6.5; pivot = 0.06; wheelR = 0.5; wheelBase = 4;
+  held: string[] = [];
+  holdT = 0;
+  blockT = 0; blocker = 0; ghostT = 0;
+  ignoreId = 0;
+  dock: { x: number; z: number; yaw: number } | null = null;
+  destZone = '';
+  destPort = '';
+  offsite = false; offT = 0;
+  tracked = false;
+  navCls: 0 | 1 | 2 = 1;
+  /** Visiting vehicles (trucks) respect zone capacity; resident machines don't. */
+  zoneLocks = true;
+  moveDir = 1;
+  steer = 0;
+  lastWait = '';
+  kturn = 0; kcool = 0; kax = 0; kaz = 0;
+  leaving = false; departT = 0;
+  /** Hourly rent runs from this sim time (the minimum rental before it is prepaid on hire). */
+  rentFrom = 0;
+  orbKey = ''; orbBest = -1e9; orbSpin = 0;   // livelock (orbiting) guard
+
+  /** Off-hire: get ready to drive away (fold booms, lift outriggers). Returns true once road-ready. */
+  packUp(_w: World, _dt: number): boolean { return true; }
+  /** Off-hire lifecycle: pack up on the spot, then drive out to the edge of the map (removed there). */
+  offHireStep(w: World, dt: number) {
+    this.taskId = 0;
+    if (!this.packUp(w, dt)) { this.setState('packing'); this.wait = ''; return; }
+    if (!this.destPort) {
+      this.departT -= dt;
+      if (this.departT > 0) return;
+      if (!this.plan(w, { port: 'WN' })) { this.wait = 'route'; this.departT = 2; return; }
+      this.setState('leaving'); this.wait = '';
+    }
+    this.drive(w, dt);
+  }
+
+  /** Ground height for wheels. */
+  groundY(w: World, x: number, z: number) { return w.groundY(x, z); }
+
+  // ------------------------------------------------------------ driving
+  /** Advance along the route. Returns true once arrived. */
+  drive(w: World, dt: number): boolean {
+    if (this.arrived) {
+      this.lastWait = ''; this.blockT = 0;
+      this.speed = Math.max(0, this.speed - this.decel * 2 * dt);
+      if (this.dock) this.settleDock(dt);
+      return true;
+    }
+    const ch = this.route[this.ci];
+    if (!ch) { this.finishRoute(w); return true; }
+    if (!ch.san && this.si === 0 && ch.ev.length === 0) sanitizeChunk(ch, this.x, this.z);
+    const P = ch.p, n = P.length / 2;
+    // projection: nearest segment within a small look-ahead window (robust to stubs and cusps)
+    let t = 0, segLen = 0;
+    {
+      let bestK = this.si, bestD = Infinity, bestT = 0, bestL = 1;
+      for (let k = this.si; k <= Math.min(n - 2, this.si + 4); k++) {
+        const ax = P[k * 2], az = P[k * 2 + 1], bx = P[k * 2 + 2], bz = P[k * 2 + 3];
+        const vx = bx - ax, vz = bz - az; const L = Math.hypot(vx, vz) || 1e-6;
+        const tt = ((this.x - ax) * vx + (this.z - az) * vz) / (L * L);
+        const tc = Math.max(0, Math.min(1, tt));
+        const d = Math.hypot(this.x - (ax + vx * tc), this.z - (az + vz * tc));
+        if (d <= bestD + 0.05) { bestD = d; bestK = k; bestT = tt; bestL = L; }
+      }
+      this.si = bestK; t = bestT; segLen = bestL;
+      if (t >= 1 && this.si < n - 2) { this.si++; const ax = P[this.si * 2], az = P[this.si * 2 + 1], bx = P[this.si * 2 + 2], bz = P[this.si * 2 + 3]; segLen = Math.hypot(bx - ax, bz - az) || 1e-6; t = ((this.x - ax) * (bx - ax) + (this.z - az) * (bz - az)) / (segLen * segLen); }
+    }
+    let cum = 0;
+    for (let k = 0; k < this.si; k++) cum += Math.hypot(P[k * 2 + 2] - P[k * 2], P[k * 2 + 3] - P[k * 2 + 1]);
+    const sCur = cum + clamp(t, -0.5, 1.5) * segLen;
+    this.cs = sCur;
+    const remaining = ch.len - sCur;
+    const next = this.route[this.ci + 1];
+    const stopAtEnd = !next || next.rev !== ch.rev;
+    // lookahead target
+    const Ld = clamp(Math.abs(this.speed) * 0.85 + 2.2, 2.2, 7.5);
+    // pure pursuit: first path point ahead of the projection that is at least Ld away from us
+    // (path lookups start at the current segment: walking the whole chunk from its first point for
+    // every probe made path following the single most expensive part of a simulation step)
+    let tp = this.pointAt(ch, sCur + Ld, next && !stopAtEnd ? next : undefined, this.si, cum);
+    for (let s2 = Math.max(0, sCur) + 0.5; s2 < sCur + Ld + 14; s2 += 0.5) {
+      const q = this.pointAt(ch, s2, next && !stopAtEnd ? next : undefined, this.si, cum);
+      if (Math.hypot(q.x - this.x, q.z - this.z) >= Ld || s2 > ch.len + (next && !stopAtEnd ? next.len : 0)) { tp = q; break; }
+    }
+    const rev = ch.rev;
+    const desired = rev ? Math.atan2(this.x - tp.x, this.z - tp.z) : Math.atan2(tp.x - this.x, tp.z - this.z);
+    const err = angleDiff(this.yaw, desired);
+    const ae = Math.abs(err);
+    // speed target
+    let vT = Math.min(ch.vmax, this.maxV, rev ? V_REV : 99);
+    const stopDist = stopAtEnd ? remaining : remaining + 12;
+    vT = Math.min(vT, Math.sqrt(2 * this.decel * 0.6 * Math.max(0, stopDist - 0.25)) + (stopAtEnd ? 0.15 : 0));
+    if (ae > 0.5) vT = Math.min(vT, Math.max(1.1, 4.2 - ae * 2.6));
+    if (ae > 1.4) vT = Math.min(vT, ch.vmax <= V_FREE + 0.01 ? 0.9 : 0.7);
+    if (this.tracked && ae > 0.9) vT = Math.min(vT, 0.2); // crawlers pivot in place
+    if (washingOut(this.x, this.z, this.yaw, rev ? -1 : 1)) vT = Math.min(vT, 1.4); // leaving: through the wheel wash at walking pace
+    // three-point turn: target is behind us and we are slow -> back up while turning toward a fixed aim point
+    if (false && !rev && !this.tracked && ae > 1.75 && this.kturn <= 0 && this.kcool <= 0 && this.speed < 1.6 && remaining > 3) {
+      const aim = this.pointAt(ch, sCur + 7, next && !stopAtEnd ? next : undefined, this.si, cum);
+      this.kturn = 8; this.kax = aim.x; this.kaz = aim.z;
+    }
+    let kt = false;
+    let kerr = err;
+    if (this.kturn > 0) {
+      kerr = angleDiff(this.yaw, Math.atan2(this.kax - this.x, this.kaz - this.z));
+      kt = true;
+      if (Math.abs(kerr) < 0.5) { this.kturn = 0; this.kcool = 3; kt = false; }
+    }
+    let waitReason = '';
+    // lock events
+    for (const ev of ch.ev) {
+      if (ev.done) continue;
+      const d = ev.s - sCur;
+      if (ev.rel && d <= 0) { this.releaseLock(w, ev.rel); if (!ev.acq) { ev.done = true; continue; } }
+      if (ev.acq) {
+        const look = Math.max(3.5, (this.speed * this.speed) / (2 * this.decel) + 2.5);
+        if (d > look) continue;
+        const ok = w.locks.acquire(ev.acq, this.id, ev.cap ?? 1);
+        if (ok) {
+          if (!this.held.includes(ev.acq)) this.held.push(ev.acq);
+          if (ev.hold && ev.hold > 0) {
+            vT = Math.min(vT, Math.sqrt(2 * this.decel * Math.max(0, d - 0.3)));
+            if (d < 1.2 && this.speed < 0.4) { this.holdT += dt; waitReason = 'gate'; if (this.holdT >= ev.hold) { ev.done = true; this.holdT = 0; } }
+          } else if (!ev.rel || d <= 0) ev.done = true;
+        } else {
+          vT = Math.min(vT, Math.sqrt(2 * this.decel * Math.max(0, d - 0.6)));
+          waitReason = 'queue';
+          break; // later locks must not be claimed before this one is granted
+        }
+      }
+    }
+    // traffic conflicts
+    if (this.ghostT > 0) this.ghostT -= dt;
+    else {
+      const gap = w.traffic.gapAhead(w, this);
+      if (gap < 40) {
+        const lim = Math.sqrt(2 * this.decel * Math.max(0, gap - 1.0));
+        if (lim < vT) { vT = lim; if (vT < 0.4 && !waitReason) waitReason = 'traffic'; }
+      }
+    }
+    if (waitReason === 'traffic' && this.speed < 0.3) {
+      this.blockT += dt;
+      const b = this.blocker ? w.ent(this.blocker) as Vehicle | undefined : undefined;
+      const mutual = b && (b as Vehicle).blockT > 6 && ((b as Vehicle).blocker === this.id || this.id < b.id);
+      const parked = b && b.speed < 0.05 && (b as Vehicle).lastWait !== 'traffic';
+      // nosing out of a site area onto a road and stuck nose to nose with road traffic: the one
+      // coming out backs off a few metres to clear the lane (instead of either pushing through)
+      const bv = b as Vehicle | undefined;
+      if (mutual && bv && !this.tracked && this.blockT > 8 && merging(this) && onRoad(bv)) {
+        const bx = this.x - Math.sin(this.yaw) * 3, bz = this.z - Math.cos(this.yaw) * 3;
+        this.route.splice(this.ci, 0, { p: [this.x, this.z, bx, bz], rev: true, vmax: V_FREE, ev: [], len: 3, san: true });
+        this.si = 0; this.blockT = 0; w.stats.count('yieldBack');
+        return false;
+      }
+      const theyBackOff = mutual && bv && !bv.tracked && merging(bv) && onRoad(this);
+      if ((this.blockT > 10 && mutual && !theyBackOff) || (this.blockT > 12 && parked) || this.blockT > 28) { this.ghostT = 3.5; this.blockT = 0; w.stats.count('deadlock'); }
+    } else if (waitReason !== 'traffic') this.blockT = 0;
+    this.lastWait = waitReason;
+    if (waitReason) this.wait = waitReason; else if (this.wait === 'traffic' || this.wait === 'queue' || this.wait === 'gate') this.wait = '';
+    // integrate speed
+    if (this.speed < vT) this.speed = Math.min(vT, this.speed + this.accel * dt);
+    else this.speed = Math.max(vT, this.speed - this.decel * 1.6 * dt);
+    if (kt) { vT = Math.min(Math.max(vT, 1.2), 1.5); this.kturn -= this.speed * dt; if (this.kturn <= 0) this.kcool = 3; }
+    else if (this.kcool > 0) this.kcool -= this.speed * dt;
+    // steering
+    const offroad = ch.vmax <= V_FREE + 0.01 || rev;
+    const maxRate = Math.abs(this.speed) / (offroad ? Math.min(this.turnR, 2.6) : this.turnR) + (offroad ? Math.max(this.pivot, 0.22) : this.pivot);
+    const rate = clamp((kt ? kerr : err) * 2.4, -maxRate, maxRate);
+    this.yaw = wrapAngle(this.yaw + rate * dt);
+    const moveRev = rev || kt;
+    this.steer = clamp(Math.atan2(rate * this.wheelBase, Math.max(Math.abs(this.speed), 0.8)) * (moveRev ? -1 : 1), -0.6, 0.6);
+    const sgn = moveRev ? -1 : 1;
+    this.moveDir = sgn;
+    this.x += Math.sin(this.yaw) * this.speed * sgn * dt;
+    this.z += Math.cos(this.yaw) * this.speed * sgn * dt;
+    this.y = this.groundY(w, this.x, this.z);
+    if (this.j.length < 2) { this.j[0] = 0; this.j[1] = 0; }
+    this.j[0] += (this.speed * sgn * dt) / this.wheelR;
+    this.j[1] = this.steer;
+    // track road position for congestion + restart
+    const [ti, tj] = [Math.floor((this.x + 104) / 4), Math.floor((this.z + 84) / 4)];
+    if (w.roads.at(ti, tj) && (ti !== this.rti || tj !== this.rtj)) {
+      const d = dirOf(ti - this.rti, tj - this.rtj);
+      if (Math.abs(ti - this.rti) + Math.abs(tj - this.rtj) === 1) this.rdir = d;
+      this.rti = ti; this.rtj = tj;
+    }
+    // livelock guard: a full turn of steering without advancing along the chunk means we are
+    // orbiting a target inside our turning circle. Close to the end: accept it. Otherwise back
+    // off a few metres (opposite to the current direction) and approach again.
+    let forced = false;
+    const key = `${this.ci}:${this.route.length}:${ch.len.toFixed(2)}`;
+    if (key !== this.orbKey) { this.orbKey = key; this.orbBest = -1e9; this.orbSpin = 0; }
+    if (sCur > this.orbBest + 0.5) { this.orbBest = sCur; this.orbSpin = 0; }
+    else if (Math.abs(this.speed) > 0.2) this.orbSpin += Math.abs(rate) * dt;
+    if (this.orbSpin > Math.PI * 2 && !kt) {
+      this.orbSpin = 0; this.orbBest = -1e9;
+      w.stats.count('orbit');
+      const dEnd = Math.hypot(P[P.length - 2] - this.x, P[P.length - 1] - this.z);
+      if (dEnd < Math.max(2.5, this.turnR * 1.6)) forced = true; // circling just past the end: take it as reached
+      else {
+        const bx = this.x - Math.sin(this.yaw) * 4 * sgn, bz = this.z - Math.cos(this.yaw) * 4 * sgn;
+        this.route.splice(this.ci, 0, { p: [this.x, this.z, bx, bz], rev: !moveRev, vmax: V_FREE, ev: [], len: 4, san: true });
+        this.si = 0;
+        return false;
+      }
+    }
+    // chunk end
+    if ((remaining < 0.45 || forced) && !kt && (Math.abs(this.speed) < 0.3 || !stopAtEnd || forced)) {
+      for (const ev of ch.ev) { if (ev.rel && !ev.done) this.releaseLock(w, ev.rel); }
+      this.ci++; this.si = 0;
+      if (this.ci >= this.route.length) { this.finishRoute(w); return true; }
+    }
+    return false;
+  }
+
+  /** Point at arc length `s` along the chunk. `k0`/`acc0`: a segment known to start at or before
+   *  `s` and the arc length up to it (summed exactly as below, so the result is bit-identical). */
+  private pointAt(ch: Chunk, s: number, next?: Chunk, k0 = 0, acc0 = 0): V2 {
+    const P = ch.p;
+    if (s >= ch.len && next) return this.pointAt(next, s - ch.len);
+    if (!(s > acc0)) { k0 = 0; acc0 = 0; }
+    let acc = acc0;
+    for (let k = k0; k < P.length / 2 - 1; k++) {
+      const ax = P[k * 2], az = P[k * 2 + 1], bx = P[k * 2 + 2], bz = P[k * 2 + 3];
+      const l = Math.hypot(bx - ax, bz - az);
+      if (acc + l >= s) { const t = l > 0 ? (s - acc) / l : 0; return { x: ax + (bx - ax) * t, z: az + (bz - az) * t }; }
+      acc += l;
+    }
+    const m = P.length;
+    // extend past the end along the last segment direction for stable steering
+    const ex = P[m - 2], ez = P[m - 1], fx = P[m - 4] ?? ex, fz = P[m - 3] ?? ez;
+    const l = Math.hypot(ex - fx, ez - fz) || 1;
+    const over = Math.min(2, s - acc);
+    return { x: ex + ((ex - fx) / l) * over, z: ez + ((ez - fz) / l) * over };
+  }
+
+  rearExtent(): number { return this.halfL; }
+
+  /** Leading-bumper samples along the route ahead: [x,z,dist] triples. */
+  samples(out: number[], look: number, step = 1.6): number {
+    out.length = 0;
+    if (this.arrived || !this.route[this.ci]) return 0;
+    let ch = this.route[this.ci];
+    let s = this.cs + (ch.rev ? this.rearExtent() : this.halfL);
+    let ci = this.ci, n = 0, d = 0;
+    while (d <= look && n < 12) {
+      if (s > ch.len) {
+        const nx = this.route[ci + 1];
+        if (!nx || nx.rev !== ch.rev) { const p = this.pointAt(ch, ch.len); out.push(p.x, p.z, d); n++; break; }
+        s -= ch.len; ci++; ch = nx;
+      }
+      const p = this.pointAt(ch, s);
+      out.push(p.x, p.z, d); n++;
+      s += step; d += step;
+    }
+    return n;
+  }
+
+  private settleDock(dt: number) {
+    const k = Math.min(1, dt * 1.5);
+    const d = this.dock!;
+    this.x += (d.x - this.x) * k; this.z += (d.z - this.z) * k;
+    this.yaw = wrapAngle(this.yaw + angleDiff(this.yaw, d.yaw) * k);
+  }
+
+  private finishRoute(w: World) {
+    for (const ch of this.route) for (const ev of ch.ev) if (ev.rel && !ev.done) { this.releaseLock(w, ev.rel); ev.done = true; }
+    this.arrived = true;
+    this.route = []; this.ci = 0; this.si = 0;
+    if (this.destPort) { this.offsite = true; this.active = false; this.zoneId = ''; for (const h of [...this.held]) this.releaseLock(w, h); }
+    else this.zoneId = this.destZone;
+  }
+
+  releaseLock(w: World, key: string) {
+    w.locks.release(key, this.id);
+    const i = this.held.indexOf(key); if (i >= 0) this.held.splice(i, 1);
+    // handing back the zone on the way out means we have left it: a new plan starts from the road
+    if (this.zoneId && key === 'z:' + this.zoneId && !this.arrived) this.zoneId = '';
+  }
+
+  // ------------------------------------------------------------ planning
+  /** Start position on the road network from the current zone (or road state). */
+  plan(w: World, dest: Dest): boolean {
+    w.locks.dequeueAll(this.id);   // a new plan re-requests what it needs; never leave a stale queue entry
+    // turning away from a zone we were still driving to: hand back the place taken at its entrance
+    if (!this.arrived && this.destZone && this.destZone !== this.zoneId && !('zone' in dest && dest.zone === this.destZone)) this.releaseLock(w, 'z:' + this.destZone);
+    // a single-lane way in and the loading slot taken with it are only ours while in that zone (the
+    // way out hands them back): any others are left over from a trip given up on the way, and two
+    // trucks each holding what the other waited for deadlocked a pit
+    const zl = this.zoneId ? zoneById.get(this.zoneId)?.lane : undefined;
+    for (const h of [...this.held]) if ((h.startsWith('slot:') && !zl) || ((h.startsWith('lane:') || h.startsWith('ramp:')) && h !== zl)) this.releaseLock(w, h);
+    const rb = new RouteBuilder(this.x, this.z);
+    let si = this.rti, sj = this.rtj, sdir = this.rdir;
+    const destAccess = this.destAccessHint(dest);
+    if (this.zoneId) {
+      const z = zoneById.get(this.zoneId);
+      if (z) {
+        // same zone, just move inside
+        if ('zone' in dest && dest.zone === this.zoneId) {
+          if (dest.target) {
+            const lane = this.zoneLocks ? z.lane : undefined;
+            if (lane) rb.event({ acq: lane }, 0);
+            const ok = this.innerLeg(w, rb, dest.target.x, dest.target.z);
+            if (!ok) return false;
+            if (lane) rb.event({ rel: lane });
+          }
+          this.commit(rb, dest);
+          return true;
+        }
+        let best = z.exits[0], bc = Infinity;
+        for (const ex of z.exits) {
+          const d = dirOf(ex.exitTile[0] - ex.exitFromTile[0], ex.exitTile[1] - ex.exitFromTile[1]);
+          const path = w.roads.find(ex.exitTile[0], ex.exitTile[1], d, destAccess[0], destAccess[1], -1);
+          const c = path ? path.length : 999;
+          if (c < bc) { bc = c; best = ex; }
+        }
+        // claim the single-lane ramp before moving off, so we never wait at its foot. Trucks only:
+        // resident machines never take part in the lane protocol (an excavator queuing behind a
+        // truck that waits to be loaded by it deadlocked)
+        const lane = this.zoneLocks ? z.lane : undefined;
+        if (lane) rb.event({ acq: lane }, 0);
+        // already outside the zone's area (e.g. loaded at the very mouth of a pit): join the way out
+        // at its nearest point instead of driving back in to where it starts
+        let k0 = 0;
+        const r = z.inner;
+        if (r && !(this.x > r.x0 && this.x < r.x1 && this.z > r.z0 && this.z < r.z1)) {
+          let bd = Infinity;
+          for (let k = 0; k < best.pts.length - 1; k++) { const d = Math.hypot(best.pts[k].x - this.x, best.pts[k].z - this.z); if (d < bd) { bd = d; k0 = k; } }
+        }
+        if (z.inner) { if (!this.innerLeg(w, rb, best.pts[k0].x, best.pts[k0].z)) rb.add(best.pts[k0].x, best.pts[k0].z, false, V_FREE); }
+        // clear of the way in (by default: back on the road): hand back the lane and the loading
+        // slot taken with it — only now may the next truck leave the holding bay
+        const clear = Math.max(k0, Math.min(best.clear ?? best.pts.length - 1, best.pts.length - 1));
+        const handBack = () => { if (lane) rb.event({ rel: lane }); for (const h of this.held) if (h.startsWith('slot:')) rb.event({ rel: h }); };
+        if (clear === k0) handBack();
+        for (let k = k0 + 1; k < best.pts.length; k++) { rb.add(best.pts[k].x, best.pts[k].z, false, V_FREE); if (k === clear) handBack(); }
+        if (this.zoneLocks) rb.event({ rel: 'z:' + this.zoneId });
+        si = best.exitTile[0]; sj = best.exitTile[1];
+        sdir = dirOf(best.exitTile[0] - best.exitFromTile[0], best.exitTile[1] - best.exitFromTile[1]);
+      }
+    }
+    if ('port' in dest) {
+      const port = EDGE_PORTS.find((p) => p.id === dest.port)!;
+      const tiles = w.roads.find(si, sj, sdir, port.i, port.j, -1);
+      if (!tiles) return false;
+      this.addRoad(w, rb, tiles, sdir, true);
+      this.commit(rb, dest);
+      return true;
+    }
+    const z = zoneById.get(dest.zone);
+    if (!z) return false;
+    let bestE = z.entries[0], bestTiles: [number, number][] | null = null, bc = Infinity;
+    for (const en of z.entries) {
+      const gd = dirOf(en.accessTile[0] - en.fromTile[0], en.accessTile[1] - en.fromTile[1]);
+      const tiles = w.roads.find(si, sj, sdir, en.accessTile[0], en.accessTile[1], gd);
+      if (tiles && tiles.length < bc) { bc = tiles.length; bestE = en; bestTiles = tiles; }
+    }
+    if (!bestTiles) return false;
+    this.addRoad(w, rb, bestTiles, sdir, false);
+    if (this.zoneLocks) rb.event({ acq: 'z:' + z.id, cap: z.cap }, 0, false, V_SITE);
+    const rf = bestE.revFrom ?? 999;
+    // area zones with a target: follow the entry only as far as the point nearest the target from
+    // which the target can actually be reached (e.g. stop at the top of a ramp that is still being
+    // cut, or on the undug side of a shallow pit, instead of driving into a hole first)
+    let last = bestE.pts.length - 1;
+    if (dest.target && z.inner && rf >= 999) {
+      const tg = dest.target, cls = this.tracked ? 2 : this.navCls;
+      // (never short of the hold point: the lane locks are taken there)
+      const k0 = Math.max(1, bestE.hold ?? 1);
+      const order = bestE.pts.map((p, k) => ({ k, d: Math.hypot(p.x - tg.x, p.z - tg.z) })).filter((o) => o.k >= k0).sort((a, b) => a.d - b.d || b.k - a.k);
+      for (const o of order) { if (w.nav.find(bestE.pts[o.k].x, bestE.pts[o.k].z, tg.x, tg.z, cls, 4000)) { last = o.k; break; } }
+    }
+    for (let k = 0; k <= last; k++) {
+      const p = bestE.pts[k];
+      rb.add(p.x, p.z, k > rf, k > rf ? V_REV : V_FREE);
+      // holding bay: wait here (off the road, beside the way out) for the slot and the free lane
+      if (k === bestE.hold && z.lane && this.zoneLocks) {
+        for (const key of dest.wait ?? []) rb.event({ acq: key });
+        rb.event({ acq: z.lane });
+      }
+    }
+    if (dest.target && z.inner) {
+      // unreachable targets end at the zone anchor (safe) instead of a straight line through obstacles
+      this.innerLeg(w, rb, dest.target.x, dest.target.z);
+    }
+    // inside the pit a truck keeps the lane lock until it is parked
+    if (z.lane) rb.event({ rel: z.lane });
+    this.commit(rb, dest);
+    return true;
+  }
+
+  /** Extend the planned route with a manoeuvre leg through `pts` (forward, or reversing). */
+  appendLeg(pts: { x: number; z: number }[], rev: boolean) {
+    const last = this.route[this.route.length - 1];
+    const rb = new RouteBuilder(last ? last.p[last.p.length - 2] : this.x, last ? last.p[last.p.length - 1] : this.z);
+    rb.addPts(pts, rev, rev ? V_REV : V_FREE);
+    for (const c of rb.chunks) { c.san = true; this.route.push(c); }
+    if (rb.chunks.length && this.arrived) { this.arrived = false; this.ci = this.route.length - rb.chunks.length; this.si = 0; }
+  }
+
+  private destAccessHint(dest: Dest): [number, number] {
+    if ('port' in dest) { const p = EDGE_PORTS.find((q) => q.id === dest.port)!; return [p.i, p.j]; }
+    const z = zoneById.get(dest.zone);
+    return z ? z.entries[0].accessTile : [this.rti, this.rtj];
+  }
+
+  private innerLeg(w: World, rb: RouteBuilder, tx: number, tz: number): boolean {
+    const cls = this.tracked ? 2 : this.navCls;
+    const path = w.nav.find(rb.lastX, rb.lastZ, tx, tz, cls);
+    if (!path) return false;
+    for (const p of path) rb.add(p.x, p.z, false, V_FREE);
+    return true;
+  }
+
+  private addRoad(w: World, rb: RouteBuilder, tiles: [number, number][], sdir: number, toPort: boolean) {
+    const pts = w.roads.toPoints(tiles, sdir);
+    // map points back to tiles (U-turns produce 2 points)
+    let pi = 0;
+    for (let k = 0; k < tiles.length; k++) {
+      const [i, j] = tiles[k];
+      const kind = w.roads.at(i, j);
+      const din = k > 0 ? dirOf(i - tiles[k - 1][0], j - tiles[k - 1][1]) : sdir;
+      const dout = k < tiles.length - 1 ? dirOf(tiles[k + 1][0] - i, tiles[k + 1][1] - j) : din;
+      const count = ((din + 2) & 3) === dout ? 2 : 1;
+      const skip = k === 0 || (!toPort && k === tiles.length - 1);
+      const gate = GATE_TILES.find((g) => g.i === i && g.j === j);
+      const vmax = gate ? 3 : kind === 1 ? V_CITY : V_SITE;
+      if (gate && !skip && DX[din] === gate.inDir[0] && DZ[din] === gate.inDir[1]) {
+        // stop for gate check before entering the gate tile
+        const gx = tileCx(i) - DX[din] * 1.6, gz = tileCz(j) - DZ[din] * 1.6;
+        const p = pts[pi];
+        rb.add(gx + (p.x - tileCx(i)) * (DX[din] ? 0 : 1), gz + (p.z - tileCz(j)) * (DZ[din] ? 0 : 1), false, 3);
+        rb.event({ acq: `gate:${i},${j}`, hold: 2.2 }, 0, false, 3);
+        rb.event({ rel: `gate:${i},${j}` }, 7, false, 3);
+      }
+      for (let c = 0; c < count; c++) {
+        if (!skip) rb.add(pts[pi].x, pts[pi].z, false, vmax);
+        pi++;
+      }
+    }
+  }
+
+  private commit(rb: RouteBuilder, dest: Dest) {
+    for (const c of rb.chunks) c.ev.sort((a, b) => a.s - b.s || (a.rel ? -1 : 1));
+    this.route = rb.chunks;
+    this.ci = 0; this.si = 0; this.cs = 0;
+    this.arrived = this.route.length === 0;
+    this.dock = null;
+    if ('port' in dest) { this.destPort = dest.port; this.destZone = ''; }
+    else { this.destPort = ''; this.destZone = dest.zone; if (this.arrived) this.zoneId = dest.zone; }
+    if (this.arrived && 'zone' in dest) this.zoneId = dest.zone;
+  }
+
+  /** Enter the map at a port, heading inward. */
+  spawnAt(w: World, portId: string) {
+    const p = EDGE_PORTS.find((q) => q.id === portId)!;
+    const inward = p.i === 0 ? 0 : p.i === 51 ? 2 : p.j === 0 ? 1 : 3;
+    const off = 1.9;
+    const rx = -DZ[inward], rz = DX[inward];
+    this.x = tileCx(p.i) + rx * off - DX[inward] * 1.5; this.z = tileCz(p.j) + rz * off - DZ[inward] * 1.5;
+    this.yaw = Math.atan2(DX[inward], DZ[inward]);
+    this.y = 0;
+    this.rti = p.i; this.rtj = p.j; this.rdir = inward;
+    this.zoneId = ''; this.offsite = false; this.active = true; this.arrived = true; this.route = [];
+    this.speed = 0;
+    this.snapshot();
+    void w;
+  }
+
+  /** Teleport-free placement into a zone pose (used for initial scenario). */
+  placeInZone(zoneId: string, x?: number, z?: number, yaw?: number) {
+    const zd: ZoneDef | undefined = zoneById.get(zoneId);
+    if (!zd) return;
+    this.x = x ?? zd.pose.x; this.z = z ?? zd.pose.z; this.yaw = yaw ?? zd.pose.yaw;
+    this.zoneId = zoneId; this.arrived = true; this.route = [];
+    this.snapshot();
+  }
+
+}

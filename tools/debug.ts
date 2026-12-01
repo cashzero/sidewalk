@@ -1,0 +1,14 @@
+declare const process: { argv: string[] };
+import { newGame } from '../src/sim/scenario.ts';
+const w = newGame();
+const mins = Number(process.argv[2] ?? 20);
+for (let i = 0; i < mins * 20 * 4; i++) w.step();
+const ex: any = w.list.find((e) => e.kind === 'excavator');
+console.log('EX', ex.state, ex.phase, ex.dv, ex.x.toFixed(1), ex.z.toFixed(1), 'pr', ex.pr.toFixed(2), ex.ph.toFixed(2), 'swing', ex.swing.toFixed(2), 'fill', ex.fill, 'task', ex.taskId, w.earth.pits.C.loading, w.earth.pits.C.spots);
+const h: any = w.list.find((e) => e.kind === 'hoist');
+console.log('HOIST', h.state, h.target, h.carY.toFixed(1), 'riders', h.riders, 'reqs', JSON.stringify(h.reqs));
+for (const wk of w.workers().filter((x: any) => x.wait === 'hoist').slice(0, 4) as any[]) console.log(' waiting', wk.id, wk.mode, wk.bId, wk.level, wk.x.toFixed(1), wk.z.toFixed(1), JSON.stringify(wk.steps[0]).slice(0, 80), wk.inHoist, wk.hoistReq);
+for (const t of w.tasks.list().filter((t) => t.type === 'rig' || t.type === 'lift')) console.log('T', t.id, t.type, t.state, t.agent, JSON.stringify(t.d).slice(0, 160));
+for (const wk of w.workers().filter((x) => x.trade === 'laborer') as any[]) console.log(' lab', wk.id, wk.state, wk.phase, wk.taskId, wk.mode, wk.x.toFixed(1), wk.z.toFixed(1), wk.steps.length);
+for (const e of w.list.filter((e) => e.kind === 'dumpTruck') as any[]) console.log('DT', e.id, e.state, e.phase, e.wait, e.zoneId, e.x.toFixed(1), e.z.toFixed(1), 'load', e.load.toFixed(1), e.held, e.taskId);
+console.log('locks', JSON.stringify(Object.fromEntries(Object.entries(w.locks.m).filter(([, l]: any) => l.holders.length || l.queue.length))));

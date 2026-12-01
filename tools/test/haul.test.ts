@@ -1,0 +1,113 @@
+// Excavation haulage: pit C's single-lane ramp, where trucks wait, and where the soil goes.
+//   node --experimental-strip-types --no-warnings --test tools/test/haul.test.ts
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { newGame, greenfield, run, fmt, completeWP } from './kit.ts';
+import type { World } from '../../src/sim/world.ts';
+import type { Vehicle } from '../../src/sim/vehicle.ts';
+
+const RAMP = { x0: 26, z0: 18.6, x1: 42.5, z1: 24 };            // pit C ramp (single lane)
+const PIT_C_AREA = { x0: 14, z0: 0, x1: 53, z1: 27 };            // pit, ramp mouth, holding bay
+const inside = (r: typeof RAMP, x: number, z: number) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1;
+const trucks = (w: World) => w.list.filter((e) => e.kind === 'dumpTruck' && !e.removed && e.active) as Vehicle[];
+
+test('pit C ramp: one truck at a time, the next one waits off the road, nobody pushes through', () => {
+  const w = newGame();
+  const p0 = w.earth.pits.C.progress(w);
+  let twoOnRamp = 0, roadWait = 0;
+  const ghosts: string[] = [];
+  const ghostPrev = new Map<number, number>();
+  const r = run(w, 10, {
+    until: (ww) => {
+      const ts = trucks(ww);
+      const on = ts.filter((t) => inside(RAMP, t.x, t.z));
+      if (on.length > 1) twoOnRamp++;
+      for (const t of ts) {
+        if (t.wait === 'queue' && Math.abs(t.speed) < 0.1 && ww.isRoadAt(t.x, t.z)) roadWait++;
+        const g = t.ghostT;
+        if (g > 3.3 && !((ghostPrev.get(t.id) ?? 0) > 0) && inside(PIT_C_AREA, t.x, t.z)) {
+          const b = t.blocker ? ww.ent(t.blocker) : undefined;
+          ghosts.push(`${t.name} at (${t.x.toFixed(1)}, ${t.z.toFixed(1)}) through ${b?.name ?? '?'} at (${b?.x.toFixed(1)}, ${b?.z.toFixed(1)})`);
+        }
+        ghostPrev.set(t.id, g);
+      }
+      return false;
+    },
+  });
+  assert.deepEqual(r.violations, [], fmt(r));
+  assert.equal(twoOnRamp, 0, `seconds with two trucks on the ramp: ${twoOnRamp}`);
+  assert.equal(roadWait, 0, `seconds a truck stood on the road waiting for a lock: ${roadWait}`);
+  assert.deepEqual(ghosts, [], 'trucks forced their way through another vehicle around pit C');
+  const p1 = w.earth.pits.C.progress(w);
+  assert.ok(p1 > p0 + 0.06, `excavation went on (${(p0 * 100).toFixed(0)}% → ${(p1 * 100).toFixed(0)}%)`);
+});
+
+test('pit B: trucks and the excavator get in and out without passing through the parked mobile crane', () => {
+  const w = greenfield();
+  const AREA = { x0: -62, z0: 6, x1: -26, z1: 36 };
+  const ghosts: string[] = [];
+  const prev = new Map<number, number>();
+  const r = run(w, 24, {
+    until: (ww) => {
+      for (const e of ww.list) {
+        if (e.removed || !(e.kind === 'dumpTruck' || e.kind === 'excavator')) continue;
+        const v = e as Vehicle, g = v.ghostT;
+        const b = v.blocker ? ww.ent(v.blocker) : undefined;
+        if (g > 3.3 && !((prev.get(v.id) ?? 0) > 0) && inside(AREA, v.x, v.z) && b?.kind === 'mobileCrane') {
+          ghosts.push(`${v.name} at (${v.x.toFixed(1)}, ${v.z.toFixed(1)}) through ${b?.name ?? '?'} at (${b?.x.toFixed(1)}, ${b?.z.toFixed(1)})`);
+        }
+        prev.set(v.id, g);
+      }
+      return ww.earth.pits.B.done;
+    },
+  });
+  assert.deepEqual(r.violations, [], fmt(r));
+  assert.ok(w.earth.pits.B.done, `pit B dug out within a day (at ${(w.earth.pits.B.progress(w) * 100).toFixed(0)}%)`);
+  assert.deepEqual(ghosts, [], 'vehicles forced their way through the mobile crane parked at stand B');
+});
+
+test('excavated soil is hauled off site by default (the stockpile does not grow)', () => {
+  const w = newGame();
+  const v0 = w.earth.stockVolume(w);
+  const r = run(w, 8);
+  assert.deepEqual(r.violations, [], fmt(r));
+  assert.equal(w.stats.n('loadsOn'), 0, 'no loads tipped on site');
+  assert.ok(w.stats.n('loadsOff') >= 3, `loads hauled away: ${w.stats.n('loadsOff')}`);
+  assert.ok(w.earth.stockVolume(w) <= v0 + 2, `stockpile ${v0.toFixed(0)} → ${w.earth.stockVolume(w).toFixed(0)} m³`);
+});
+
+test('keeping backfill soil: the stockpile takes loads only up to what the backfills still need', () => {
+  const w = newGame();
+  w.settings.haulOffsite = false;
+  const reserve = w.earth.backfillReserve(w);
+  // a pile already close to the reserve: a load or two more, then everything leaves the site
+  const r0 = w.earth.stockRect;
+  for (let k = 0; w.earth.stockVolume(w) < reserve - 18 && k < 400; k++) w.terrain.deposit(r0.x0 + 4 + (k % 3) * 2, r0.z1 - 3 - ((k / 3) | 0) % 8, 4, 3, 0.8, r0);
+  assert.ok(reserve > 300, `backfill reserve ${reserve.toFixed(0)} m³`);
+  const r = run(w, 8);
+  assert.deepEqual(r.violations, [], fmt(r));
+  assert.ok(w.stats.n('loadsOn') >= 1, 'loads tipped on site while short of the reserve');
+  assert.ok(w.stats.n('loadsOff') >= 2, `the rest hauled away (${w.stats.n('loadsOff')} loads)`);
+  assert.ok(w.earth.stockVolume(w) <= reserve + 13, `stockpile ${w.earth.stockVolume(w).toFixed(0)} m³ vs reserve ${reserve.toFixed(0)} m³`);
+});
+
+test('backfill short of soil: trucks bring soil in, tip it on the stockpile, the loader fills the pit', () => {
+  const w = newGame();
+  const pit = w.earth.pits.C;
+  pit.predig(w, 1); pit.done = true;
+  // the basement is built: every prerequisite of the backfill done, deepest first
+  const doneDeps = (id: number) => { for (const d of w.wps[id].deps) { if (w.wps[d].state !== 'done') { doneDeps(d); completeWP(w, w.wps[d], 1, 3000); } } };
+  doneDeps(w.findWP('C', 'backfill')!.id);
+  run(w, 0.1);
+  assert.equal(w.findWP('C', 'backfill')!.state, 'active', 'backfill under way');
+  const d0 = w.earth.backfillDeficit(w, 'C'), s0 = w.earth.stockVolume(w);
+  assert.ok(d0 > s0 + 200, `backfill needs ${d0.toFixed(0)} m³, stockpile holds ${s0.toFixed(0)} m³`);
+  const r = run(w, 12);
+  assert.deepEqual(r.violations, [], fmt(r));
+  const d1 = w.earth.backfillDeficit(w, 'C'), s1 = w.earth.stockVolume(w);
+  assert.ok(w.stats.n('loadsIn') >= 2, `loads bought in: ${w.stats.n('loadsIn')}`);
+  assert.ok((w.inv.spent.soil ?? 0) > 0, 'bought-in soil is paid for');
+  assert.ok(d0 - d1 > 20, `the loader is filling the pit (${(d0 - d1).toFixed(0)} m³ placed)`);
+  // soil on site (placed + still on the pile) grew: it came in by truck
+  assert.ok(d0 - d1 + s1 > s0 + 20, `placed ${(d0 - d1).toFixed(0)} m³ + pile ${s1.toFixed(0)} m³ vs ${s0.toFixed(0)} m³ on the pile at the start`);
+});

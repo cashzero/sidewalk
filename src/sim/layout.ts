@@ -1,0 +1,356 @@
+// Static site layout: roads, buildings, stations/zones, storage pads and props.
+// Rendering reads this too, but the simulation never depends on rendering.
+import { TILE, MAP, LANE_OFFSET_SITE, LANE_OFFSET_CITY, type Material } from './config.ts';
+import type { V2, Rect } from '../core/math.ts';
+
+export const tileCx = (i: number) => MAP.x0 + TILE * i + TILE / 2;
+export const tileCz = (j: number) => MAP.z0 + TILE * j + TILE / 2;
+export const tileOf = (x: number, z: number): [number, number] => [Math.floor((x - MAP.x0) / TILE), Math.floor((z - MAP.z0) / TILE)];
+
+export type RoadKind = 0 | 1 | 2 | 3; // none, city, site, gate
+export interface RoadSeed { i: number; j: number; kind: RoadKind }
+
+export function initialRoads(): RoadSeed[] {
+  const out: RoadSeed[] = [];
+  const add = (i: number, j: number, kind: RoadKind) => out.push({ i, j, kind });
+  // City ring (single tile rows, rendered wide)
+  for (let i = 0; i < 52; i++) { add(i, 7, 1); add(i, 34, 1); }
+  for (let j = 0; j < 42; j++) { if (j !== 7 && j !== 34) { add(7, j, 1); add(44, j, 1); } }
+  // North gate connector + gate
+  add(31, 8, 1); add(31, 9, 3);
+  // East gate connector + gate
+  add(43, 23, 1); add(42, 23, 3);
+  // Site roads
+  for (let j = 10; j <= 16; j++) add(31, j, 2);            // R1
+  for (let i = 11; i <= 38; i++) { if (i !== 31) add(i, 16, 2); } // R2 (31,16 already)
+  for (let j = 17; j <= 30; j++) add(38, j, 2);            // R3
+  for (let i = 11; i <= 37; i++) add(i, 30, 2);            // R4
+  for (let j = 17; j <= 29; j++) add(11, j, 2);            // R5
+  for (let i = 39; i <= 41; i++) add(i, 23, 2);            // east spur
+  return out;
+}
+export const laneOffsetFor = (kind: RoadKind) => (kind === 1 ? LANE_OFFSET_CITY : LANE_OFFSET_SITE);
+
+/** Map-edge tiles where off-site vehicles appear/disappear. */
+export const EDGE_PORTS = [
+  { id: 'NE', i: 51, j: 7 }, { id: 'NW', i: 0, j: 7 },
+  { id: 'SE', i: 51, j: 34 }, { id: 'SW', i: 0, j: 34 },
+  { id: 'EN', i: 44, j: 0 }, { id: 'ES', i: 44, j: 41 },
+  { id: 'WN', i: 7, j: 0 }, { id: 'WS', i: 7, j: 41 },
+];
+export const GATE_TILES = [{ i: 31, j: 9, inDir: [0, 1] as [number, number] }, { i: 42, j: 23, inDir: [-1, 0] as [number, number] }];
+
+// ---------------------------------------------------------------- Buildings
+export interface BuildingDef {
+  id: string; name: string;
+  x0: number; z0: number; bayX: number[]; bayZ: number[];
+  floors: number; basements: number; floorH: number; basementH: number;
+  groundY: number; zones: number;
+  access: { x: number; z: number; kind: 'hoist' | 'stair'; side: 'n' | 's' | 'e' | 'w' };
+  pumpStation: string; mixerStation: string;
+  // ground-plan position of the floor staging area: the middle of a bay clear of columns (or of two bays with no
+  // column between them), so the crane's landing area there (src/sim/landing.ts) is one opening in the deck above
+  staging: { x: number; z: number };
+  startState: 'structure5' | 'foundation' | 'excavation' | 'siteprep';
+  pit?: { x0: number; z0: number; x1: number; z1: number; depth: number; ramp?: { z0: number; z1: number; xTop: number; xBottom: number } };
+  roof: 'flat';
+  facadeStyle: 'residential' | 'podium' | 'office';
+}
+
+export const BUILDINGS: BuildingDef[] = [
+  {
+    id: 'A', name: 'A棟 住宅大樓', x0: -38, z0: -8, bayX: [6, 6, 6, 6], bayZ: [6, 6, 6],
+    floors: 12, basements: 0, floorH: 3.4, basementH: 0, groundY: 0, zones: 2,
+    access: { x: -12.18, z: 1.0, kind: 'hoist', side: 'e' },
+    pumpStation: 'pumpA', mixerStation: 'mixA', staging: { x: -17, z: 7 },
+    startState: 'structure5', roof: 'flat', facadeStyle: 'residential',
+    pit: { x0: -39, z0: -9, x1: -13, z1: 11, depth: 0.6 },
+  },
+  {
+    id: 'B', name: 'B棟 附屬建築', x0: -49, z0: 17, bayX: [6, 6, 6], bayZ: [6, 6],
+    floors: 3, basements: 0, floorH: 3.6, basementH: 0, groundY: 0, zones: 1,
+    access: { x: -28.9, z: 19.6, kind: 'stair', side: 'e' },
+    pumpStation: 'pumpB', mixerStation: 'mixB', staging: { x: -34, z: 20 },
+    startState: 'foundation', roof: 'flat', facadeStyle: 'office',
+    pit: { x0: -50, z0: 16, x1: -30, z1: 30, depth: 0.6 },
+  },
+  {
+    id: 'C', name: 'C棟 商場（含地下室）', x0: 19, z0: 5, bayX: [5, 5, 5, 5], bayZ: [4.5, 4.5, 4.5],
+    floors: 4, basements: 1, floorH: 3.6, basementH: 4.0, groundY: 0, zones: 2,
+    access: { x: 17.1, z: 6.4, kind: 'stair', side: 'w' },
+    pumpStation: 'pumpC', mixerStation: 'mixC', staging: { x: 24, z: 7.25 },
+    startState: 'excavation', roof: 'flat', facadeStyle: 'podium',
+    pit: { x0: 16, z0: 3.5, x1: 42, z1: 24, depth: 4.6, ramp: { z0: 18.6, z1: 24, xTop: 42, xBottom: 26 } },
+  },
+  {
+    id: 'D', name: 'D棟 社區會館', x0: -12, z0: 22, bayX: [5, 5, 5], bayZ: [5, 5],
+    floors: 2, basements: 0, floorH: 3.6, basementH: 0, groundY: 0, zones: 1,
+    access: { x: 5.0, z: 23.5, kind: 'stair', side: 'e' },
+    pumpStation: 'pumpD', mixerStation: 'mixD', staging: { x: 0, z: 24.5 },
+    startState: 'siteprep', roof: 'flat', facadeStyle: 'office',
+    pit: { x0: -13, z0: 21, x1: 4, z1: 33, depth: 0.6 },
+  },
+];
+export const bRect = (b: BuildingDef): Rect => ({
+  x0: b.x0, z0: b.z0, x1: b.x0 + b.bayX.reduce((a, c) => a + c, 0), z1: b.z0 + b.bayZ.reduce((a, c) => a + c, 0),
+});
+
+export const TOWER_CRANE = { x: 2, z: 6, height: 58, jib: 55, counterJib: 16 };
+export const PLOT_D_ROUGH = { x0: -15, z0: 19, x1: 6, z1: 35 };
+
+// ---------------------------------------------------------------- Zones / stations
+/** `hold`: index of the point where a vehicle waits (off the road and off the way out) until the
+ *  zone's single-lane access is free. */
+export interface Entry { fromTile: [number, number]; accessTile: [number, number]; pts: V2[]; revFrom?: number; hold?: number }
+/** `clear`: index of the point from which a vehicle leaving through a single-lane way in no longer
+ *  stands in the way of the next one coming in from the holding bay (default: the last point). */
+export interface Exit { pts: V2[]; exitTile: [number, number]; exitFromTile: [number, number]; revUntil?: number; clear?: number }
+export interface ZoneDef {
+  id: string; label: string;
+  pose: { x: number; z: number; yaw: number };    // anchor / final pose
+  entries: Entry[]; exits: Exit[];
+  inner?: Rect;                                    // free navigation area (A*)
+  cap: number;
+  /** Lock key of a single-lane access (pit ramp): taken at the entry's hold point, kept down the
+   *  lane, and on the way out until the vehicle is back on the road clear of the lane mouth. */
+  lane?: string;
+}
+
+const yawFor = (dx: number, dz: number) => Math.atan2(dx, dz);
+
+interface LayByOpts { pre?: number; post?: number; over?: number }
+/**
+ * Lay-by alongside a straight road. `dir` is the travel direction (and final heading)
+ * along `axis`; `bayOff` is the lateral offset of the bay from the road centre,
+ * positive = right of travel. With `over` the vehicle passes the bay, then reverses in
+ * (used by mixer trucks docking tail-to-tail with a pump).
+ */
+function layBy(id: string, label: string, axis: 'x' | 'z', roadLine: number, along: number, dir: 1 | -1, bayOff: number, o: LayByOpts = {}): ZoneDef {
+  const pre = o.pre ?? 14, post = o.post ?? 14;
+  const dx = axis === 'x' ? dir : 0, dz = axis === 'z' ? dir : 0;
+  const rx = -dz, rz = dx;
+  const L = LANE_OFFSET_SITE;
+  const P = (s: number, off: number): V2 => axis === 'x'
+    ? { x: along + s * dir, z: roadLine + rz * off }
+    : { x: roadLine + rx * off, z: along + s * dir };
+  const pose = P(0, bayOff);
+  const a = P(-pre, L);
+  let pts: V2[]; let revFrom: number | undefined;
+  if (o.over) {
+    const m = P(o.over, L);
+    pts = [a, P((o.over - pre) * 0.5, L), m, P(o.over * 0.55, (L + bayOff) * 0.5), P(2.2, bayOff), pose];
+    revFrom = 2;
+  } else {
+    pts = [a, P(-pre * 0.45, L * 0.35 + bayOff * 0.65), P(-2.5, bayOff), pose];
+  }
+  const e3 = P(post, L);
+  const exitPts = [pose, P(3.5, bayOff), P(post * 0.55, bayOff * 0.6 + L * 0.4), e3];
+  const tA = tileOf(a.x, a.z), tE = tileOf(e3.x, e3.z);
+  const from: [number, number] = axis === 'x' ? [tA[0] - dir, tA[1]] : [tA[0], tA[1] - dir];
+  const eFrom: [number, number] = axis === 'x' ? [tE[0] - dir, tE[1]] : [tE[0], tE[1] - dir];
+  return {
+    id, label, pose: { x: pose.x, z: pose.z, yaw: yawFor(dx, dz) }, cap: 1,
+    entries: [{ fromTile: from, accessTile: tA, pts, revFrom }],
+    exits: [{ pts: exitPts, exitTile: tE, exitFromTile: eFrom }],
+  };
+}
+
+interface Link { from: [number, number]; access: [number, number]; pts: V2[]; hold?: number }
+interface XLink { pts: V2[]; exitTile: [number, number]; exitFrom: [number, number]; clear?: number }
+/** An area reached from road tiles, with free (A*) navigation inside `inner`. */
+function areaZone(id: string, label: string, inner: Rect, pose: { x: number; z: number; yaw: number }, links: Link[], xlinks: XLink[], cap = 8, lane?: string): ZoneDef {
+  return {
+    id, label, pose, inner, cap, lane,
+    entries: links.map((l) => ({ fromTile: l.from, accessTile: l.access, pts: l.pts, hold: l.hold })),
+    exits: xlinks.map((l) => ({ pts: l.pts, exitTile: l.exitTile, exitFromTile: l.exitFrom, clear: l.clear })),
+  };
+}
+
+const L = LANE_OFFSET_SITE;
+const v = (x: number, z: number): V2 => ({ x, z });
+/** Pit C way in from its holding bay (first point: where the truck waits, nose north) down the ramp. */
+/** Shallow pits A and D: from the holding bay (first point) into the pit. */
+const PIT_A_IN = [v(-49.5, 6.6), v(-46.5, 6.0), v(-44.0, 4.2), v(-42.2, 2.6), v(-41, 2)];
+const PLOT_D_IN = [v(12.6, 30.0), v(12.4, 27.8), v(10.8, 26.4), v(7.5, 26.3), v(5.0, 26.8), v(3, 27)];
+const PIT_C_HOLD = v(44.0, 14.6);
+const PIT_C_IN = [PIT_C_HOLD, v(44.0, 16.8), v(43.6, 19.0), v(42.6, 20.7), v(40.5, 21.2), v(36, 21.2), v(25.5, 21.2)];
+export const ZONES: ZoneDef[] = [
+  layBy('unload', '卸貨區', 'z', 22, -30, 1, 4.6, { pre: 10, post: 10 }),
+  layBy('unload2', '卸貨區 2', 'x', -18, 4, -1, 4.6),
+  layBy('mcYard', '吊車站（材料場）', 'z', 22, -29, 1, -4.8, { pre: 10, post: 10 }),
+  layBy('pumpA', '泵浦站 A', 'x', -18, -24, 1, 4.4),
+  layBy('mixA', '混凝土車位 A', 'x', -18, -34.1, -1, -4.4, { over: 11 }),
+  layBy('pumpB', '泵浦站 B', 'x', 38, -42, -1, 4.4),
+  layBy('mixB', '混凝土車位 B', 'x', 38, -31.9, 1, -4.4, { over: 11 }),
+  layBy('pumpC', '泵浦站 C', 'z', 50, 14, 1, 4.4),
+  layBy('mixC', '混凝土車位 C', 'z', 50, 3.9, -1, -4.4, { over: 11 }),
+  layBy('pumpD', '泵浦站 D', 'x', 38, 8, -1, 4.6),
+  layBy('mixD', '混凝土車位 D', 'x', 38, 18.1, 1, -4.6, { over: 11 }),
+  // (5 m off the road centre: at 4.6 m an excavator travelling along the road could not pass it;
+  // the approach starts on the road — a 14 m one began off it, so no route led to the stand)
+  layBy('mcB', '吊車站 B', 'z', -58, 23, -1, 5.0, { pre: 8.5 }),
+  // bays 1 and 2 sit well off the road (a slightly skewed pump parked at 4.6 m blocked the lane)
+  // with short approaches: bay 1's long one cut across bay 2, scraping whatever stood there, and
+  // bay 2's started north of the east-gate junction, so trucks in from the gate drove up past the
+  // pit C holding bay to turn round at the ramp mouth
+  layBy('park1', '停車位 1', 'z', 50, -11, -1, 5.2, { pre: 7, post: 6 }),
+  layBy('park2', '停車位 2', 'z', 50, 2, -1, 5.2, { pre: 5, post: 10 }),
+  layBy('park3', '停車位 3', 'x', 38, 38, -1, 4.6, { pre: 10 }),
+  // pit C has a one-lane ramp. Every way in passes the holding bay on the strip west of the
+  // east-gate junction (off the road and beside the way out), where a truck waits until the ramp
+  // is clear; the way out keeps the ramp until the truck is back on the road past the bay.
+  areaZone('pitC', '基坑 C', { x0: 16.5, z0: 4, x1: 41.5, z1: 23.6 }, { x: 25.5, z: 21.2, yaw: -Math.PI / 2 }, [
+    { from: [39, 23], access: [38, 23], pts: [v(51.5, 10 - L), v(48.6, 8.6), v(46.0, 9.3), v(44.5, 10.9), v(44.0, 12.6), ...PIT_C_IN], hold: 5 },
+    { from: [38, 22], access: [38, 23], pts: [v(50 - L, 8.4), v(47.0, 9.6), v(44.9, 11.0), v(44.0, 12.6), ...PIT_C_IN], hold: 4 },
+    { from: [38, 24], access: [38, 23], pts: [v(50 + L, 11.4), v(50.0, 9.3), v(47.9, 8.7), v(46.0, 9.3), v(44.5, 10.9), v(44.0, 12.6), ...PIT_C_IN], hold: 6 },
+  ], [
+    { pts: [v(25.5, 21.2), v(36, 21.2), v(42, 21.2), v(46.6, 20.9), v(50 + L, 18.4), v(50 + L, 15.2)], exitTile: [38, 24], exitFrom: [38, 25] },
+    { pts: [v(25.5, 21.2), v(36, 21.2), v(42, 21.2), v(46.6, 21.6), v(50 - L, 24.4), v(50 - L, 27.6)], exitTile: [38, 27], exitFrom: [38, 26] },
+  ], 1, 'ramp:C'),
+  areaZone('stockpile', '土方堆置區', { x0: 53, z0: 15, x1: 63, z1: 43 }, { x: 56, z: 19, yaw: Math.PI / 2 }, [
+    { from: [38, 23], access: [38, 24], pts: [v(50 - L, 12.5), v(51.5, 15.5), v(54, 18.6), v(56, 19)] },
+    { from: [38, 25], access: [38, 24], pts: [v(50 + L, 17), v(53.5, 18.4), v(56, 19)] },
+  ], [
+    { pts: [v(56, 19), v(53, 17.5), v(50 + L, 13.5), v(50 + L, 11.5)], exitTile: [38, 23], exitFrom: [38, 24] },
+    { pts: [v(56, 19), v(52, 19.8), v(50 - L, 21.5), v(50 - L, 22.5)], exitTile: [38, 26], exitFrom: [38, 25] },
+  ], 5),
+  // plot D (shallow pit D): in from R4 to the holding bay on the open ground east of the plot (nose
+  // south; the pump/mixer bays D there are only used once the pit is dug), then into the pit from its
+  // east side; out north-west onto R4 westbound, away from the bay (the strip between the pit and R4
+  // is too narrow to wait on, and the ground west of the plot is still being rolled meanwhile)
+  areaZone('plotD', '整地區 D', { x0: -14, z0: 18, x1: 6, z1: 34.5 }, { x: 3, z: 27, yaw: -Math.PI / 2 }, [
+    { from: [30, 30], access: [29, 30], pts: [v(15.5, 38 - L), v(14.2, 35.0), v(13.0, 32.8), ...PLOT_D_IN], hold: 3 },
+    { from: [28, 30], access: [29, 30], pts: [v(12.5, 38 + L), v(14.2, 38.2), v(14.4, 35.4), v(13.2, 32.8), ...PLOT_D_IN], hold: 4 },
+  ], [
+    { pts: [v(3, 27), v(2.0, 30.0), v(0.6, 33.2), v(-1.8, 35.4), v(-4.5, 38 - L)], exitTile: [24, 30], exitFrom: [25, 30], clear: 3 },
+  ], 3, 'lane:D'),
+  areaZone('yard', '材料場', { x0: -7, z0: -41, x1: 16, z1: -21 }, { x: 13.5, z: -23, yaw: -Math.PI / 2 }, [
+    { from: [31, 14], access: [31, 15], pts: [v(22 - L, -24), v(18.5, -23), v(13.5, -23)] },
+    { from: [31, 16], access: [31, 15], pts: [v(22 + L, -21.5), v(20, -22.8), v(13.5, -23)] },
+  ], [
+    { pts: [v(13.5, -23), v(18.5, -22.5), v(22 - L, -19.5), v(22 - L, -17.5)], exitTile: [31, 16], exitFrom: [31, 15] },
+    { pts: [v(13.5, -23), v(19.5, -23.5), v(22 + L, -25.5)], exitTile: [31, 14], exitFrom: [31, 15] },
+  ], 3),
+  areaZone('laydownB', '轉運區 B', { x0: -57, z0: 10.5, x1: -39.5, z1: 16.5 }, { x: -50.5, z: 13.5, yaw: Math.PI / 2 }, [
+    { from: [11, 22], access: [11, 23], pts: [v(-58 + L, 14.5), v(-55.5, 13.6), v(-52.5, 13.5)] },
+    { from: [11, 24], access: [11, 23], pts: [v(-58 - L, 12), v(-56, 13.3), v(-52.5, 13.5)] },
+  ], [
+    { pts: [v(-52.5, 13.5), v(-55.5, 13.2), v(-58 + L, 11.2), v(-58 + L, 9.6)], exitTile: [11, 22], exitFrom: [11, 23] },
+    { pts: [v(-52.5, 13.5), v(-56, 14), v(-58 - L, 16.4), v(-58 - L, 17.8)], exitTile: [11, 24], exitFrom: [11, 23] },
+  ], 2),
+  // shallow pit A: reached from the x=-58 site road across the open ground west of the pit. Like
+  // every pit, one truck per excavator goes in; the next waits in the holding bay on that ground
+  // (nose east, north of the way out) until the loading slot and the entrance are free
+  areaZone('pitA', '基坑 A', { x0: -52, z0: -9.5, x1: -13.5, z1: 10.5 }, { x: -41, z: 2, yaw: Math.PI / 2 }, [
+    { from: [11, 20], access: [11, 21], pts: [v(-58 - L, 1.0), v(-58.2, 4.4), v(-55.6, 6.2), v(-52.0, 6.6), ...PIT_A_IN], hold: 4 },
+    { from: [11, 23], access: [11, 22], pts: [v(-58 + L, 7.6), v(-55.0, 6.7), v(-52.0, 6.6), ...PIT_A_IN], hold: 3 },
+  ], [
+    { pts: [v(-41, 2), v(-47, 2), v(-53.5, 1.6), v(-56.5, 0.5), v(-56.5, -1.2)], exitTile: [11, 20], exitFrom: [11, 21], clear: 2 },
+    { pts: [v(-41, 2), v(-47, 2), v(-53.5, 2.2), v(-57, 3.6), v(-59.5, 5.4)], exitTile: [11, 22], exitFrom: [11, 21], clear: 2 },
+  ], 1, 'lane:A'),
+  // shallow pit B: one way in, from R4 westbound into the holding bay on the open strip north of
+  // the pit (nose west, east of the pit's north-west corner), then into that corner; the way out runs
+  // west along the strip, round the north end of the mobile-crane stand B, to the x=-58 road (the
+  // old way in, between laydown B and the crane's tail, was narrower than a truck)
+  areaZone('pitB', '基坑 B', { x0: -49.5, z0: 16.5, x1: -30.5, z1: 29.5 }, { x: -44, z: 28.4, yaw: Math.PI }, [
+    { from: [19, 30], access: [18, 30], pts: [v(-29.5, 38 - L), v(-31.5, 35.3), v(-33.5, 34.0), v(-35.5, 33.6), v(-39.5, 33.4), v(-42.2, 32.6), v(-44.0, 30.6), v(-44, 28.4)], hold: 3 },
+  ], [
+    { pts: [v(-44, 28.4), v(-44.5, 30.5), v(-46, 32.4), v(-50, 33.0), v(-55, 34.4), v(-58 - L, 37)], exitTile: [11, 30], exitFrom: [11, 29], clear: 4 },
+    { pts: [v(-44, 28.4), v(-44.5, 30.5), v(-46, 32.4), v(-50, 33.0), v(-54.6, 33.4), v(-58 + L, 31.0)], exitTile: [11, 28], exitFrom: [11, 29], clear: 4 },
+  ], 1, 'lane:B'),
+];
+export const zoneById = new Map(ZONES.map((z) => [z.id, z] as const));
+
+// ---------------------------------------------------------------- Storage
+export interface PadDef { id: string; material: Material; x: number; z: number; yaw: number; cap: number; kind: 'yard' | 'laydown' }
+export function initialPads(): PadDef[] {
+  const pads: PadDef[] = [];
+  let n = 0;
+  const add = (material: Material, x: number, z: number, cap: number, yaw = 0, kind: 'yard' | 'laydown' = 'yard') =>
+    pads.push({ id: `pad${n++}`, material, x, z, yaw, cap, kind });
+  for (const x of [-2.4, 4.6, 11.6]) add('rebar', x, -38.8, 6);
+  // two rows facing a shared 4.6 m forklift aisle (formwork worked from the north, the rest from the south);
+  // room is left for forklifts working beside trucks in both delivery bays (east of x 12, north of z -27.6)
+  for (const x of [-4.4, -1.3, 1.8, 4.9, 8.0, 11.1]) add('formwork', x, -35.9, 5);
+  add('blocks', -6.6, -28.8, 8);
+  for (const x of [-3.8, -0.2, 3.4]) add('facade', x, -28.8, 4);
+  for (const x of [6.8, 9.6]) add('mep', x, -28.8, 6);
+  add('rebar', -46, 12.2, 4, 0, 'laydown');
+  add('formwork', -42.5, 12.6, 5, 0, 'laydown');
+  return pads;
+}
+export const PAD_SIZE: Record<Material, [number, number]> = {
+  rebar: [6.4, 2.2], formwork: [2.6, 2.6], facade: [3.2, 2.2], mep: [2.4, 2.4], blocks: [2.4, 2.4],
+};
+export const YARD_RECT: Rect = { x0: -6, z0: -40, x1: 15, z1: -24.5 };
+
+// ---------------------------------------------------------------- Static obstacles & props
+export interface PropDef { type: string; x: number; z: number; yaw: number; w?: number; d?: number; h?: number; v?: number }
+/** Wheel wash inside the north gate: vehicles cross it at walking pace and get their wheels rinsed. */
+/** Wheel wash inside the south gate; (outX, outZ) points out through the gate. */
+export const WHEEL_WASH = { x: 22, z: -40.5, hw: 4.5, hd: 3, outX: 0, outZ: -1 };
+export const onWheelWash = (x: number, z: number) => Math.abs(x - WHEEL_WASH.x) < WHEEL_WASH.hw && Math.abs(z - WHEEL_WASH.z) < WHEEL_WASH.hd;
+/**
+ * A vehicle on the wheel wash travelling out of the site (heading `yaw`, `dir` +1 forward / -1 reversing): only
+ * leaving vehicles get their wheels washed (so they do not track mud onto the street); arrivals drive straight over.
+ */
+export const washingOut = (x: number, z: number, yaw: number, dir: number) =>
+  onWheelWash(x, z) && (Math.sin(yaw) * WHEEL_WASH.outX + Math.cos(yaw) * WHEEL_WASH.outZ) * dir > 0.3;
+export const PROPS: PropDef[] = [];
+const P = (type: string, x: number, z: number, yaw = 0, w?: number, d?: number, h?: number, v?: number) => PROPS.push({ type, x, z, yaw, w, d, h, v });
+// Site office: stacked containers (NE corner)
+for (let k = 0; k < 4; k++) { P('container', 43 + k * 4.8, -40, 0, 2.44, 6.06, 2.6, 0); P('container', 43 + k * 4.8, -40, 0, 2.44, 6.06, 2.6, 1); }
+P('container', 43, -33.5, Math.PI / 2, 2.44, 6.06, 2.6, 0); P('container', 50, -33.5, Math.PI / 2, 2.44, 6.06, 2.6, 0);
+P('officeStair', 61.3, -38.5, 0);
+P('toilet', 57, -33, 0); P('toilet', 58.3, -33, 0); P('toilet', 59.6, -33, 0);
+P('waterTank', 62, -33.5, 0);
+P('generator', 33, -40.5, 0);
+// Rebar workshop
+P('rebarShed', -21, -34, 0, 16, 10, 5.5);
+// Pipe stacks / misc materials
+P('pipeStack', -40, -38, 0); P('pipeStack', -45, -38, 0.1); P('pipeStack', -50, -38.5, -0.05);
+P('pallets', -55, -38, 0); P('pallets', -58, -34, 0.3); P('skip', -60, -40, Math.PI / 2); P('skip', -48, 39.5, 0);
+P('sandPile', -40, -31, 0); P('cableReel', -46, -31, 0); P('cableReel', -47.5, -31.4, 0);
+P('formStack', -56, -29, 0); P('formStack', -56, -25, 0);
+P('lightTower', -62, -12, 0); P('lightTower', 62.5, 6, 0); P('lightTower', -8, -21.5, 0); P('lightTower', 10, 27.5, 0); P('lightTower', -62, 41, 0);
+P('guardHouse', 28.9, -42, 0); P('guardHouse', 61.5, 15.5, Math.PI / 2);
+P('wheelWash', WHEEL_WASH.x, WHEEL_WASH.z, 0);
+P('jersey', 33.8, -44 + 0.6, 0); P('jersey', 14.2, -44 + 0.6, 0);
+P('cones', 45, 23.5, 0); P('cones', 30, -20.6, 0);
+P('signBoard', 32, -43.3, 0); P('signBoard', 62.8, 22, Math.PI / 2);
+P('canteen', 60.5, -27, Math.PI / 2, 2.44, 9.1, 2.6);
+P('bench', 56.5, -28, Math.PI / 2);
+P('meetingArea', 54, -27, 0);
+export const REST_POINT: V2 = { x: 55, z: -28.5 };
+export const MUSTER_POINT: V2 = { x: 30, z: -38 };
+export const WORKER_GATE: V2 = { x: 15.5, z: -46.5 }; // pedestrian gate on the sidewalk
+export const WORKER_SPAWN: V2[] = [{ x: -10, z: -46.5 }, { x: 40, z: -46.5 }];
+
+/** Rectangles that block ground navigation. mask: 1 workers, 2 vehicles. */
+export interface Blocker { r: Rect; mask: number }
+export function staticBlockers(): Blocker[] {
+  const out: Blocker[] = [];
+  const B = (x0: number, z0: number, x1: number, z1: number, mask = 3) => out.push({ r: { x0, z0, x1, z1 }, mask });
+  B(40.8, -43.6, 62.5, -36.8); // containers row
+  B(41.5, -36.8, 52.5, -30.2);
+  B(56, -34, 61, -32); // toilets
+  B(-29, -39, -13, -29); // rebar shed
+  B(-1.5, 3.5, 5.5, 8.5); // tower crane base
+  for (const p of initialPads()) { const [w, d] = PAD_SIZE[p.material]; const hw = (p.yaw ? d : w) / 2 + 0.2, hd = (p.yaw ? w : d) / 2 + 0.2; B(p.x - hw, p.z - hd, p.x + hw, p.z + hd); }
+  B(31.5, -41.6, 34.8, -39.4); // generator
+  B(27.4, -43.5, 30.4, -40.5); // guard house
+  B(59.2, -32, 62.5, -22); // canteen
+  B(-43, -40, -37, -36); B(-48, -40, -42, -36); B(-53, -40.5, -47, -36.5);
+  // mobile-crane stand B (carrier, outriggers and swing room): vehicles route round it, not through
+  // it — trucks and the excavator working pit B used to path across the parked crane
+  B(-55.3, 16.4, -50.6, 29.6, 2);
+  return out;
+}
+
+// ---------------------------------------------------------------- Neighbourhood (render only)
+export interface CityBlock { x0: number; z0: number; x1: number; z1: number }
+export const CITY_BLOCKS: CityBlock[] = [
+  { x0: -104, z0: -84, x1: -80, z1: -60 }, { x0: -68, z0: -84, x1: 68, z1: -60 }, { x0: 80, z0: -84, x1: 104, z1: -60 },
+  { x0: -104, z0: -48, x1: -80, z1: 48 }, { x0: 80, z0: -48, x1: 104, z1: 48 },
+  { x0: -104, z0: 60, x1: -80, z1: 84 }, { x0: -68, z0: 60, x1: 68, z1: 84 }, { x0: 80, z0: 60, x1: 104, z1: 84 },
+];

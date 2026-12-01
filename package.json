@@ -1,0 +1,33 @@
+{
+  "name": "construction-sandbox",
+  "version": "1.0.0",
+  "description": "Autonomous Construction Site Sandbox (three.js)",
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run typecheck && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.tools.json",
+    "simtest": "node --experimental-strip-types --no-warnings tools/simtest.ts",
+    "determinism": "node --experimental-strip-types --no-warnings tools/determinism.ts",
+    "commands": "node --experimental-strip-types --no-warnings tools/commands.ts",
+    "test": "node --experimental-strip-types --no-warnings --test --test-concurrency=6 tools/test/*.test.ts",
+    "check": "npm run typecheck && node --experimental-strip-types --no-warnings tools/rendertest.ts && npm run determinism && npm test",
+    "test:browser": "node tools/test/loadpath.mjs && node tools/test/pickcheck.mjs && node tools/test/flicker.mjs && node tools/test/coplanar.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "n8ao": "^2.1.0",
+    "postprocessing": "^6.39.6",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@types/three": "^0.187.0",
+    "playwright": "^1.65.1",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.0"
+  }
+}
