@@ -205,10 +205,25 @@ export class Environment {
     });
     trunk.castShadow = canopy.castShadow = true; canopy.receiveShadow = true;
     this.group.add(trunk, canopy);
-    // street lamps
+    // street lamps (skip cross-streets, intersection corners, and the north site gate driveway)
     const lampPos: [number, number, number][] = [];
-    for (let x = -96; x <= 96; x += 24) { lampPos.push([x, -48.8, Math.PI], [x + 12, -59.2, 0], [x, 48.8, 0], [x + 12, 59.2, Math.PI]); }
-    for (let z = -72; z <= 72; z += 24) { lampPos.push([-68.8, z, -Math.PI / 2], [-79.2, z + 12, Math.PI / 2], [68.8, z, Math.PI / 2], [79.2, z + 12, -Math.PI / 2]); }
+    for (let x = -96; x <= 96; x += 24) {
+      if (Math.abs(x + 74) >= 8 && Math.abs(x - 74) >= 8) {
+        if (Math.abs(x - 22) >= 6) lampPos.push([x, -48.8, Math.PI]);
+        lampPos.push([x, 48.8, 0]);
+      }
+      if (Math.abs(x + 12 + 74) >= 8 && Math.abs(x + 12 - 74) >= 8) {
+        lampPos.push([x + 12, -59.2, 0], [x + 12, 59.2, Math.PI]);
+      }
+    }
+    for (let z = -72; z <= 72; z += 24) {
+      if (Math.abs(z + 54) >= 8 && Math.abs(z - 54) >= 8) {
+        lampPos.push([-68.8, z, -Math.PI / 2], [68.8, z, Math.PI / 2]);
+      }
+      if (Math.abs(z + 12 + 54) >= 8 && Math.abs(z + 12 - 54) >= 8) {
+        lampPos.push([-79.2, z + 12, Math.PI / 2], [79.2, z + 12, -Math.PI / 2]);
+      }
+    }
     const poleG = merge([new THREE.CylinderGeometry(0.08, 0.11, 7, 6).translate(0, 3.5, 0), new THREE.BoxGeometry(0.1, 0.1, 1.6).translate(0, 6.95, 0.75)]);
     const headG = new THREE.BoxGeometry(0.35, 0.14, 0.6).translate(0, 6.85, 1.5);
     const pole = new THREE.InstancedMesh(poleG, mat({ color: 0x5b6067, rough: 0.5, metal: 0.6 }), lampPos.length);

@@ -41,18 +41,27 @@ const ICON: Record<string, string> = {
   waiting: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   cost: '<path d="M12 3v18M16 7.5c0-1.9-1.8-3-4-3s-4 1.1-4 3 1.8 2.6 4 3 4 1.1 4 3-1.8 3-4 3-4-1.1-4-3"/>',
   events: '<path d="M5 5h14M5 10h14M5 15h10M5 20h7"/>',
-  play: '<rect x="3" y="7" width="18" height="12" rx="3"/><path d="M8 11v4M6 13h4M15 12h.01M18 14h.01"/>',
+  machines: '<path d="M3 16h10v-5H8l-2-3H3z"/><circle cx="6" cy="18" r="2"/><circle cx="11.5" cy="18" r="2"/><path d="M13 12l5-6 3 2M18 11v6M15 14h6"/>',
+  crew: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.5 2.7-5.5 6-5.5s6 2 6 5.5"/><path d="M16 11h6M19 8v6"/>',
+  supply: '<path d="M3 7h11v9H3z"/><path d="M14 10h4l3 3v3h-7z"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/>',
+  plan: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="11" cy="18" r="2" fill="currentColor"/>',
+  save: '<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   up: '<path d="M6 15l6-6 6 6"/>', down: '<path d="M6 9l6 6 6-6"/>',
 };
 const svg = (k: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
 
-type Page = 'progress' | 'logistics' | 'traffic' | 'fleet' | 'waiting' | 'cost' | 'events' | 'play';
+type Page = 'progress' | 'logistics' | 'traffic' | 'fleet' | 'waiting' | 'cost' | 'events' | 'machines' | 'crew' | 'supply' | 'plan' | 'save';
 const PAGES: { id: Page; label: string; title: string; play?: boolean }[] = [
   { id: 'progress', label: '進度', title: '施工進度' }, { id: 'logistics', label: '物流', title: '材料與物流' },
   { id: 'traffic', label: '交通', title: '交通：鎖與排隊' }, { id: 'fleet', label: '人機', title: '人與機具' },
   { id: 'waiting', label: '等待', title: '誰在等什麼' }, { id: 'cost', label: '成本', title: '成本紀錄' },
-  { id: 'events', label: '事件', title: '事件' }, { id: 'play', label: '操作', title: '沙盒操作', play: true },
+  { id: 'events', label: '事件', title: '事件' },
+  { id: 'machines', label: '機具', title: '機具調派', play: true },
+  { id: 'crew', label: '人力', title: '人力招募', play: true },
+  { id: 'supply', label: '採購', title: '材料採購', play: true },
+  { id: 'plan', label: '規劃', title: '場地與政策', play: true },
+  { id: 'save', label: '存檔', title: '存檔與新工地', play: true },
 ];
 /** Construction phases for the progress bars (work package kinds → phase, colour). */
 const PHASES: [string, (k: string) => boolean, string][] = [
@@ -108,7 +117,7 @@ export class UI {
     this.root = root; this.w = w; this.r = r; this.app = app;
     root.innerHTML = `
       <header id="top">
-        <div class="tl"><button class="ib" data-act="drawer" title="資訊與沙盒操作（I）">${svg('menu')}</button><button class="progchip" data-page="progress" id="progchip" title="施工進度"></button></div>
+        <div class="tl"><button class="ib" data-act="drawer" title="工地資訊與調派（I）">${svg('menu')}</button><button class="progchip" data-page="progress" id="progchip" title="施工進度"></button></div>
         <div class="tc"><span id="clock"></span><span id="speeds" class="speeds"></span></div>
         <div class="tr" id="viewbar"></div>
       </header>
@@ -648,7 +657,11 @@ export class UI {
       case 'waiting': body = this.waitingPage(); break;
       case 'cost': body = this.costPage(); break;
       case 'events': body = this.eventsPage(); break;
-      case 'play': body = this.playPage(); break;
+      case 'machines': body = this.machinesPage(); break;
+      case 'crew': body = this.crewPage(); break;
+      case 'supply': body = this.supplyPage(); break;
+      case 'plan': body = this.planPage(); break;
+      case 'save': body = this.savePage(); break;
     }
     this.put('page', `<div class="ph"><h3>${p.title}</h3><button class="ib sm" data-act="closePage" title="關閉（I）">${svg('close')}</button></div>${body}`);
   }
@@ -764,31 +777,56 @@ export class UI {
     return `<div class="sec"><div class="seg wrap">${chips}</div>${rows.join('') || '<div class="tip">無</div>'}</div>`;
   }
 
-  private playPage(): string {
+  private stepper(minus: string, plus: string, v: string, n: number, can: boolean): string {
+    return `<span class="step"><button data-act="${minus}" data-v="${v}" ${can ? '' : 'disabled'} title="減少">−</button><b class="mono">${n}</b><button data-act="${plus}" data-v="${v}" title="增加">＋</button></span>`;
+  }
+
+  private machinesPage(): string {
     const w = this.w;
-    const step = (minus: string, plus: string, v: string, n: number, can: boolean) => `<span class="step"><button data-act="${minus}" data-v="${v}" ${can ? '' : 'disabled'} title="減少">−</button><b class="mono">${n}</b><button data-act="${plus}" data-v="${v}" title="增加">＋</button></span>`;
-    let h = `<div class="sec"><div class="tip">像玩模型一樣：按 ＋ 就有一台從路口開進來、按 − 就有一台閒置的收機離場。所有支出都記在成本頁，不設上限。</div></div>`;
-    h += `<div class="sec"><h4>機具</h4>${RENTABLE.map((k) => {
+    let h = `<div class="sec"><div class="tip">按 ＋ 就有一台從路口開進來、按 − 就有一台閒置的收機離場。所有支出都記在成本頁，不設上限。</div></div>`;
+    h += `<div class="sec"><h4>租用機具</h4>${RENTABLE.map((k) => {
       const here = w.list.filter((e) => e.kind === k && !e.removed && !(e as Vehicle).leaving).length;
-      return `<div class="pl"><span class="nm">${MACHINE_LABEL[k]}<small>進場 ${money(MACHINE_DEPLOY_FEE[k] ?? 0)} · ${money(MACHINE_RENT[k] ?? 0)}/時</small></span>${step('mach-', 'mach+', k, here, here > 0)}</div>`;
+      return `<div class="pl"><span class="nm">${MACHINE_LABEL[k]}<small>進場 ${money(MACHINE_DEPLOY_FEE[k] ?? 0)} · ${money(MACHINE_RENT[k] ?? 0)}/時</small></span>${this.stepper('mach-', 'mach+', k, here, here > 0)}</div>`;
     }).join('')}</div>`;
-    h += `<div class="sec"><h4>人力</h4>${TRADES.map((t) => {
+    return h;
+  }
+
+  private crewPage(): string {
+    const w = this.w;
+    let h = `<div class="sec"><div class="tip">按 ＋ 招募的工人會在下一班次進場、按 − 放下手邊工作後離場。工資依日薪計，不設上限。</div></div>`;
+    h += `<div class="sec"><h4>各工種人數</h4>${TRADES.map((t) => {
       const n = w.workers().filter((x) => x.trade === t && !x.dismissed).length;
-      return `<div class="pl"><span class="nm">${TRADE_LABEL[t]}<small>日薪 $${WAGE_PER_DAY[t]} · 招募 ${money(RECRUIT_FEE)}</small></span>${step('crew-', 'crew+', t, n, n > 0)}</div>`;
+      return `<div class="pl"><span class="nm">${TRADE_LABEL[t]}<small>日薪 $${WAGE_PER_DAY[t]} · 招募 ${money(RECRUIT_FEE)}</small></span>${this.stepper('crew-', 'crew+', t, n, n > 0)}</div>`;
     }).join('')}</div>`;
-    h += `<div class="sec"><h4>材料</h4><div class="chk" data-act="toggle" data-v="autoProcure"><span>自動補貨</span><span class="switch ${w.settings.autoProcure ? 'on' : ''}"></span></div>
-      ${MATERIALS.map((m) => `<div class="pl"><span class="nm">${MATERIAL_LABEL[m]}<small>場內 ${w.inv.yardStock(m).toFixed(0)}/${w.inv.yardCap(m)}</small></span><span class="rg"><input type="range" min="0" max="90" step="5" value="${Math.round(w.settings.reorder[m] * 100)}" data-reorder="${m}" title="補貨點"><output class="mono">${Math.round(w.settings.reorder[m] * 100)}%</output></span><button class="btn sm" data-act="order" data-v="${m}" title="${DELIVERY_SIZE[m]}${MATERIAL_UNIT[m]} · ${money(MATERIAL_COST[m] * DELIVERY_SIZE[m])}">訂一車</button></div>`).join('')}</div>`;
-    h += `<div class="sec"><h4>建造</h4><div class="btns"><button class="btn ${this.tool === 'road' ? 'pri' : ''}" data-act="tool" data-v="road">規劃道路（2）</button><button class="btn ${this.tool === 'pad' ? 'pri' : ''}" data-act="tool" data-v="pad">放堆置區（3）</button></div>
+    return h;
+  }
+
+  private supplyPage(): string {
+    const w = this.w;
+    let h = `<div class="sec"><div class="chk" data-act="toggle" data-v="autoProcure"><span>自動補貨</span><span class="switch ${w.settings.autoProcure ? 'on' : ''}"></span></div>
+      <div class="tip">開啟時，場內存量低於補貨點就自動叫車送貨；隨時也可手動「訂一車」。</div></div>`;
+    h += `<div class="sec"><h4>補貨點與叫貨</h4>${MATERIALS.map((m) => `<div class="pl"><span class="nm">${MATERIAL_LABEL[m]}<small>場內 ${w.inv.yardStock(m).toFixed(0)}/${w.inv.yardCap(m)}</small></span><span class="rg"><input type="range" min="0" max="90" step="5" value="${Math.round(w.settings.reorder[m] * 100)}" data-reorder="${m}" title="補貨點"><output class="mono">${Math.round(w.settings.reorder[m] * 100)}%</output></span><button class="btn sm" data-act="order" data-v="${m}" title="${DELIVERY_SIZE[m]}${MATERIAL_UNIT[m]} · ${money(MATERIAL_COST[m] * DELIVERY_SIZE[m])}">訂一車</button></div>`).join('')}</div>`;
+    return h;
+  }
+
+  private planPage(): string {
+    const w = this.w;
+    let h = `<div class="sec"><h4>場地設施</h4><div class="btns"><button class="btn ${this.tool === 'road' ? 'pri' : ''}" data-act="tool" data-v="road">規劃道路（2）</button><button class="btn ${this.tool === 'pad' ? 'pri' : ''}" data-act="tool" data-v="pad">放堆置區（3）</button></div>
       ${this.tool === 'pad' ? `<div class="seg wrap" style="margin-top:6px">${MATERIALS.map((m) => `<button data-act="padmat" data-v="${m}" class="${this.padMat === m ? 'on' : ''}">${MATERIAL_LABEL[m]}</button>`).join('')}</div>` : ''}
       <div class="tip" style="margin-top:6px">道路每格 $1.4k，推土機整平、壓路機壓實後開放；堆置區每處 $2.5k，需平坦空地、不壓道路。</div></div>`;
-    h += `<div class="sec"><h4>排程與政策</h4>${w.buildings.map((b) => this.row(esc(b.def.name), `<span class="seg">${['低', '中', '高'].map((l, i) => `<button data-act="prio" data-v="${b.id}:${i}" class="${b.priority === i ? 'on' : ''}">${l}</button>`).join('')}</span>`)).join('')}
+    h += `<div class="sec"><h4>各棟優先順序</h4>${w.buildings.map((b) => this.row(esc(b.def.name), `<span class="seg">${['低', '中', '高'].map((l, i) => `<button data-act="prio" data-v="${b.id}:${i}" class="${b.priority === i ? 'on' : ''}">${l}</button>`).join('')}</span>`)).join('')}</div>`;
+    h += `<div class="sec"><h4>作業政策</h4>
       <div class="chk" data-act="toggle" data-v="nightShift"><span>夜間施工（加班費 ×1.5）</span><span class="switch ${w.settings.nightShift ? 'on' : ''}"></span></div>
       <div class="chk" data-act="toggle" data-v="nightSkip"><span>收工時段自動快轉</span><span class="switch ${w.settings.nightSkip ? 'on' : ''}"></span></div>
       <div class="chk" data-act="toggle" data-v="haulOffsite"><span>開挖土方全部外運（回填時購土）</span><span class="switch ${w.settings.haulOffsite ? 'on' : ''}"></span></div>
       <div class="pl"><span class="nm">混凝土派車間隔</span><span class="rg"><input type="range" min="10" max="60" step="2" value="${w.settings.concreteInterval}" data-mix="1"><output class="mono">${w.settings.concreteInterval} 分</output></span></div></div>`;
+    return h;
+  }
+
+  private savePage(): string {
     let has = false; try { has = !!localStorage.getItem('cstr-save'); } catch { /* storage blocked */ }
-    h += `<div class="sec"><h4>存檔</h4><div class="btns"><button class="btn pri" data-act="save">存檔</button><button class="btn" data-act="load" ${has ? '' : 'disabled'}>讀取存檔</button></div>
-      <h4 style="margin-top:10px">新工地</h4>${SCENARIOS.map((s) => `<div class="pl"><span class="nm">${esc(s.name)}<small>${esc(s.desc)}</small></span><button class="btn sm" data-act="newSite" data-v="${s.id}">開工</button></div>`).join('')}</div>`;
+    let h = `<div class="sec"><h4>本機存檔</h4><div class="btns"><button class="btn pri" data-act="save">存檔</button><button class="btn" data-act="load" ${has ? '' : 'disabled'}>讀取存檔</button></div></div>`;
+    h += `<div class="sec"><h4>開始新工地</h4>${SCENARIOS.map((s) => `<div class="pl"><span class="nm">${esc(s.name)}<small>${esc(s.desc)}</small></span><button class="btn sm" data-act="newSite" data-v="${s.id}">開工</button></div>`).join('')}</div>`;
     return h;
   }
 

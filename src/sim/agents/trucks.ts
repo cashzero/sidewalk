@@ -92,11 +92,13 @@ export function solveBoom(r: number, h: number, prof: Float64Array, ty: number, 
 }
 export class PumpTruck extends Vehicle {
   out = 0; slew = Math.PI; a = [...FOLD]; flow = 0; line = 0;
+  /** Live nozzle position in stationary pipeline mode (`ly < -1e8` when inactive / uninitialized). */
+  lx = 0; ly = -1e9; lz = 0;
   phase = '';
   constructor() {
     super();
     this.kind = 'pump'; this.halfL = 5.2; this.halfW = 1.25; this.maxV = 7; this.turnR = 8; this.wheelR = 0.55; this.wheelBase = 5.5;
-    this.j = [0, 0, 0, Math.PI, ...FOLD, 0, 0];
+    this.j = [0, 0, 0, Math.PI, ...FOLD, 0, 0, 0, -1e9, 0];
   }
   override rearExtent(): number {
     // Reserve the projecting folding knuckle while the carrier drives or is parked for travel.
@@ -149,12 +151,33 @@ export class PumpTruck extends Vehicle {
   }
   /** True when the placing boom (or stationary line) is positioned at the current pour target and ready to flow. */
   atPourTarget(p: { x: number; y: number; z: number } | null): boolean {
-    if (this.line > 0) return true;
-    if (!p || this.boomRoute !== 0) return false;
+    if (!p) return false;
+    if (this.line > 0) {
+      if (this.ly < -1e8) return true;
+      return Math.hypot(p.x - this.lx, p.y - this.ly, p.z - this.lz) < 0.35;
+    }
+    if (this.boomRoute !== 0) return false;
     if (Math.hypot(p.x - this.ikP[0], p.y - this.ikP[1], p.z - this.ikP[2]) > 0.85) return false;
     let err = 0;
     for (let k = 0; k < 4; k++) err = Math.max(err, Math.abs(this.ik[k] - this.a[k]));
     return err < 0.08 && Math.abs(angleDiff(this.slew, this.ikS)) < 0.06;
+  }
+  /** Snap the stationary pipeline nozzle on first setup (or when loading an older save without lx/ly/lz). */
+  private setLinePos(p: { x: number; y: number; z: number }) {
+    this.lx = p.x; this.ly = p.y; this.lz = p.z;
+    this.j[10] = p.x; this.j[11] = p.y; this.j[12] = p.z;
+    this.pj[10] = p.x; this.pj[11] = p.y; this.pj[12] = p.z;
+  }
+  /** Move the stationary pipeline nozzle smoothly toward the active pour target (carried by the pour crew). */
+  private moveLineToward(p: { x: number; y: number; z: number }, dt: number) {
+    if (this.ly < -1e8) { this.setLinePos(p); return; }
+    const dx = p.x - this.lx, dy = p.y - this.ly, dz = p.z - this.lz;
+    const d = Math.hypot(dx, dy, dz);
+    if (d < 1e-4) { this.lx = p.x; this.ly = p.y; this.lz = p.z; return; }
+    const step = Math.min(d, dt * 2.4);
+    this.lx += (dx / d) * step;
+    this.ly += (dy / d) * step;
+    this.lz += (dz / d) * step;
   }
   /**
    * Solve a clear working pose with the boom tip one hose-and-stream length above pour point p. With `keep`, a point that cannot be
@@ -266,11 +289,14 @@ export class PumpTruck extends Vehicle {
     else { this.flow = 0; if (!this.arrived) this.drive(w, dt); else { this.idleT += dt; if (this.idleT > 20) { this.idleT = 0; w.logistics.parkPump(this); } } this.setState('idle'); this.wait = ''; }
     this.syncJ();
   }
-  private syncJ() { this.j[2] = this.out; this.j[3] = this.slew; this.j[4] = this.a[0]; this.j[5] = this.a[1]; this.j[6] = this.a[2]; this.j[7] = this.a[3]; this.j[8] = this.flow; this.j[9] = this.line; }
+  private syncJ() {
+    this.j[2] = this.out; this.j[3] = this.slew; this.j[4] = this.a[0]; this.j[5] = this.a[1]; this.j[6] = this.a[2]; this.j[7] = this.a[3]; this.j[8] = this.flow; this.j[9] = this.line;
+    this.j[10] = this.lx; this.j[11] = this.ly; this.j[12] = this.lz;
+  }
   /** Off-hire: fold the boom (clear of the structure) and lift the outriggers before driving away. */
   override packUp(w: World, dt: number): boolean {
     this.flow = 0;
-    if (this.out > 0 && this.foldTo(w, dt)) { this.line = 0; this.out = Math.max(0, this.out - dt / 6); }
+    if (this.out > 0 && this.foldTo(w, dt)) { this.line = 0; this.ly = -1e9; this.out = Math.max(0, this.out - dt / 6); }
     this.syncJ();
     return this.out <= 0;
   }
@@ -299,6 +325,8 @@ export class PumpTruck extends Vehicle {
           this.boomRoute = 0;
           if (p && this.canReach(p.x, p.y, p.z)) this.solveFor(w, p, false); else this.ikOk = false;
           this.line = this.ikOk ? 0 : 1;
+          if (this.line && p) this.setLinePos(p);
+          else this.ly = -1e9;
         }
         return true;
       case 'unfold': {
@@ -308,6 +336,7 @@ export class PumpTruck extends Vehicle {
         } else {
           // stationary pipeline mode (placing boom stays folded on the truck)
           this.line = 1; this.foldTo(w, dt);
+          if (p && this.ly < -1e8) this.setLinePos(p);
           if (this.stateT > 6) { job.pumpReady = true; this.phase = 'serve'; t.state = 'executing'; }
         }
         this.setState('setup');
@@ -320,6 +349,8 @@ export class PumpTruck extends Vehicle {
           // re-solve smoothly as the brush sweeps across the bay, and now and then as the structure grows
           if (Math.hypot(p.x - this.ikP[0], p.y - this.ikP[1], p.z - this.ikP[2]) > 0.25 || w.tick - this.ikT > 1200) this.solveFor(w, p, true);
           this.deploy(w, dt, 0.35);
+        } else if (p && this.line) {
+          this.moveLineToward(p, dt);
         }
         this.setState(this.flow ? 'pumping' : !this.atPourTarget(p) && !job.waitReason ? 'setup' : 'waitMixer');
         this.wait = this.flow ? '' : job.waitReason;
@@ -327,7 +358,7 @@ export class PumpTruck extends Vehicle {
       }
       case 'fold':
         this.flow = 0;
-        if (this.foldTo(w, dt)) { this.phase = 'stow'; this.line = 0; }
+        if (this.foldTo(w, dt)) { this.phase = 'stow'; this.line = 0; this.ly = -1e9; }
         this.setState('fold');
         return true;
       case 'stow':

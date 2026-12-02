@@ -165,3 +165,35 @@ test('workers boarding together keep their bodies apart from boarding through to
   }
   assert.ok(sharedRide && finished, 'the car carries both workers and lets them step onto the landing');
 });
+
+test('up to six queued workers board and disembark together in one wave instead of one by one', () => {
+  const w = greenfield();
+  const lift = w.hoistFor('A')!;
+  const riders: Worker[] = [];
+  for (let row = 0; row < 3; row++) {
+    for (const lane of [-HOIST.queueLane, HOIST.queueLane]) {
+      const worker = new Worker();
+      w.add(worker);
+      worker.onSite = true;
+      worker.mode = 'b'; worker.bId = 'A';
+      worker.steps = [{ k: 'v', b: 'A', to: 1 }];
+      worker.x = lift.x + HOIST.exitX - row * HOIST.queuePitch;
+      worker.z = lift.z + lane;
+      worker.updateY(w);
+      lift.request(worker.id, 0, 1);
+      riders.push(worker);
+    }
+  }
+  let maxSimultaneousBoarding = 0, departed = false, finished = false;
+  for (let tick = 0; tick < 360; tick++) {
+    lift.update(w, SIM_DT);
+    if (lift.boardingIds.length > maxSimultaneousBoarding) maxSimultaneousBoarding = lift.boardingIds.length;
+    if (!departed && lift.carY > hoistStopY(w.bmap.A, 0)) {
+      departed = true;
+      assert.equal(lift.riders.length, 6, 'all 6 queued workers boarded in the same trip');
+    }
+    if (riders.every((r) => r.level === 1 && !r.inHoist)) { finished = true; break; }
+  }
+  assert.ok(maxSimultaneousBoarding >= 4, `workers boarded simultaneously (peak=${maxSimultaneousBoarding})`);
+  assert.ok(departed && finished, 'all 6 workers rode up and disembarked together quickly');
+});

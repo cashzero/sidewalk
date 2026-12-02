@@ -629,7 +629,8 @@ export function pumpModel(detail: () => VehicleDetail = () => 0): Model {
       const task = e.taskId ? w.tasks.get(e.taskId) : undefined;
       const job = task && w.logistics.jobs[task.d.job];
       const pourTgt = job ? w.logistics.pourTarget(job) : null;
-      const target = line.visible ? pourTgt : null;
+      const hasLinePos = (e.j[11] ?? -1e9) > -1e8 && (e.pj[11] ?? e.j[11] ?? -1e9) > -1e8;
+      const target = line.visible ? (hasLinePos ? { x: lj(e, 10, a), y: lj(e, 11, a), z: lj(e, 12, a) } : pourTgt) : null;
       if (pourTgt && !line.visible) {
         tip.getWorldPosition(tipPos);
         const mouthY = tipPos.y - hoseLength;

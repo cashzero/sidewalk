@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { newGame, progress, run } from './kit.ts';
 import { F } from '../../src/sim/building.ts';
 import { activeStrokePoints, evalPourHeight, pourCrewSpot, pourCursor, pourSpec } from '../../src/sim/pour.ts';
+import { SIM_DT } from '../../src/sim/config.ts';
 import { PumpTruck } from '../../src/sim/agents/trucks.ts';
+import { pourPipelineRoute } from '../../src/render/models/pumpPipeline.ts';
 
 test('planar pours sweep continuously in 2D serpentine, raft pours in 2 continuous layers, and all close to 100% at fill=1', () => {
   const w = newGame(20261202);
@@ -156,4 +158,67 @@ test('live pour pauses flow while boom transitions, sweeps across bays, and pour
   assert.ok(sawTransitionPause, 'observed flow pausing cleanly while boom transitioned between elements');
   assert.ok(maxSpanX > 2.5 && maxSpanZ > 2.5, `live hose swept across 2D bay (spanX=${maxSpanX.toFixed(2)}, spanZ=${maxSpanZ.toFixed(2)})`);
   assert.ok(crewChecks > 20, `verified pour crew tracking cursor (${crewChecks} samples)`);
+});
+
+test('stationary pipeline pauses flow and moves continuously between columns with a fixed riser', () => {
+  const w = newGame(20261202);
+  const b = w.bmap['A'];
+  const cols = b.elems.filter((e) => e.t === 'col' && e.lv === 6).slice(0, 3);
+  assert.ok(cols.length >= 2, 'building A has multiple columns on level 6');
+  const pump = w.list.find((e) => e instanceof PumpTruck)!;
+  const pose = w.logistics.zonePose(b.def.pumpStation)!;
+  pump.x = pose.x; pump.z = pose.z; pump.yaw = pose.yaw; pump.out = 1; pump.line = 1; pump.ly = -1e9;
+  pump.phase = 'serve';
+  const job = {
+    id: 998, wp: 0, b: 'A', station: b.def.pumpStation, mixStation: b.def.mixerStation,
+    elems: cols.map((c) => c.id), cur: 0, need: 10, ordered: 10, poured: 0,
+    pump: pump.id, pumpReady: true, mixers: [], crewTasks: [],
+    state: 'active' as 'active' | 'done', lastDispatch: 0, waitReason: '', lvl: 5,
+  };
+  w.logistics.jobs[job.id] = job;
+  const task = w.tasks.add(w, { type: 'pour', prio: 9, kinds: ['pump'], x: pose.x, z: pose.z, zone: 'A', b: 'A', label: 'col pour', d: { job: job.id } });
+  pump.taskId = task.id; task.agent = pump.id;
+
+  // Initialize on column 0
+  const p0 = w.logistics.pourTarget(job)!;
+  pump.update(w, SIM_DT);
+  assert.ok(pump.atPourTarget(p0), 'nozzle starts positioned on column 0');
+  assert.ok(Math.hypot(pump.lx - p0.x, pump.ly - p0.y, pump.lz - p0.z) < 0.01);
+
+  // Advance to column 1 (several meters away): flow must pause and nozzle must glide continuously without jumping
+  job.cur = 1;
+  const p1 = w.logistics.pourTarget(job)!;
+  const sep = Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+  assert.ok(sep > 2, `columns are separated (d=${sep.toFixed(2)})`);
+  assert.equal(pump.atPourTarget(p1), false, 'atPourTarget is false immediately after advancing to next column');
+
+  let prev = { x: pump.lx, y: pump.ly, z: pump.lz };
+  let steps = 0;
+  let maxStep = 0;
+  while (!pump.atPourTarget(p1) && steps < 400) {
+    pump.update(w, SIM_DT);
+    const step = Math.hypot(pump.lx - prev.x, pump.ly - prev.y, pump.lz - prev.z);
+    if (step > maxStep) maxStep = step;
+    prev = { x: pump.lx, y: pump.ly, z: pump.lz };
+    steps++;
+  }
+  assert.ok(pump.atPourTarget(p1), 'nozzle arrived at column 1');
+  assert.ok(steps > 10, `relocation took multiple ticks instead of teleporting (steps=${steps})`);
+  assert.ok(maxStep <= 2.4 * SIM_DT + 1e-4, `nozzle moved continuously without jumping (maxStep=${maxStep.toFixed(4)})`);
+
+  // Vertical riser anchor stays fixed across different columns on the same floor
+  const start = {
+    x: pose.x + 4.45 * Math.cos(pose.yaw) - 4.58 * Math.sin(pose.yaw),
+    y: w.groundY(pose.x, pose.z) + 0.15,
+    z: pose.z - 4.45 * Math.sin(pose.yaw) - 4.58 * Math.cos(pose.yaw),
+  };
+  const r0 = pourPipelineRoute(w, 'A', start, p0)!;
+  const r1 = pourPipelineRoute(w, 'A', start, p1)!;
+  assert.ok(r0 && r1, 'routes exist for both columns');
+  const riserOf = (pts: typeof r0) => pts.find((p, i) => i > 0 && p.x === pts[i - 1].x && p.z === pts[i - 1].z && Math.abs(p.y - pts[i - 1].y) > 2)!;
+  const s0 = riserOf(r0), s1 = riserOf(r1);
+  assert.ok(s0 && s1, 'both routes include an exterior vertical riser');
+  assert.equal(s0.x, s1.x, 'riser X stays fixed across columns');
+  assert.equal(s0.z, s1.z, 'riser Z stays fixed across columns');
+  assert.equal(s0.y, s1.y, 'riser top Y stays fixed across columns');
 });

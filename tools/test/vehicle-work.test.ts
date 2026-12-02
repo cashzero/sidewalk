@@ -32,9 +32,17 @@ test('each material is held by two continuous basket slings with overhead cleara
       const parent = new Group(), load = new Group(); parent.add(load);
       const lines = cargoSlings(load, -0.32, 1.6);
       lines.setLoad(material, count);
+      lines.setProgress(0.20);
+      lines.update();
+      const visAt20 = lines.group.children.map((c) => c.visible);
+      assert.ok(visAt20.slice(1, 6).some(Boolean), 'sling 1 begins wrapping around the cargo first');
+      assert.ok(!visAt20[0] && !visAt20[6], 'sling 1 upper legs stay unhooked until the cradle is wrapped');
+      assert.ok(visAt20.slice(7).every((v) => !v), 'sling 2 waits before wrapping');
+      lines.setProgress(1);
       lines.update();
       assert.ok(load.position.y + points[0].y < -1);
-      assert.ok(lines.group.visible);
+      assert.ok(lines.group.visible && lines.group.children.filter((c) => c.visible).length >= 10);
+      assert.ok(lines.group.children[0].visible && lines.group.children[6].visible && lines.group.children[7].visible && lines.group.children[13].visible, 'all 4 upper legs hooked at progress=1');
       lines.setLoad(undefined, 0);
       assert.ok(!lines.group.visible);
     }

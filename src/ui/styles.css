@@ -88,8 +88,9 @@ table.t td.n { text-align: right; }
 #ui > #label, #ui > #hovertip, #ui > #toast { pointer-events: none; }
 
 /* top bar: the only thing always on screen */
-#top { position: absolute; top: 8px; left: 8px; right: 8px; height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 6px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); backdrop-filter: blur(8px); }
-#top .tl, #top .tr { display: flex; align-items: center; gap: 2px; flex: 1 1 0; min-width: 0; }
+#top { position: absolute; top: 8px; left: 8px; right: 8px; height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 6px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); backdrop-filter: blur(8px); overflow-x: auto; scrollbar-width: none; }
+#top::-webkit-scrollbar { display: none; }
+#top .tl, #top .tr { display: flex; align-items: center; gap: 2px; flex: none; white-space: nowrap; }
 #top .tr { justify-content: flex-end; }
 #top .tc { display: flex; align-items: center; gap: 12px; flex: none; white-space: nowrap; }
 .ib { width: 30px; height: 30px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--fg2); cursor: pointer; flex: none; padding: 0; }

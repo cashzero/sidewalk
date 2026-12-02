@@ -480,18 +480,21 @@ export class BuildingView {
           const w2 = e.t === 'col' ? e.w : e.ax <= 1 ? e.w : 0.3, d2 = e.t === 'col' ? e.d : e.ax <= 1 ? 0.3 : e.d;
           const formOn = !!(e.st & F.FORM) && !(e.st & F.STRIP);
           const rebarStage = !(e.st & F.REBAR) && e.wk > 0;
-          if ((e.st & F.REBAR || rebarStage) && !(e.st & F.CONC) && !formOn) drawRebar(e, e.t === 'col' ? 'col' : 'wall', e.st & F.REBAR ? 1 : e.wk);
+          // Keep column/wall rebar visible after formwork closes (bars project above the form top) until concrete is cast.
+          if ((e.st & F.REBAR || rebarStage) && !(e.st & F.CONC)) drawRebar(e, e.t === 'col' ? 'col' : 'wall', e.st & F.REBAR ? 1 : e.wk);
           const formStage = !(e.st & F.FORM) && !!(e.st & F.REBAR) && e.wk > 0;
           const stripping = formOn && !!(e.st & F.CURED) && e.wk > 0;
           const fKind: FormKind = e.t === 'col' ? 'col' : 'wall';
           if (stripping) drawForm(e, fKind, e.wk, true);
           else if (formOn) drawForm(e, fKind, 1, false);
           else if (formStage) drawForm(e, fKind, e.wk, false);
-          // Concrete rises inside the form during pour, and is immediately exposed behind panels as stripping proceeds
+          // Concrete rises strictly inside the formwork (stopping 3 cm below h, 2 cm below the panel rim).
+          // For columns, the 0.5 m beam-column joint above h is only cast once the floor slab/beams above are poured.
+          const castH = e.t === 'col' && slabCast(e.lv, e.x, e.z) ? h + 0.5 : (formOn ? h - 0.03 : h);
           if (e.st & F.CONC) {
-            if (!formOn || stripping) put('conc', e.x, y0 + (h + 0.5) / 2, e.z, w2, h + 0.5, d2, 0, concCol(e));
+            put('conc', e.x, y0 + castH / 2, e.z, w2, castH, d2, 0, concCol(e));
           } else if (e.fill > 0) {
-            const ch = (h + 0.5) * e.fill;
+            const ch = (h - 0.03) * e.fill;
             put('conc', e.x, y0 + ch / 2, e.z, w2, ch, d2, 0, concCol(e));
           }
           // first-storey column starter bars rising out of the cast raft (placed during raftRebar)
@@ -515,7 +518,7 @@ export class BuildingView {
               if (slabCast(e.lv, e.x, e.z)) {
                 put('conc', e.x, slab + 0.06, e.z, w2, 0.12, d2, 0, concCol(e));
                 put('starter', e.x, slab + 0.1, e.z, w2 * 0.8, 1.1, d2 * 0.8);
-              } else put('starter', e.x, slab - 0.7, e.z, w2 * 0.8, 1.9, d2 * 0.8);
+              } else put('starter', e.x, slab - 0.75, e.z, w2 * 0.8, 1.95, d2 * 0.8);
             }
           }
           break;
