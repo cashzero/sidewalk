@@ -94,8 +94,8 @@ test('a real boarding cycle holds the car level and the doors open until the thr
   rider.onSite = true;
   rider.mode = 'b'; rider.bId = 'A';
   rider.steps = [{ k: 'v', b: 'A', to: 1 }];
-  rider.x = b.rect.x1 + .1;
-  rider.z = lift.z + .65;
+  rider.x = lift.x + HOIST.exitX;
+  rider.z = lift.z + HOIST.queueLane;
   lift.request(rider.id, 0, 1);
   rider.updateY(w);
   near(rider.y, hoistStopY(b, 0));
@@ -138,4 +138,30 @@ test('the east access span leaves room for the hoist landing rails and doorway',
   near(spans[0][0] + spans[0][1] / 2, 1 - HOIST.portalHalf);
   near(spans[1][0] - spans[1][1] / 2, 1 + HOIST.portalHalf);
   assert.deepEqual(hoistWallSpans(1, -5, 6), [[-5, 6]]);
+});
+
+test('workers boarding together keep their bodies apart from boarding through to disembarking', () => {
+  const w = greenfield();
+  const lift = w.hoistFor('A')!;
+  const riders = [-HOIST.queueLane, HOIST.queueLane].map((lane) => {
+    const worker = new Worker();
+    w.add(worker);
+    worker.onSite = true;
+    worker.mode = 'b'; worker.bId = 'A';
+    worker.steps = [{ k: 'v', b: 'A', to: 1 }, { k: 'b', x: lift.x + HOIST.exitX - 1.2, z: lift.z }];
+    worker.x = lift.x + HOIST.exitX;
+    worker.z = lift.z + lane;
+    worker.updateY(w);
+    lift.request(worker.id, 0, 1);
+    return worker;
+  });
+  let sharedRide = false, finished = false;
+  for (let tick = 0; tick < 520; tick++) {
+    lift.update(w, SIM_DT);
+    assert.ok(Math.hypot(riders[0].x - riders[1].x, riders[0].z - riders[1].z) >= .5, 'workers share the same standing space');
+    if (lift.carY > hoistStopY(w.bmap.A, 0) && riders.every((rider) => rider.inHoist)) sharedRide = true;
+    for (const rider of riders) if (rider.level === 1 && !rider.inHoist) rider.move(w, SIM_DT);
+    if (riders.every((rider) => rider.level === 1 && !rider.inHoist)) { finished = true; break; }
+  }
+  assert.ok(sharedRide && finished, 'the car carries both workers and lets them step onto the landing');
 });

@@ -111,24 +111,35 @@ export class Building {
     const d = this.def;
     return k <= 0 ? d.groundY + k * d.basementH : d.groundY + k * d.floorH;
   }
-  /** Actual walkable surface elevation at (x, z) on level k: pit floor → blinding → rebar mat → cast raft. */
+  /** Actual walkable surface elevation at (x, z) on level k: pit floor → blinding → rebar mat → cast raft, or deck → rebar → cast slab. */
   floorYAt(k: number, x: number, z: number, groundY: number): number {
-    if (k !== this.base) return this.levelY(k);
-    const r = this.rect, baseY = this.levelY(k);
+    const r = this.rect, lvY = this.levelY(k);
     if (x < r.x0 - 0.5 || x > r.x1 + 0.5 || z < r.z0 - 0.5 || z > r.z1 + 0.5) {
-      return this.structureTop() >= this.base ? baseY : groundY;
+      return k === this.base ? (this.structureTop() >= this.base ? lvY : groundY) : lvY;
+    }
+    if (k === this.base) {
+      let best: Elem | undefined, bd = Infinity;
+      for (const e of this.elems) {
+        if (e.t !== 'raft') continue;
+        const d = Math.max(0, Math.abs(x - e.x) - e.w / 2) + Math.max(0, Math.abs(z - e.z) - e.d / 2);
+        if (d < bd) { bd = d; best = e; if (d === 0) break; }
+      }
+      if (!best) return lvY;
+      if ((best.st & F.CONC) || best.fill > 0.5) return lvY;
+      if (best.st & F.REBAR) return lvY - 0.05;
+      if ((best.st & F.BLIND) || best.bFill > 0.5) return lvY - 0.51;
+      return groundY;
     }
     let best: Elem | undefined, bd = Infinity;
     for (const e of this.elems) {
-      if (e.t !== 'raft') continue;
+      if (e.t !== 'slab' || e.lv !== k) continue;
       const d = Math.max(0, Math.abs(x - e.x) - e.w / 2) + Math.max(0, Math.abs(z - e.z) - e.d / 2);
       if (d < bd) { bd = d; best = e; if (d === 0) break; }
     }
-    if (!best) return baseY;
-    if ((best.st & F.CONC) || best.fill > 0.5) return baseY;
-    if (best.st & F.REBAR) return baseY - 0.05;
-    if ((best.st & F.BLIND) || best.bFill > 0.5) return baseY - 0.51;
-    return groundY;
+    if (!best) return lvY;
+    if ((best.st & F.CONC) || best.fill > 0.5) return lvY;
+    if (best.st & F.REBAR) return lvY - 0.03;
+    return lvY - 0.205;
   }
   storeyH(k: number) { return this.levelY(k) - this.levelY(k - 1); }
   zoneOf(x: number): number {

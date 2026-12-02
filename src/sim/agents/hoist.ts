@@ -5,6 +5,10 @@ import type { Worker } from './worker.ts';
 
 interface Req { w: number; from: number; to: number }
 
+// Fill from the back on either side of the central aisle. Spacing fits the workers' standing width.
+const RIDER_SLOTS = [.54, 0, -.54].flatMap((dx) => [-HOIST.queueLane, HOIST.queueLane].map((z) => ({ x: HOIST.carX + dx, z })));
+const AISLE_ENTRY_X = -1.24;
+
 /** Rack-and-pinion construction hoist serving a building's floors. */
 export class Hoist extends Entity {
   b = 'A';
@@ -16,7 +20,10 @@ export class Hoist extends Entity {
   reqs: Req[] = [];
   doors = 0;         // 0 closed, 1 open
   dir = 0;
-  cap = 20;          // a large-car rack-and-pinion hoist (about 1.6 t, 20 persons)
+  cap = RIDER_SLOTS.length;
+  riderSlots: Record<number, number> = {};
+  boarding = 0;
+  clearing = 0;
   dwell = 0;       // 0 before unloading, 1 unloading, 2 boarding complete
   topLevel = 0;
   sweep = 0;         // travel direction of the current sweep (collective control)
@@ -28,6 +35,8 @@ export class Hoist extends Entity {
     this.reqs = this.reqs.filter((r) => r.w !== wid);
     this.exiting = this.exiting.filter((id) => id !== wid);
     if (this.riders.includes(wid)) this.riders.splice(this.riders.indexOf(wid), 1);
+    delete this.riderSlots[wid];
+    if (this.boarding === wid) this.boarding = 0;
   }
   request(wid: number, from: number, to: number) {
     if (from === to) return;
@@ -46,7 +55,7 @@ export class Hoist extends Entity {
       const st = e.steps[0] as { k: string; b?: string; to?: number } | undefined;
       return e.mode === 'b' && e.bId === this.b && !!st && st.k === 'v' && st.to === r.to && e.level === r.from;
     });
-    this.riders = this.riders.filter((id) => { const e = w.ent(id) as Worker | undefined; return !!e && e.inHoist; });
+    for (const id of this.riders.slice()) if (!(w.ent(id) as Worker | undefined)?.inHoist) this.cancel(id);
     this.exiting = this.exiting.filter((id) => this.riders.includes(id));
     switch (this.state) {
       case 'idle': {
@@ -77,10 +86,7 @@ export class Hoist extends Entity {
           this.exiting = this.riders.filter((id) => this.reqs.some((r) => r.w === id && r.to === this.target));
           this.dwell = 1;
         }
-        if (this.dwell === 1 && !this.exiting.length) {
-          this.board(w);
-          this.dwell = 2;
-        }
+        if (this.dwell === 1 && !this.exiting.length && !this.boarding && !this.board(w)) this.dwell = 2;
         if (this.stateT > 3 && this.dwell === 2 && this.riders.every((id) => (w.ent(id)?.x ?? this.x) >= this.x + HOIST.carClearX)) {
           this.setState('idle');
         }
@@ -88,32 +94,55 @@ export class Hoist extends Entity {
       }
     }
     this.carLevel = this.target;
-    // Keep riders in the cage's coordinate frame until they have walked onto the landing.
-    const steppedOut: number[] = [];
-    for (let k = 0; k < this.riders.length; k++) {
-      const id = this.riders[k], r = w.ent(id) as Worker;
-      const leaving = this.exiting.includes(id);
-      const tx = this.x + (leaving ? HOIST.exitX : HOIST.carX + ((k % 4) - 1.5) * .36);
-      const tz = leaving ? r.z : this.z + (((k / 4) | 0) - 2) * .4;
-      const d = Math.hypot(tx - r.x, tz - r.z);
-      r.y = this.carY;
-      if (d > .02) {
-        const step = Math.min(d, 1.35 * dt);
-        r.x += (tx - r.x) / d * step;
-        r.z += (tz - r.z) / d * step;
-        r.yaw = Math.atan2(tx - r.x, tz - r.z);
-        r.anim = 'walk';
-      } else if (leaving) {
+    for (const id of this.riders) (w.ent(id) as Worker).y = this.carY;
+    if (this.state === 'doors' && this.doors === 1) this.moveRiders(w, dt);
+    this.j[0] = this.carY; this.j[1] = this.doors;
+  }
+
+  private moveRiders(w: World, dt: number) {
+    if (this.clearing) {
+      const r = w.ent(this.clearing) as Worker | undefined;
+      if (this.exiting.length && r?.onSite && Math.abs(r.y - this.carY) < .35 && Math.hypot(r.x - this.x - HOIST.exitX, r.z - this.z) < .55) return;
+      this.clearing = 0;
+    }
+    if (this.exiting.length) {
+      const r = w.ent(this.exiting[0]) as Worker;
+      // Clear the seat sideways before walking down the aisle and onto the landing.
+      if (r.z !== this.z) this.walk(r, r.x, this.z, dt);
+      else if (this.walk(r, this.x + HOIST.exitX, this.z, dt)) {
         r.inHoist = false;
         r.level = this.target;
-        steppedOut.push(id);
-      } else {
-        r.x = tx; r.z = tz;
-        r.yaw = -Math.PI / 2; r.anim = 'idle';
+        this.clearing = r.id;
+        this.cancel(r.id);
+      }
+    } else if (this.boarding) {
+      const r = w.ent(this.boarding) as Worker;
+      const slot = RIDER_SLOTS[this.riderSlots[r.id]];
+      const aisleX = this.x + AISLE_ENTRY_X, seatX = this.x + slot.x;
+      if (r.x < aisleX) this.walk(r, aisleX, this.z, dt);
+      else if (r.x !== seatX) this.walk(r, seatX, this.z, dt);
+      else if (this.walk(r, seatX, this.z + slot.z, dt)) {
+        r.yaw = -Math.PI / 2;
+        r.anim = 'idle';
+        this.boarding = 0;
+      }
+    } else if (this.dwell === 2) {
+      // A save made with the old cage layout can have riders still crossing the threshold.
+      for (const id of this.riders) {
+        const r = w.ent(id) as Worker;
+        if (this.riderSlots[id] === undefined && r.x < this.x + HOIST.carClearX) this.walk(r, this.x + HOIST.carX, r.z, dt);
       }
     }
-    for (const id of steppedOut) this.cancel(id);
-    this.j[0] = this.carY; this.j[1] = this.doors;
+  }
+
+  private walk(r: Worker, x: number, z: number, dt: number) {
+    const dx = x - r.x, dz = z - r.z, d = Math.hypot(dx, dz);
+    const step = 1.35 * dt;
+    if (d <= step) { r.x = x; r.z = z; return true; }
+    r.x += dx * step / d; r.z += dz * step / d;
+    r.yaw = Math.atan2(dx, dz);
+    r.anim = 'walk';
+    return false;
   }
 
   private open() {
@@ -124,9 +153,12 @@ export class Hoist extends Entity {
   /** A requester on the platform inside the doorway's boarding lanes. */
   private atLanding(w: World, r: Req): boolean {
     const e = w.ent(r.w) as Worker | undefined;
-    return !!e && e.level === r.from &&
-      e.x >= w.bmap[this.b].rect.x1 - 1.8 && e.x <= this.x + HOIST.exitX + .03 &&
-      Math.abs(e.z - this.z) <= HOIST.boardHalf;
+    if (!e || e.level !== r.from) return false;
+    const offsetZ = Math.abs(e.z - this.z);
+    return Math.abs(e.x - this.x - HOIST.exitX) <= .14 && offsetZ >= HOIST.queueLane - .14 && offsetZ <= HOIST.boardHalf;
+  }
+  private hasRoom() {
+    return this.riders.length < Math.min(this.cap, RIDER_SLOTS.length) && this.riders.every((id) => this.riderSlots[id] !== undefined);
   }
   /** Collective control: serve riders' destinations and pick up people already waiting on the
    *  way (same direction), sweeping in one direction before reversing. Floors where the caller is
@@ -135,8 +167,7 @@ export class Hoist extends Entity {
   private pickNext(w: World, b: { levelY(k: number): number }): number | null {
     const stops = new Set<number>();
     for (const id of this.riders) { const rq = this.reqs.find((r) => r.w === id); if (rq) stops.add(rq.to); }
-    const free = this.cap - this.riders.length;
-    if (free > 0) {
+    if (this.hasRoom()) {
       for (const r of this.reqs) {
         if (this.riders.includes(r.w) || !this.atLanding(w, r)) continue;
         const rd = Math.sign(r.to - r.from);
@@ -162,12 +193,15 @@ export class Hoist extends Entity {
     return this.riders.some((id) => this.reqs.find((r) => r.w === id)?.to === lvl) || this.reqs.some((r) => r.from === lvl && !this.riders.includes(r.w) && this.atLanding(w, r));
   }
   private board(w: World) {
-    for (const rq of this.reqs) {
-      if (this.riders.length >= this.cap) break;
-      if (rq.from !== this.target || this.riders.includes(rq.w) || !this.atLanding(w, rq)) continue;
-      const r = w.ent(rq.w) as Worker;
-      r.inHoist = true;
-      this.riders.push(rq.w);
-    }
+    if (!this.hasRoom()) return false;
+    const occupied = Object.values(this.riderSlots);
+    const slot = RIDER_SLOTS.findIndex((_, i) => !occupied.includes(i));
+    const rq = this.reqs.find((r) => r.from === this.target && !this.riders.includes(r.w) && this.atLanding(w, r));
+    if (slot < 0 || !rq) return false;
+    (w.ent(rq.w) as Worker).inHoist = true;
+    this.riders.push(rq.w);
+    this.riderSlots[rq.w] = slot;
+    this.boarding = rq.w;
+    return true;
   }
 }

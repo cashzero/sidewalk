@@ -17,11 +17,43 @@ from crawler_track import linked_track_shoes, simple_shoe
 AXLE = 1.875
 TRACK = 1.25
 GROUND = 0.043
-LIP = (0, -1.05, 0.62)
 LINK = (0, 0.30, 2.34)
 ROCKER, TIE = 0.51, 0.64
 BUCKET_PIN = (0, 0.50, 0.08)
 REST = (0.0, 0.72, -1.65, 1.55)
+
+# Backhoe bowl, mirrored by src/render/models/excavatorBucket.ts (the soil and the procedural stand-in use it).
+# The bowl is laid out in its own (f, u) frame: f along the floor out to the teeth, u from the floor toward the
+# top plate. The floor follows the tooth tip's curling motion, so the mouth faces the stick underside.
+TOOTH_TIP = (-1.12, 0.82)          # EXCAVATOR.toothY / toothZ in src/sim/earthmoverGeometry.ts
+BUCKET = dict(tooth=0.26, shell=0.05, inner=0.60, outer=0.66, floor=0.38, heel=0.48,
+              back=0.86, corner=0.14, top=1.0, front=0.30)
+_FLOOR = (-0.877 / sqrt(0.877 ** 2 + 0.485 ** 2), -0.485 / sqrt(0.877 ** 2 + 0.485 ** 2))
+_EDGE = (TOOTH_TIP[0] - BUCKET['tooth'] * _FLOOR[0], TOOTH_TIP[1] - BUCKET['tooth'] * _FLOOR[1])
+
+
+def bowl_point(f, u, x=0.0):
+    """Bucket-frame (x, y, z) of a point in the bowl's (f, u) frame."""
+    ty, tz = _FLOOR
+    return (x, _EDGE[0] + f * ty - u * tz, _EDGE[1] + f * tz + u * ty)
+
+
+def bowl_section(d):
+    """Section (f, u) from the cutting edge round the heel and back plate to the top front edge, offset d outward."""
+    b = BUCKET
+    out = [(0, -d), (-b['floor'], -d)]
+    for k in range(1, 6):
+        a = (-90 - 18 * k) * pi / 180
+        out.append((-b['floor'] + (b['heel'] + d) * cos(a), b['heel'] + (b['heel'] + d) * sin(a)))
+    cf, cu = -b['back'] + b['corner'], b['top'] - b['corner']
+    for k in range(4):
+        a = (180 - 30 * k) * pi / 180
+        out.append((cf + (b['corner'] + d) * cos(a), cu + (b['corner'] + d) * sin(a)))
+    out.append((-b['front'], b['top'] + d))
+    return out
+
+
+LIP = bowl_point(-0.02, 0.04)      # poured soil leaves over the middle of the cutting edge
 
 
 def taper(mesh, stations, color, bevel):
@@ -122,14 +154,49 @@ def upper(collection, house, paint, transparent, lamp):
     beacon.build(collection, house, 'beacon', lamp, tint=False)
 
 
+def solid(mesh, points, faces, color, inside=None):
+    """Add a convex part with every face wound away from its centre (or from `inside` when given)."""
+    centre = inside or tuple(sum(p[i] for p in points) / len(points) for i in range(3))
+    oriented = []
+    for face in faces:
+        a, b, c = (Vector(points[i]) for i in face[:3])
+        middle = sum((Vector(points[i]) for i in face), Vector()) / len(face)
+        oriented.append(face if (b - a).cross(c - a).dot(middle - Vector(centre)) > 0 else tuple(reversed(face)))
+    mesh.add(points, oriented, color)
+
+
+def bowl_box(mesh, f0, f1, u0, u1, x0, x1, color, tip=1.0):
+    """Box in the bowl frame; the f1 end can taper toward a tooth tip."""
+    fm, um, xm = (f0 + f1) / 2, (u0 + u1) / 2, (x0 + x1) / 2
+    uh, xh = (u1 - u0) / 2, (x1 - x0) / 2
+    points = [bowl_point(f, um + su * uh * (tip if f == f1 else 1), xm + sx * xh * (tip if f == f1 else 1))
+              for f in (f0, f1) for su, sx in [(-1, -1), (-1, 1), (1, 1), (1, -1)]]
+    faces = [(0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    solid(mesh, points, faces, color, inside=bowl_point(fm, um, xm))
+
+
+def hull(points):
+    """Convex hull of 2D points, counter-clockwise."""
+    pts = sorted(set(points))
+    def half(seq):
+        out = []
+        for p in seq:
+            while len(out) > 1 and ((out[-1][0] - out[-2][0]) * (p[1] - out[-2][1])
+                                    - (out[-1][1] - out[-2][1]) * (p[0] - out[-2][0])) <= 0:
+                out.pop()
+            out.append(p)
+        return out
+    lower, upper = half(pts), half(reversed(pts))
+    return lower[:-1] + upper[:-1]
+
+
 def scoop(collection, bucket, paint):
     bowl = Mesh()
-    # Parallel inner and outer rolled sheets, welded cheeks and an open mouth.
-    outer = [(0.64, -0.235, 0.57), (0.67, -0.233, 0.14), (0.70, -0.375, -0.29),
-             (0.71, -0.62, -0.49), (0.71, -0.83, -0.40), (0.70, -1.02, -0.16),
-             (0.68, -1.099, 0.16), (0.66, -1.086, 0.62)]
-    inner = [(w - 0.059, y + (0.048 if i > 4 else -0.038 if i < 2 else 0.016),
-              z + (0.055 if 2 <= i <= 5 else 0.008)) for i, (w, y, z) in enumerate(outer)]
+    # Parallel inner and outer rolled sheets (shared arc centres), welded cheeks and an open mouth that faces
+    # the stick underside. The section runs counter-clockwise in (z, y) from the cutting edge to the top plate.
+    wo, wi, shell = BUCKET['outer'], BUCKET['inner'], BUCKET['shell']
+    outer = [(wo, *bowl_point(f, u)[1:]) for f, u in bowl_section(shell)]
+    inner = [(wi, *bowl_point(f, u)[1:]) for f, u in bowl_section(0)]
     for i in range(len(outer) - 1):
         wo, yo, zo = outer[i]
         wp, yp, zp = outer[i + 1]
@@ -142,6 +209,7 @@ def scoop(collection, bucket, paint):
         v, t, u = inner[i]
         rim = [(-w, y, z), (-v, t, u), (v, t, u), (w, y, z)]
         bowl.quad(*(rim if i == 0 else reversed(rim)), STEEL)
+    middle = bowl_point(-0.45, 0.5)
     for s in (-1, 1):
         for profile, inside in [(outer, False), (inner, True)]:
             vertices = [(s * w, y, z) for w, y, z in profile]
@@ -149,20 +217,39 @@ def scoop(collection, bucket, paint):
             if (s > 0) != inside:
                 order = tuple(reversed(order))
             bowl.add(vertices, [order], STEEL if inside else FRAME)
-        bowl.cylinder((s * 0.67, -0.25, 0.555), (s * 0.684, -1.023, 0.614), 0.043, STEEL, 7)
-    bowl.section((0, -1.067, 0.604), (1.35, 0.086, 0.18), 0.026, STEEL)
+        # Strip closing the cheek plate edge along the mouth, then the side cutter welded over it.
+        _, a0, b0 = inner[0]
+        _, a1, b1 = inner[-1]
+        _, c1, d1 = outer[-1]
+        _, c0, d0 = outer[0]
+        solid(bowl, [(s * wi, a0, b0), (s * wi, a1, b1), (s * wo, c1, d1), (s * wo, c0, d0)], [(0, 1, 2, 3)],
+              STEEL, inside=(s * (wi + wo) / 2, *middle[1:]))
+        bowl.cylinder(bowl_point(-0.29, 1.0, s * 0.665), bowl_point(-0.005, 0.03, s * 0.665), 0.032, STEEL, 7)
+    w = BUCKET['outer'] + 0.02
+    bowl_box(bowl, -0.16, 0.02, -0.07, 0.02, -w, w, STEEL)
     for k in range(5):
         x = (k - 2) * 0.245
-        points = [(x + d, y, z) for d, y, z in [
-            (-0.075, -1.023, 0.56), (0.075, -1.023, 0.56),
-            (-0.056, -1.087, 0.82), (0.056, -1.087, 0.82),
-            (-0.075, -1.12, 0.56), (0.075, -1.12, 0.56),
-            (-0.047, -1.12, 0.82), (0.047, -1.12, 0.82),
-        ]]
-        bowl.add(points, [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)], STEEL)
+        bowl_box(bowl, -0.05, BUCKET['tooth'], -0.085, 0.035, x - 0.075, x + 0.075, STEEL, tip=0.45)
+    # Pin ears welded on the top plate: the stick pin above its front edge, the link pin above its back.
+    pins = [(0, 0, 0.15), (BUCKET_PIN[1], BUCKET_PIN[2], 0.13)]
+    ty, tz = _FLOOR
+    outline = []
+    for y, z, r in pins:
+        dy, dz = y - _EDGE[0], z - _EDGE[1]
+        f, u = dy * ty + dz * tz, -dy * tz + dz * ty
+        outline += [(f + r * cos(tau * k / 12), u + r * sin(tau * k / 12)) for k in range(12)]
+    mid = BUCKET['top'] + shell / 2
+    outline += [(-BUCKET['front'] - 0.02, mid), (-BUCKET['back'] + BUCKET['corner'], mid)]
+    for a in (120, 150):
+        r = BUCKET['corner'] + shell / 2
+        outline.append((-BUCKET['back'] + BUCKET['corner'] + r * cos(a * pi / 180),
+                        BUCKET['top'] - BUCKET['corner'] + r * sin(a * pi / 180)))
+    ring = hull([(round(f, 5), round(u, 5)) for f, u in outline])
+    n = len(ring)
     for s in (-1, 1):
-        bowl.section((s * 0.226, -0.091, 0.062), (0.10, 0.30, 0.31), 0.045, FRAME)
-        bowl.section((s * 0.226, 0.24, 0.05), (0.10, 0.51, 0.27), 0.046, DARK_YELLOW)
+        points = [bowl_point(f, u, s * x) for x in (0.176, 0.276) for f, u in ring]
+        faces = [tuple(range(n)), tuple(range(n, 2 * n))] + [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)]
+        solid(bowl, points, faces, DARK_YELLOW)
     bowl.cylinder((-0.31, 0, 0), (0.31, 0, 0), 0.104, STEEL, 10)
     bowl.cylinder((-0.29, BUCKET_PIN[1], BUCKET_PIN[2]), (0.29, BUCKET_PIN[1], BUCKET_PIN[2]), 0.081, STEEL, 10)
     bowl.build(collection, bucket, 'Open bucket shell, edge and teeth', paint)

@@ -5,6 +5,7 @@ import type { Entity } from '../../sim/entity.ts';
 import { DOZER_RIPPER, EXCAVATOR } from '../../sim/earthmoverGeometry.ts';
 import { FORK_LOAD_DY, FORK_REACH } from '../../sim/cargo.ts';
 import { excavatorAsset } from './excavatorAsset.ts';
+import { BUCKET_MOUTH, BucketSoil, bucketShellGeometry } from './excavatorBucket.ts';
 import { bulldozerAsset, poseBulldozerBlade } from './bulldozerAsset.ts';
 import { forkliftAsset, forkliftInnerMastLift } from './forkliftAsset.ts';
 import { loaderAsset } from './loaderAsset.ts';
@@ -83,24 +84,15 @@ export function excavatorModel(detail: () => VehicleDetail = () => 0): Model {
   // bucket
   const bucket = new THREE.Group(); bucket.name = 'bucket'; bucket.position.set(0, 0, 2.9); arm.add(bucket);
   const bk = new THREE.Group(); bk.rotation.x = 0; bucket.add(bk);
-  const shellMat = mat({ color: 0x4b4d52, rough: 0.55, metal: 0.5, vc: true });
-  bk.add(box(1.15, 0.08, 1.1, shellMat, { y: -0.95, z: 0.3, rx: 0.5 }));
-  bk.add(box(1.15, 0.9, 0.08, shellMat, { y: -0.45, z: -0.12 }));
-  bk.add(box(1.15, 0.08, 0.5, shellMat, { y: -0.05, z: 0.1 }));
-  for (const s of [-1, 1]) bk.add(box(0.06, 1.05, 1.05, shellMat, { x: s * 0.58, y: -0.5, z: 0.3 }));
-  for (let k = 0; k < 5; k++) bk.add(box(0.12, 0.08, 0.28, M().steel, { x: -0.46 + k * 0.23, y: -1.08, z: 0.68 }));
-  // soil load: a lumpy heap sitting in the bowl and bulging out of the opening (which faces +z / -y)
-  const heapG = new THREE.SphereGeometry(0.55, 14, 7, 0, Math.PI * 2, 0, Math.PI / 2);
-  const hp = heapG.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < hp.count; i++) {
-    const x = hp.getX(i), y = hp.getY(i), z = hp.getZ(i);
-    const n = 1 + 0.13 * Math.sin(x * 11.3 + z * 7.1) * Math.cos(z * 9.7 - x * 3.3) + 0.06 * Math.sin(x * 23 + z * 19);
-    hp.setXYZ(i, x * (y > 0.02 ? n : 1), y * n, z * (y > 0.02 ? n : 1));
-  }
-  heapG.computeVertexNormals();
-  const fill = new THREE.Mesh(heapG, mm.soilHeap);
-  fill.name = 'fill'; fill.position.set(0, -0.59, 0.15); fill.rotation.x = 2.09; fill.scale.set(1, 0.01, 1); fill.castShadow = true; bk.add(fill);
-  const mouth = new THREE.Object3D(); mouth.position.set(0, -1.05, 0.62); bk.add(mouth);
+  // backhoe bowl shared with the Blender asset: the mouth faces the stick underside (see excavatorBucket.ts)
+  const shellParts = bucketShellGeometry();
+  const shellMesh = new THREE.Mesh(shellParts.shell, mat({ color: 0x4b4d52, rough: 0.55, metal: 0.5, vc: true, side: THREE.DoubleSide }));
+  const edgeMesh = new THREE.Mesh(shellParts.steel, M().steel);
+  for (const part of [shellMesh, edgeMesh]) { part.castShadow = true; part.receiveShadow = true; bk.add(part); }
+  // soil load: fills the bowl from its back toward the mouth and heaps above it when full
+  const soil = new BucketSoil(mm.soilHeap);
+  const fill = soil.mesh; bk.add(fill);
+  const mouth = new THREE.Object3D(); mouth.position.set(...BUCKET_MOUTH); bk.add(mouth);
   const kAnchor = new THREE.Object3D(); kAnchor.position.set(0, 0.25, -0.2); bucket.add(kAnchor);
   bakeGrime(fallback, 1.8, 0.42, 17); freeze(fallback);
   const p1 = new Piston(house, hAnchor, bAnchor1, 0.13, 1.6);
@@ -138,10 +130,7 @@ export function excavatorModel(detail: () => VehicleDetail = () => 0): Model {
         bucket.rotation.x = curl - 0.6;
         p1.update(house); p2.update(boom); p3.update(arm);
       }
-      const f = lj(e, 6, a);
-      const width = 0.55 + 0.45 * Math.min(1, f * 1.6);
-      fill.scale.set(width, Math.max(0.01, f * 1.15), 0.86 * width);
-      fill.visible = f > 0.02;
+      soil.update(lj(e, 6, a));
     },
   };
 }

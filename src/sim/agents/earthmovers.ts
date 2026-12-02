@@ -4,7 +4,7 @@ import { Vehicle } from '../vehicle.ts';
 import { angleDiff, approach, approachAngle, clamp, type Rect } from '../../core/math.ts';
 import { BUCKET_VOL, TRUCK_SOIL_CAP, LOADER_BUCKET, LOT, SOIL_FEE } from '../config.ts';
 import { TW, SURF } from '../terrain.ts';
-import { DOZER_RIPPER, EXCAVATOR, excavatorArmTip, excavatorIk, excavatorTooth, excavatorToothLink,
+import { DOZER_RIPPER, EXCAVATOR, excavatorArmTip, excavatorIk, excavatorLevelCurl, excavatorTooth, excavatorToothLink,
   vehicleGroundFrame } from '../earthmoverGeometry.ts';
 import { tileCx, tileCz, zoneById } from '../layout.ts';
 
@@ -197,12 +197,16 @@ export class Excavator extends Vehicle {
       }
       case 'lift': {
         this.setState('digging');
-        if (this.pose(dt, this.ls, this.lr, this.lh, 1.85)) this.phase = 'toDump';
+        // keep the load mouth-up: while the stick is still tucked in under the machine, a full curl would tip the
+        // mouth forward, so curl only as far as holds it level, reaching full curl as the stick swings out
+        const carry = clamp(excavatorLevelCurl(this.boom, this.arm), 1.0, 1.85);
+        if (this.pose(dt, this.ls, this.lr, this.lh, carry)) this.phase = 'toDump';
         return true;
       }
       case 'toDump': {
-        const tid = pit.loading[this.id];
-        const truck = tid ? (w.ent(tid) as DumpTruck | undefined) : undefined;
+        const bay = !!zoneById.get(pit.zone)?.lane;
+        const tid = bay ? (w.locks.m['slot:' + this.id]?.holders[0] ?? 0) : pit.loading[this.id];
+        const truck = tid && pit.loading[this.id] === tid ? (w.ent(tid) as DumpTruck | undefined) : undefined;
         if (!truck || !truck.active || truck.state !== 'loading') {
           this.wait = 'noTruck'; this.setState('waitTruck');
           this.pose(dt, this.swing, this.lr, this.lh, 1.85, 1);
@@ -238,8 +242,9 @@ export class Excavator extends Vehicle {
         return true;
       }
       case 'dump': {
-        const tid = pit.loading[this.id];
-        const truck = tid ? (w.ent(tid) as DumpTruck | undefined) : undefined;
+        const bay = !!zoneById.get(pit.zone)?.lane;
+        const tid = bay ? (w.locks.m['slot:' + this.id]?.holders[0] ?? 0) : pit.loading[this.id];
+        const truck = tid && pit.loading[this.id] === tid ? (w.ent(tid) as DumpTruck | undefined) : undefined;
         // soil pours out once the bucket has opened past ~1.1 rad, landing in the bed as it goes
         const done = this.pose(dt, this.swing, this.pr, this.ph, -0.9, 0.01);
         const pour = done ? this.fill : this.bucket < 1.1 ? Math.min(this.fill, 0.85 * dt) : 0;
@@ -272,26 +277,67 @@ export class DumpTruck extends Vehicle {
     this.kind = 'dumpTruck'; this.halfL = 4.3; this.halfW = 1.25; this.maxV = 7.5; this.turnR = 7; this.wheelR = 0.55; this.wheelBase = 4.6;
     this.j = [0, 0, 0, 0];
   }
-  canTake(w: World, t: Task) { return t.type === 'haul' && this.load < 0.5 && !this.offsite && w !== null; }
-  onAssign(_w: World, t: Task) { this.phase = 'go'; t.state = 'assigned'; this.loaded = false; this.lastLoad = this.load; this.loadIdle = 0; this.parkT = 0; }
-  override available(w: World) { return this.active && this.taskId === 0 && !this.offsite && w.isWorkTime(); }
+  canTake(w: World, t: Task) {
+    if (t.type !== 'haul' || this.load >= 0.5) return false;
+    if (t.d.src === 'pit') {
+      const pit = w.earth.pits[t.d.pit];
+      if (!pit || pit.done) return false;
+      const exc = w.ent(t.d.exc);
+      const et = exc && !exc.removed && exc.taskId ? w.tasks.get(exc.taskId) : undefined;
+      if (!et || et.type !== 'dig' || et.d.pit !== t.d.pit || (et.state !== 'executing' && (exc as Vehicle).zoneId !== pit.zone)) return false;
+      const zk = 'z:' + pit.zone;
+      if (this.zoneId !== pit.zone && !this.held.includes(zk)) {
+        const l = w.locks.m[zk];
+        if (l && l.holders.length >= l.cap) return false;
+      }
+    }
+    return true;
+  }
+  onAssign(w: World, t: Task) {
+    if (this.offsite) {
+      // called directly from off site: re-enter at the port where we left (no position jump)
+      const x = this.x, z = this.z;
+      this.spawnAt(w, this.offDest || 'EN');
+      this.x = x; this.z = z; this.snapshot();
+      this.bed = 0; this.load = 0;
+    }
+    if (t.d.src === 'pit') {
+      const pit = w.earth.pits[t.d.pit];
+      if (pit) {
+        const zk = 'z:' + pit.zone;
+        if (!this.held.includes(zk) && w.locks.acquire(zk, this.id)) this.held.push(zk);
+      }
+    }
+    this.phase = 'go'; t.state = 'assigned'; this.loaded = false; this.lastLoad = this.load; this.loadIdle = 0; this.parkT = 0;
+  }
+  override available(w: World) { return (this.active || this.offsite) && this.taskId === 0 && w.isWorkTime(); }
   override update(w: World, dt: number) {
     this.stateT += dt;
     if (this.offsite) {
       this.offT -= dt;
-      // nowhere on site to wait (every working pit full — loading truck plus one in its holding bay —
-      // and every parking bay taken): stay out at the tip / on the street until a place frees up,
-      // rather than queue on the site roads
-      if (this.offT <= 0 && this.phase !== 'buying' && !this.roomOnSite(w)) { this.offT = 5; this.wait = 'queue'; return; }
-      if (this.offT <= 0) {
-        // come back in where we drove out (turned round off the map), so the position never jumps
+      if (this.offT > 0) return;
+      if (this.phase === 'buying') {
         const x = this.x, z = this.z;
         this.spawnAt(w, this.offDest || 'EN');
         this.x = x; this.z = z; this.snapshot();
-        this.bed = 0;
-        // back from the soil supplier with a full load of backfill soil, otherwise empty
-        if (this.phase === 'buying') { this.load = TRUCK_SOIL_CAP; this.phase = 'deliver'; }
-        else { this.load = 0; this.phase = this.taskId ? 'returned' : ''; }
+        this.bed = 0; this.load = TRUCK_SOIL_CAP; this.phase = 'deliver';
+        return;
+      }
+      // finished dumping off site: complete the haul task while off site so pit-called dispatch can
+      // assign us directly, or reserve a parking bay before driving back onto the map
+      if (this.taskId) {
+        const t = w.tasks.get(this.taskId);
+        if (t) w.tasks.complete(w, t);
+        this.load = 0; this.phase = '';
+      }
+      const x = this.x, z = this.z, yaw = this.yaw;
+      this.spawnAt(w, this.offDest || 'EN');
+      this.x = x; this.z = z; this.snapshot();
+      this.bed = 0;
+      if (!w.logistics.parkVehicle(this, true, false)) {
+        // no free parking bay to reserve: stay off site (available for pit-called dispatch during work hours)
+        this.yaw = yaw; this.offsite = true; this.active = false;
+        this.offT = 5; this.wait = 'queue'; this.setState('offsite');
       }
       return;
     }
@@ -300,25 +346,13 @@ export class DumpTruck extends Vehicle {
     else this.idle(w, dt);
     this.j[2] = this.bed; this.j[3] = this.load;
   }
-  /** Room on site for a truck waiting off site: a free parking bay, or (in working hours) a haul
-   *  nobody has taken yet at a pit with room for one more truck (loading or holding bay). */
-  private roomOnSite(w: World): boolean {
-    for (const p of ['park1', 'park2', 'park3']) { const l = w.locks.m['z:' + p]; if (!l || (l.holders.length === 0 && l.queue.length === 0)) return true; }
-    if (!w.isWorkTime()) return false;
-    for (const t of w.tasks.list()) {
-      if (t.type !== 'haul' || t.agent || t.d.src !== 'pit') continue;
-      const pit = w.earth.pits[t.d.pit], l = pit ? w.locks.m['z:' + pit.zone] : undefined;
-      if (pit && (!l || (l.holders.length < l.cap && l.queue.length === 0))) return true;
-    }
-    return false;
-  }
   idle(w: World, dt: number) {
     this.ignoreId = 0;
     if (!this.arrived) { this.drive(w, dt); return; }
     this.idleT += dt;
     this.setState('idle');
     this.wait = '';
-    if (this.idleT > 12) { this.idleT = 0; this.park(w); }
+    if (!this.zoneId || this.idleT > 12) { this.idleT = 0; this.park(w); }
   }
   /** Backfill soil bought in: drive off site empty, come back loaded, tip it on the stockpile. */
   private fetchSoil(w: World, t: Task, dt: number) {
@@ -327,6 +361,7 @@ export class DumpTruck extends Vehicle {
       case 'go':
         if (!this.plan(w, { port: 'EN' })) { this.wait = 'route'; return; }
         this.offDest = 'EN'; this.phase = 'toSupplier'; t.state = 'travelling'; this.setState('fetching');
+        if (this.offsite) { this.offT = 55; this.phase = 'buying'; w.inv.pay(w.gm, SOIL_FEE, 'soil'); this.setState('offsite'); }
         break;
       case 'toSupplier':
         if (this.drive(w, dt) && this.offsite) { this.offT = 55; this.phase = 'buying'; w.inv.pay(w.gm, SOIL_FEE, 'soil'); this.setState('offsite'); }
@@ -391,10 +426,14 @@ export class DumpTruck extends Vehicle {
     this.park(w);
   }
   /** Off to a parking bay (assigned before setting off); none free: wait off site — out through
-   *  the north-east gate, back when there is room (see roomOnSite). */
+   *  the site gate to the EN junction, back when there is room (see roomOnSite). */
   private park(w: World) {
     if (w.logistics.parkVehicle(this, true, false)) return;
-    if (this.plan(w, { port: 'EN' })) { this.offDest = 'EN'; this.offT = 0; }
+    if (this.plan(w, { port: 'EN' })) {
+      this.offDest = 'EN';
+      this.offT = this.offsite ? 5 : 0;
+      if (this.offsite) { this.wait = 'queue'; this.setState('offsite'); }
+    }
   }
   private haul(w: World, t: Task, dt: number) {
     const fromPit = t.d.src === 'pit';
@@ -417,7 +456,7 @@ export class DumpTruck extends Vehicle {
           // only drive in once the excavator is actually digging there (a truck that went in early
           // sat on the ramp waiting to be loaded while the excavator waited to get past it)
           const et = w.tasks.get(w.ent(t.d.exc)!.taskId)!;
-          if (et.state !== 'executing') {
+          if (et.state !== 'executing' && (w.ent(t.d.exc) as Vehicle).zoneId !== pit!.zone) {
             this.wait = 'noExcavator';
             // meanwhile keep heading for parking instead of stopping on the road (e.g. just hired and
             // still driving in from the gate); stranded outside any zone, ask for a bay now and then
@@ -467,35 +506,44 @@ export class DumpTruck extends Vehicle {
       case 'toLoad':
         if (fromPit && !this.arrived && this.spotKey !== 'wait') {
           // the excavator re-stood while we were on our way (or waiting in the holding bay): once
-          // the lane is ours, head for the new spot instead of the stale one next to its tracks
+          // the slot and lane are ours, head for the new spot instead of the stale one next to its tracks
           const lane = zoneById.get(pit!.zone)?.lane, spot = pit!.spots[t.d.exc], r = pit!.rect;
+          const sk = 'slot:' + t.d.exc;
           const key = spot ? `${spot.x.toFixed(1)},${spot.z.toFixed(1)}` : '';
-          // (once past the holding bay with the way in ours; a pit without one: once inside it)
-          const inside = lane ? this.held.includes(lane) : this.x > r.x0 && this.x < r.x1 && this.z > r.z0 && this.z < r.z1;
+          // (once past the holding bay with both slot and lane ours; a pit without one: once inside it)
+          const inside = lane ? (this.held.includes(lane) && this.held.includes(sk)) : this.x > r.x0 && this.x < r.x1 && this.z > r.z0 && this.z < r.z1;
           if (spot && key !== this.spotKey && inside) {
             this.spotKey = key; this.zoneId = pit!.zone;
-            this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z } });
+            this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z }, wait: lane ? [sk] : undefined });
             break;
           }
         }
         if (this.drive(w, dt)) {
           if (fromPit) {
             const spot = pit!.spots[t.d.exc];
+            const bay = !!zoneById.get(pit!.zone)?.lane;
+            const sk = 'slot:' + t.d.exc;
+            const wait = bay ? [sk] : undefined;
+            if (bay && !this.held.includes(sk)) {
+              // never enter loading without holding the excavator's slot lock
+              if (spot && this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z }, wait })) break;
+              this.wait = 'queue'; this.setState('waitSlot'); break;
+            }
             if (pit!.loading[t.d.exc] && pit!.loading[t.d.exc] !== this.id) {
               const other = w.ent(pit!.loading[t.d.exc]) as DumpTruck | undefined;
-              if (other && other.taskId && !other.removed) { this.wait = 'queue'; this.setState('waitSlot'); break; }
+              if (other && other.taskId && !other.removed && (!bay || w.locks.m[sk]?.holders[0] === other.id)) { this.wait = 'queue'; this.setState('waitSlot'); break; }
               pit!.loading[t.d.exc] = 0;
             }
-            if (this.spotKey === 'wait' && spot) { this.spotKey = ''; this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z } }); break; }
+            if (this.spotKey === 'wait' && spot) { this.spotKey = ''; this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z }, wait }); break; }
             const key = spot ? `${spot.x.toFixed(1)},${spot.z.toFixed(1)}` : '';
             if (spot && key !== this.spotKey && Math.hypot(spot.x - this.x, spot.z - this.z) > 1.2) {
-              this.spotKey = key; this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z } }); break;
+              this.spotKey = key; this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z }, wait }); break;
             }
             const exc = w.ent(t.d.exc);
             if (exc && Math.hypot(exc.x - this.x, exc.z - this.z) > 9) {
               // did not make it to the excavator: retry from here
               this.retries = (this.retries ?? 0) + 1;
-              if (spot && this.retries < 4 && this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z } })) break;
+              if (spot && this.retries < 4 && this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z }, wait })) break;
               this.wait = 'route'; this.retries = 0; this.dropHaul(w, t, pit); return;
             }
             this.retries = 0;
@@ -537,6 +585,7 @@ export class DumpTruck extends Vehicle {
           if (!ok) { this.wait = 'route'; return; }
           this.offDest = 'EN';
           this.phase = 'toDump'; this.setState('hauling'); t.state = 'completing';
+          if (this.offsite) { this.offT = 55; w.earth.onHaulDumped(w, t, true); this.phase = 'offsite'; this.setState('offsite'); }
         }
         break;
       }
@@ -697,7 +746,7 @@ export class Loader extends Vehicle {
   }
   private returnToStock(w: World) {
     const sp = w.earth.scoopPoint(w);
-    if (sp) this.toPoint(w, sp.x, sp.z); else this.toPoint(w, 55, 22);
+    if (sp) this.toPoint(w, sp.x, sp.z); else this.toPoint(w, 59, 21);
     this.destZone = 'stockpile';
   }
 }
@@ -724,7 +773,9 @@ export class Bulldozer extends Vehicle {
     }
     const r: Rect = t.d.rect;
     if (t.type === 'spread') {
-      for (let z = r.z0 + 2.5; z <= r.z1 - 2.5; z += 3.2) out.push([r.x0 + 0.5, z, r.x1 - 1, z]);
+      // stay well east of R3 (x=52) and south of the R3/R4 corner (z=36..40) so DZ-1 never clips road turns
+      const x0 = Math.max(r.x0 + 2.5, 56.2);
+      for (let z = r.z0 + 2.5; z <= Math.min(r.z1 - 3.0, 35.5); z += 3.2) out.push([x0, z, r.x1 - 1, z]);
       return out;
     }
     // push from east to west; excess soil is carried off the plot into a spoil berm
@@ -819,7 +870,8 @@ export class Bulldozer extends Vehicle {
           if (this.lane >= this.lanes.length) {
             this.passN++;
             if (t.d.road) { for (const ti of t.d.tiles as number[]) if (w.roads.plan[ti] === 1) w.roads.plan[ti] = 2; w.roads.version++; w.tasks.complete(w, t); return false; }
-            if (t.type === 'spread' || this.passN >= 4) { w.tasks.complete(w, t); return false; }
+            if (t.type === 'spread') { w.tasks.complete(w, t); this.offroad(w, 60.5, 32); return false; }
+            if (this.passN >= 4) { w.tasks.complete(w, t); return false; }
             this.lane = 0;
           }
           const nl = this.lanes[this.lane];

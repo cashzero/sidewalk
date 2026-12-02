@@ -238,7 +238,7 @@ export class PumpTruck extends Vehicle {
     this.stateT += dt;
     const t = this.taskId ? w.tasks.get(this.taskId) : undefined;
     if (t) this.pour(w, t, dt);
-    else { this.flow = 0; if (!this.arrived) this.drive(w, dt); else { this.idleT += dt; if (this.idleT > 20) { this.idleT = 0; w.logistics.parkVehicle(this); } } this.setState('idle'); this.wait = ''; }
+    else { this.flow = 0; if (!this.arrived) this.drive(w, dt); else { this.idleT += dt; if (this.idleT > 20) { this.idleT = 0; w.logistics.parkPump(this); } } this.setState('idle'); this.wait = ''; }
     this.syncJ();
   }
   private syncJ() { this.j[2] = this.out; this.j[3] = this.slew; this.j[4] = this.a[0]; this.j[5] = this.a[1]; this.j[6] = this.a[2]; this.j[7] = this.a[3]; this.j[8] = this.flow; this.j[9] = this.line; }
@@ -605,11 +605,13 @@ const APPROACH_GAP = 1.5;
 // ===================================================================== City car (ambient traffic)
 export class CityCar extends Vehicle {
   variant = 0; color = 0; dest = '';
-  constructor() { super(); this.kind = 'car'; this.halfL = 2.3; this.halfW = 0.95; this.maxV = 10.5; this.accel = 2; this.decel = 4; this.turnR = 6; this.wheelR = 0.33; this.wheelBase = 2.7; this.j = [0, 0, 0, 0]; }
+  constructor() { super(); this.kind = 'car'; this.halfL = 2.3; this.halfW = 0.95; this.maxV = 10.5; this.accel = 2; this.decel = 4; this.turnR = 6; this.wheelR = 0.33; this.wheelBase = 2.7; this.j = [0, 0, 0, 0, 0]; }
   override available() { return false; }
   override update(w: World, dt: number) {
+    const speed = this.speed;
     if (this.drive(w, dt) && this.offsite) this.removed = true;
     this.j[2] = this.variant; this.j[3] = this.color;
+    this.j[4] = Number(this.speed < speed - 1e-4 || (this.speed < .05 && this.wait === 'traffic'));
   }
 }
 export type { Store };

@@ -114,10 +114,10 @@ export class Environment {
       const m = new THREE.Mesh(geo, sw); m.position.set((x0 + x1) / 2, 0.08, (z0 + z1) / 2); m.receiveShadow = true; this.group.add(m);
       const c = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0 + 0.1, 0.2, z1 - z0 + 0.1), curbM); c.position.copy(m.position); c.position.y = 0.07; c.receiveShadow = true; this.group.add(c);
     };
-    // around the site (outside hoarding) — leave driveways
+    // around the site (outside hoarding) — leave the driveway of the one gate
     add(-69, -49, 18.5, -44); add(25.5, -49, 69, -44);
     add(-69, 44, 69, 49); add(-69, -44, -64, 44);
-    add(64, -44, 69, 6.5); add(64, 13.5, 69, 44);
+    add(64, -44, 69, 44);
     // around city blocks
     for (const b of CITY_BLOCKS) add(Math.max(b.x0, MAP.x0 - 60), Math.max(b.z0, MAP.z0 - 60), Math.min(b.x1, MAP.x1 + 60), Math.min(b.z1, MAP.z1 + 60));
   }
@@ -183,7 +183,7 @@ export class Environment {
     const canopyG = merge(canopyParts);
     const pos: [number, number][] = [];
     for (let x = -100; x <= 100; x += 9) { if (Math.abs(x - 22) < 6 || Math.abs(x + 74) < 8 || Math.abs(x - 74) < 8) continue; pos.push([x, -46.5], [x, 46.5], [x, -61.5], [x, 61.5]); }
-    for (let z = -80; z <= 80; z += 9) { if (Math.abs(z - 10) < 6 || Math.abs(z + 54) < 8 || Math.abs(z - 54) < 8) continue; pos.push([-66.5, z], [66.5, z], [-81.5, z], [81.5, z]); }
+    for (let z = -80; z <= 80; z += 9) { if (Math.abs(z + 54) < 8 || Math.abs(z - 54) < 8) continue; pos.push([-66.5, z], [66.5, z], [-81.5, z], [81.5, z]); }
     const filtered = pos.filter(([x, z]) => !(x > -64 && x < 64 && z > -44 && z < 44));
     const trunk = new THREE.InstancedMesh(trunkG, mat({ color: 0x6b4f3a, rough: 0.9 }), filtered.length);
     const canopy = new THREE.InstancedMesh(canopyG, mat({ color: PAL.tree, rough: 0.85 }), filtered.length);
@@ -219,29 +219,35 @@ export class Environment {
   }
 
   private hoarding() {
-    // site boundary hoarding panels (white with a blue band), gaps for gates
+    // site boundary hoarding panels (white with a blue band), closed but for the one gate (vehicle + pedestrian)
     const panelG = merge([new THREE.BoxGeometry(2.38, 2.4, 0.06).translate(0, 1.2, 0)]);
     const bandG = new THREE.BoxGeometry(2.4, 0.35, 0.08).translate(0, 2.05, 0);
     const postG = new THREE.BoxGeometry(0.1, 2.63, 0.1).translate(1.195, 1.315, -0.08); // tops clear of the 2.6 m container roofs; the corner post's face off the kerb line
-    const spots: [number, number, number][] = [];
-    const runX = (z: number, x0: number, x1: number, yaw: number) => { for (let x = x0 + 1.2; x <= x1 - 1.2; x += 2.4) spots.push([x, z, yaw]); };
-    const runZ = (x: number, z0: number, z1: number, yaw: number) => { for (let z = z0 + 1.2; z <= z1 - 1.2; z += 2.4) spots.push([x, z, yaw]); };
-    // gate openings are 9.6 m: two 3 m site lanes plus room for long vehicles swinging in from the street
-    runX(LOT.z0, LOT.x0, 17.2, 0); runX(LOT.z0, 26.8, LOT.x1, 0);
-    runX(LOT.z1, LOT.x0, LOT.x1, 0);
-    runZ(LOT.x0, LOT.z0, LOT.z1, Math.PI / 2);
-    runZ(LOT.x1, LOT.z0, 5.2, Math.PI / 2); runZ(LOT.x1, 14.8, LOT.z1, Math.PI / 2);
+    // each run is filled end to end: a whole number of panels, stretched slightly to fit, so no corner is left
+    // open (the 2.4 m module used to leave 0.4–1.6 m gaps at three corners: openings besides the gate)
+    const spots: [number, number, number, number][] = []; // x, z, yaw, stretch along the run
+    const run = (x0: number, z0: number, x1: number, z1: number, yaw: number) => {
+      const len = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.round(len / 2.4));
+      for (let k = 0; k < n; k++) spots.push([x0 + ((x1 - x0) * (k + 0.5)) / n, z0 + ((z1 - z0) * (k + 0.5)) / n, yaw, len / n / 2.4]);
+    };
+    // the gate opening is 9.6 m (two 3 m site lanes plus room for long vehicles swinging in from the street);
+    // the pedestrian gate (turnstile booth) is the 2.2 m west of it
+    run(LOT.x0, LOT.z0, 15.2, LOT.z0, 0); run(26.8, LOT.z0, LOT.x1, LOT.z0, 0);
+    run(LOT.x0, LOT.z1, LOT.x1, LOT.z1, 0);
+    run(LOT.x0, LOT.z0, LOT.x0, LOT.z1, Math.PI / 2);
+    // (15 cm short of both corners: clear of the end posts of the north and south runs)
+    run(LOT.x1, LOT.z0 + 0.15, LOT.x1, LOT.z1 - 0.15, Math.PI / 2);
     const panel = new THREE.InstancedMesh(panelG, mat({ color: 0xeeeeea, rough: 0.6, map: TEX.detail() }), spots.length);
     const band = new THREE.InstancedMesh(bandG, mat({ color: 0x2f6fb0, rough: 0.5 }), spots.length);
     const post = new THREE.InstancedMesh(postG, M().dark, spots.length);
-    const m4 = new THREE.Matrix4();
-    spots.forEach(([x, z, r], i) => { m4.makeRotationY(r).setPosition(x, 0, z); panel.setMatrixAt(i, m4); band.setMatrixAt(i, m4); post.setMatrixAt(i, m4); });
+    const m4 = new THREE.Matrix4(), sc = new THREE.Vector3();
+    spots.forEach(([x, z, r, s], i) => { m4.makeRotationY(r).scale(sc.set(s, 1, 1)).setPosition(x, 0, z); panel.setMatrixAt(i, m4); band.setMatrixAt(i, m4); post.setMatrixAt(i, m4); });
     panel.castShadow = band.castShadow = true; panel.receiveShadow = true;
     this.group.add(panel, band, post);
     // gates: open sliding panels + barrier arms
     for (const gt of GATE_TILES) {
       const x = tileCx(gt.i), z = tileCz(gt.j);
-      const horiz = gt.inDir[0] !== 0; // east gate: travel along x
+      const horiz = gt.inDir[0] !== 0; // a gate in an east or west side would be travelled along x
       const gx = horiz ? LOT.x1 : x, gz = horiz ? z : LOT.z0;
       const gate = new THREE.Group(); gate.position.set(gx, 0, gz); gate.rotation.y = horiz ? Math.PI / 2 : 0;
       // posts clear of both lanes (lane centres ±1.5 m, widest vehicles ±1.3 m), header above the tallest

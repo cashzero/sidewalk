@@ -235,7 +235,8 @@ export class MobileCrane extends Vehicle {
         holdSlew = this.tipY() < arc - 0.3;
         if (arcHook > -1e6 && this.hookY < arcHook + 1.2) holdHook = true;
       }
-      if (arcHook > -1e6) minHy = arcHook + (Math.abs(eS) > 0.02 ? 1.5 : 1.0);
+      const overTarget = Math.abs(eS) <= 0.02 && Math.hypot(h0.x - tx, h0.z - tz) < 0.5;
+      if (arcHook > -1e6) minHy = arcHook + (overTarget ? 0.2 : Math.abs(eS) > 0.02 ? 1.5 : 1.0);
     }
     const len = clamp(Math.hypot(r, tipH) + 0.5, 11, MC_BOOM_MAX);
     const tL = Math.acos(clamp(r / len, 0.05, 0.99));

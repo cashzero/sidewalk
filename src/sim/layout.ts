@@ -16,19 +16,20 @@ export function initialRoads(): RoadSeed[] {
   // City ring (single tile rows, rendered wide)
   for (let i = 0; i < 52; i++) { add(i, 7, 1); add(i, 34, 1); }
   for (let j = 0; j < 42; j++) { if (j !== 7 && j !== 34) { add(7, j, 1); add(44, j, 1); } }
-  // North gate connector + gate
+  // The one site gate (north), with its connector to the city road: every vehicle comes in and goes
+  // out here, past the single guard house and through the wheel wash
   add(31, 8, 1); add(31, 9, 3);
-  // East gate connector + gate
-  add(43, 23, 1); add(42, 23, 3);
   // Site roads
   for (let j = 10; j <= 16; j++) add(31, j, 2);            // R1
   for (let i = 11; i <= 38; i++) { if (i !== 31) add(i, 16, 2); } // R2 (31,16 already)
   for (let j = 17; j <= 30; j++) add(38, j, 2);            // R3
   for (let i = 11; i <= 37; i++) add(i, 30, 2);            // R4
   for (let j = 17; j <= 29; j++) add(11, j, 2);            // R5
-  for (let i = 39; i <= 41; i++) add(i, 23, 2);            // east spur
   return out;
 }
+/** Road tiles of the retired east gate (gate, city connector, site spur), still in saves made before
+ *  the site was given a single gate: `World.load` removes them when it finds that gate. */
+export const RETIRED_EAST_GATE = { gate: [42, 23] as [number, number], tiles: [[43, 23], [42, 23], [41, 23], [40, 23], [39, 23]] as [number, number][] };
 export const laneOffsetFor = (kind: RoadKind) => (kind === 1 ? LANE_OFFSET_CITY : LANE_OFFSET_SITE);
 
 /** Map-edge tiles where off-site vehicles appear/disappear. */
@@ -38,7 +39,8 @@ export const EDGE_PORTS = [
   { id: 'EN', i: 44, j: 0 }, { id: 'ES', i: 44, j: 41 },
   { id: 'WN', i: 7, j: 0 }, { id: 'WS', i: 7, j: 41 },
 ];
-export const GATE_TILES = [{ i: 31, j: 9, inDir: [0, 1] as [number, number] }, { i: 42, j: 23, inDir: [-1, 0] as [number, number] }];
+/** The site has one gate (one guard house): vehicles in and out, with the pedestrian gate beside it. */
+export const GATE_TILES = [{ i: 31, j: 9, inDir: [0, 1] as [number, number] }];
 
 // ---------------------------------------------------------------- Buildings
 export interface BuildingDef {
@@ -178,8 +180,8 @@ export const ZONES: ZoneDef[] = [
   layBy('unload', '卸貨區', 'z', 22, -30, 1, 4.6, { pre: 10, post: 10 }),
   layBy('unload2', '卸貨區 2', 'x', -18, 4, -1, 4.6),
   layBy('mcYard', '吊車站（材料場）', 'z', 22, -29, 1, -4.8, { pre: 10, post: 10 }),
-  layBy('pumpA', '泵浦站 A', 'x', -18, -24, 1, 4.4),
-  layBy('mixA', '混凝土車位 A', 'x', -18, -34.1, -1, -4.4, { over: 11 }),
+  layBy('pumpA', '泵浦站 A', 'x', -18, -24, 1, 5.2),
+  layBy('mixA', '混凝土車位 A', 'x', -18, -34.1, -1, -5.2, { over: 11 }),
   layBy('pumpB', '泵浦站 B', 'x', 38, -42, -1, 4.4),
   layBy('mixB', '混凝土車位 B', 'x', 38, -31.9, 1, -4.4, { over: 11 }),
   layBy('pumpC', '泵浦站 C', 'z', 50, 14, 1, 4.4),
@@ -189,18 +191,15 @@ export const ZONES: ZoneDef[] = [
   // (5 m off the road centre: at 4.6 m an excavator travelling along the road could not pass it;
   // the approach starts on the road — a 14 m one began off it, so no route led to the stand)
   layBy('mcB', '吊車站 B', 'z', -58, 23, -1, 5.0, { pre: 8.5 }),
-  // bays 1 and 2 sit well off the road (a slightly skewed pump parked at 4.6 m blocked the lane)
-  // with short approaches: bay 1's long one cut across bay 2, scraping whatever stood there, and
-  // bay 2's started north of the east-gate junction, so trucks in from the gate drove up past the
-  // pit C holding bay to turn round at the ramp mouth
-  layBy('park1', '停車位 1', 'z', 50, -11, -1, 5.2, { pre: 7, post: 6 }),
-  layBy('park2', '停車位 2', 'z', 50, 2, -1, 5.2, { pre: 5, post: 10 }),
-  layBy('park3', '停車位 3', 'x', 38, 38, -1, 4.6, { pre: 10 }),
-  // pit C has a one-lane ramp. Every way in passes the holding bay on the strip west of the
-  // east-gate junction (off the road and beside the way out), where a truck waits until the ramp
-  // is clear; the way out keeps the ramp until the truck is back on the road past the bay.
+  // three non-overlapping parking bays around R2/R3, each with >= 11 m approach/exit (longer than
+  // truck turnR) and 5.4 m lateral offset so parked bodies sit well clear of the road tiles and off R4
+  layBy('park1', '停車位 1', 'z', 50, -5, -1, 5.4, { pre: 12, post: 11 }),
+  layBy('park2', '停車位 2', 'x', -18, 36, 1, 5.4, { pre: 12, post: 11 }),
+  layBy('park3', '停車位 3', 'x', -18, 35, -1, 5.4, { pre: 12, post: 11 }),
+  // pit C has a one-lane ramp. Every way in passes the holding bay on the strip between the x=50
+  // road and the ramp mouth (off the road and beside the way out), where a truck waits until the
+  // ramp is clear; the way out keeps the ramp until the truck is back on the road past the bay.
   areaZone('pitC', '基坑 C', { x0: 16.5, z0: 4, x1: 41.5, z1: 23.6 }, { x: 25.5, z: 21.2, yaw: -Math.PI / 2 }, [
-    { from: [39, 23], access: [38, 23], pts: [v(51.5, 10 - L), v(48.6, 8.6), v(46.0, 9.3), v(44.5, 10.9), v(44.0, 12.6), ...PIT_C_IN], hold: 5 },
     { from: [38, 22], access: [38, 23], pts: [v(50 - L, 8.4), v(47.0, 9.6), v(44.9, 11.0), v(44.0, 12.6), ...PIT_C_IN], hold: 4 },
     { from: [38, 24], access: [38, 23], pts: [v(50 + L, 11.4), v(50.0, 9.3), v(47.9, 8.7), v(46.0, 9.3), v(44.5, 10.9), v(44.0, 12.6), ...PIT_C_IN], hold: 6 },
   ], [
@@ -286,8 +285,7 @@ export const YARD_RECT: Rect = { x0: -6, z0: -40, x1: 15, z1: -24.5 };
 
 // ---------------------------------------------------------------- Static obstacles & props
 export interface PropDef { type: string; x: number; z: number; yaw: number; w?: number; d?: number; h?: number; v?: number }
-/** Wheel wash inside the north gate: vehicles cross it at walking pace and get their wheels rinsed. */
-/** Wheel wash inside the south gate; (outX, outZ) points out through the gate. */
+/** Wheel wash inside the site gate (the north one, the only one); (outX, outZ) points out through the gate. */
 export const WHEEL_WASH = { x: 22, z: -40.5, hw: 4.5, hd: 3, outX: 0, outZ: -1 };
 export const onWheelWash = (x: number, z: number) => Math.abs(x - WHEEL_WASH.x) < WHEEL_WASH.hw && Math.abs(z - WHEEL_WASH.z) < WHEEL_WASH.hd;
 /**
@@ -313,11 +311,21 @@ P('pallets', -55, -38, 0); P('pallets', -58, -34, 0.3); P('skip', -60, -40, Math
 P('sandPile', -40, -31, 0); P('cableReel', -46, -31, 0); P('cableReel', -47.5, -31.4, 0);
 P('formStack', -56, -29, 0); P('formStack', -56, -25, 0);
 P('lightTower', -62, -12, 0); P('lightTower', 62.5, 6, 0); P('lightTower', -8, -21.5, 0); P('lightTower', 10, 27.5, 0); P('lightTower', -62, 41, 0);
-P('guardHouse', 28.9, -42, 0); P('guardHouse', 61.5, 15.5, Math.PI / 2);
+P('guardHouse', 28.9, -42, 0); // the one guard house, at the one gate
 P('wheelWash', WHEEL_WASH.x, WHEEL_WASH.z, 0);
 P('jersey', 33.8, -44 + 0.6, 0); P('jersey', 14.2, -44 + 0.6, 0);
-P('cones', 45, 23.5, 0); P('cones', 30, -20.6, 0);
-P('signBoard', 32, -43.3, 0); P('signBoard', 62.8, 22, Math.PI / 2);
+// Cones only mark parking bays 1–3: a row along each bay's far side (away from the road), clear of
+// the approach and exit sweeps and of a pump's tail swing pulling out. Derived from the bay
+// definitions, so the markers follow the bays. (Loose rows at the road edge used to stand where
+// trucks pass: one at the pit C ramp mouth, one where bay 3's exit now runs.)
+export const BAY_MARK_OFF = 3.2;
+for (const id of ['park1', 'park2', 'park3']) {
+  const z = ZONES.find((q) => q.id === id)!, p = z.pose, a = z.entries[0].pts[0];
+  const rx = -Math.cos(p.yaw), rz = Math.sin(p.yaw);   // across the road, at right angles to the bay
+  const side = Math.sign((p.x - a.x) * rx + (p.z - a.z) * rz) || 1;   // the bay's side of the road
+  P('cones', p.x + rx * side * BAY_MARK_OFF, p.z + rz * side * BAY_MARK_OFF, p.yaw - Math.PI / 2);
+}
+P('signBoard', 32, -43.3, 0);
 P('canteen', 60.5, -27, Math.PI / 2, 2.44, 9.1, 2.6);
 P('bench', 56.5, -28, Math.PI / 2);
 P('meetingArea', 54, -27, 0);

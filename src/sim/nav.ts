@@ -143,6 +143,14 @@ export class GroundNav {
     if (cx < 0 || cz < 0 || cx >= NW || cz >= NH) return false;
     return this.pass[cls][this.ci(cx, cz)] === 1;
   }
+  /** Why cell `i` is or is not passable for a class (read-only; for the passability overlay and probes):
+   *  0 passable, 1 static blocker (fence, sheds, pads, crane base, stands), 2 ground too uneven (cut faces,
+   *  pit edges, spoil piles), 3 free itself but within a vehicle's one-cell margin of a 1 or 2. */
+  why(i: number, cls: NavClass): 0 | 1 | 2 | 3 {
+    if (this.pass[cls][i]) return 0;
+    if (this.stat[i] & (cls === 0 ? 1 : 2)) return 1;
+    return this.raw[cls][i] ? 3 : 2;
+  }
   nearestPassable(x: number, z: number, cls: NavClass, maxR = 6): V2 | null {
     const [cx, cz] = this.cellOf(x, z);
     for (let r = 0; r <= maxR; r++) {

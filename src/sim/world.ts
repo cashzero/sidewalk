@@ -5,7 +5,7 @@ import {
   SIM_DT, TS, WORK_START_MIN, WORK_END_MIN, LUNCH_START_MIN, LUNCH_END_MIN, WAGE_PER_DAY, NIGHT_WAGE_FACTOR, MIN_RENT_MIN, MACHINE_RENT,
   type Material, MATERIALS, LOT, MACHINE_DEPLOY_FEE, MACHINE_LABEL, RECRUIT_FEE, TRADE_LABEL, MATERIAL_LABEL, type Trade,
 } from './config.ts';
-import { PAD_SIZE } from './layout.ts';
+import { PAD_SIZE, RETIRED_EAST_GATE } from './layout.ts';
 import { Terrain } from './terrain.ts';
 import { GroundNav, RoadNet } from './nav.ts';
 import { Locks } from './locks.ts';
@@ -296,6 +296,9 @@ export class World {
     rebuild(this); // creates buildings, pits, static nav
     this.seed = d.seed ?? this.seed; this.startDay = d.startDay ?? 1; this.t = d.t; this.tick = d.tick; this.rng.s = d.rng; this.nextId = d.nextId; this.nextWP = d.nextWP;
     this.terrain.load(d.terrain); this.roads.loadJSON(d.roads); this.locks.m = d.locks;
+    // saves from before the site had a single gate still carry the east gate's road tiles
+    const eg = RETIRED_EAST_GATE.gate;
+    if (this.roads.at(eg[0], eg[1]) === 3) for (const [i, j] of RETIRED_EAST_GATE.tiles) this.roads.set(i, j, 0);
     this.list = []; this.map.clear();
     for (const { c, d: ed } of d.ents) {
       const Cls = ENTITY_CLASSES[c]; if (!Cls) continue;
@@ -371,7 +374,8 @@ export class World {
       if (aPile && aPile.state !== 'done') e.plan(this, { zone: 'pitA' });
       else this.logistics.parkVehicle(e);
     } else if (zone[kind]) e.plan(this, { zone: zone[kind] });
-    else if (kind === 'dumpTruck' || kind === 'pump') this.logistics.parkVehicle(e);
+    else if (kind === 'pump') this.logistics.parkPump(e);
+    else if (kind === 'dumpTruck') { if (!this.logistics.parkVehicle(e, false, false)) { e.plan(this, { port: 'EN' }); (e as DumpTruck).offDest = 'EN'; } }
     if (kind === 'excavator') e.assignZone = 'C';
     this.log(`租用並調派 ${e.name} 進場`, 'order');
     return e;

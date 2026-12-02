@@ -26,6 +26,8 @@ export class Pit {
   done = false;
   anchor: { x: number; z: number };
   entry: { x: number; z: number };
+  retX = 1;
+  retZ = 0;
   rampZ = 0;   // centre line of the access ramp (0 = no ramp)
   /** Deep-pit soldier piles and timber lagging bays (empty for shallow pits). */
   piles: RetainingPile[] = [];
@@ -47,6 +49,12 @@ export class Pit {
     const zEntry = zoneById.get(this.zone)?.entries[0]?.pts.find((q) => q.x < p.x0 || q.x > p.x1 || q.z < p.z0 || q.z > p.z1);
     this.entry = p.ramp ? { x: p.ramp.xTop + 1.5, z: (p.ramp.z0 + p.ramp.z1) / 2 } : zEntry ? { x: zEntry.x, z: zEntry.z } : this.anchor;
     if (p.ramp) this.rampZ = (p.ramp.z0 + p.ramp.z1) / 2;
+    // retreat axis: unit vector from entrance anchor toward pit centre (far side -> entrance)
+    {
+      const cx = (p.x0 + p.x1) / 2, cz = (p.z0 + p.z1) / 2;
+      const dx = cx - this.anchor.x, dz = cz - this.anchor.z, len = Math.hypot(dx, dz) || 1;
+      this.retX = dx / len; this.retZ = dz / len;
+    }
     const T = w.terrain;
     const br = bRect(def);
     const xs: number[] = [def.x0]; for (const bx of def.bayX) xs.push(xs[xs.length - 1] + bx);
@@ -69,9 +77,13 @@ export class Pit {
           if (onX || onZ) f -= 0.32;
         }
         if (this.shallow) {
-          // retreat excavation: start at the far side and work back toward the entrance, so trucks
-          // always reach the excavator over undug ground (a 0.6 m cut edge is too high for them)
-          r = -Math.hypot(x - this.anchor.x, z - this.anchor.z) + z * 0.001;
+          // retreat excavation in serpentine bands (~2.5 m wide) from the far side back toward the
+          // entrance: keeps undug ground one connected region (no islands) without crawling back
+          // across the full pit width on every 1 m slice
+          const along = (x - this.anchor.x) * this.retX + (z - this.anchor.z) * this.retZ;
+          const perp = -(x - this.anchor.x) * this.retZ + (z - this.anchor.z) * this.retX;
+          const band = Math.floor(along / 2.5);
+          r = -band * 100 + ((band & 1) ? -perp : perp);
         } else r = Math.hypot(x - this.anchor.x, z - this.anchor.z);
       }
       T.floor[i] = f;
@@ -162,6 +174,8 @@ export class Pit {
   /** Lowest-rank undug vertex within reach annulus of (x,z), avoiding own footprint and walls awaiting lagging. */
   digTarget(w: World, x: number, z: number, rMin = 3.2, rMax = 7.2): number {
     const T = w.terrain;
+    const standAlong = this.shallow ? (x - this.anchor.x) * this.retX + (z - this.anchor.z) * this.retZ : -Infinity;
+    let fallback = -1;
     for (let k = 0; k < this.verts.length; k++) {
       const i = this.verts[k];
       if (T.h[i] - T.floor[i] <= 0.03) continue;
@@ -169,9 +183,13 @@ export class Pit {
       const d = Math.hypot(vx - x, vz - z);
       if (d < rMin || d > rMax) continue;
       if (this.laggingBlocks(w, vx, vz, Math.max(0, -T.h[i]))) continue;
-      return i;
+      if (!this.shallow) return i;
+      // in shallow pits dig ahead of the stand (farther from the entrance), never carving a trench behind us
+      const vAlong = (vx - this.anchor.x) * this.retX + (vz - this.anchor.z) * this.retZ;
+      if (vAlong >= standAlong - 1.5) return i;
+      if (fallback < 0) fallback = i;
     }
-    return -1;
+    return fallback;
   }
   firstUndug(w: World): number {
     const T = w.terrain;
@@ -208,8 +226,22 @@ export class Pit {
     const cands: { x: number; z: number; s: number }[] = [];
     const r = this.rect;
     const ramp = this.rampPhase(w);
+    const f0 = this.verts[k0];
+    const f0Along = this.shallow ? (((f0 % TW) + LOT.x0 - this.anchor.x) * this.retX + (((f0 / TW) | 0) + LOT.z0 - this.anchor.z) * this.retZ) : 0;
+    const frontAlong = this.shallow ? (Math.floor(f0Along / 2.5) + 1) * 2.5 : 0;
+    // keep excavator stands clear of this pit's truck holding bay(s) and immediate ramp approach
+    const holdPts: { x: number; z: number; r: number }[] = [];
+    for (const en of zoneById.get(this.zone)?.entries ?? []) {
+      if (en.hold === undefined) continue;
+      holdPts.push({ x: en.pts[en.hold].x, z: en.pts[en.hold].z, r: this.shallow ? 4.5 : 5.8 });
+      if (!this.shallow) {
+        if (en.hold > 0) holdPts.push({ x: en.pts[en.hold - 1].x, z: en.pts[en.hold - 1].z, r: 5.0 });
+        for (let k = en.hold + 1; k <= Math.min(en.hold + 3, en.pts.length - 1); k++) holdPts.push({ x: en.pts[k].x, z: en.pts[k].z, r: 3.6 });
+      }
+    }
     for (let x = r.x0 - 3; x <= r.x1 + 3; x += 1.5) for (let z = r.z0 - 3; z <= r.z1 + 3; z += 1.5) {
       if (exclude.some((e) => Math.hypot(e.x - x, e.z - z) < 6)) continue;
+      if (holdPts.some((h) => Math.hypot(h.x - x, h.z - z) < h.r)) continue;
       // passability: the stand itself must be on the (already inflated) nav grid — on the 5.4 m
       // access ramp only a ~2 m strip survives the inflation next to fresh cut faces, so requiring
       // the whole footprint to be passable ruled out every stand there. The footprint is instead
@@ -244,7 +276,8 @@ export class Pit {
       const inPit = x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1;
       const high = !this.shallow && !ramp && inPit && T.heightAt(x, z) > -this.depth + 0.6;
       const dugShallow = this.shallow && T.heightAt(x, z) < -0.15;
-      cands.push({ x, z, s: (best - k0) * 4 - count * 0.6 + Math.hypot(x - fromX, z - fromZ) * 0.15 + (high ? 60 : 0) + (dugShallow ? 120 : 0) });
+      const pastFront = this.shallow && ((x - this.anchor.x) * this.retX + (z - this.anchor.z) * this.retZ) > frontAlong + 0.5;
+      cands.push({ x, z, s: (best - k0) * 4 - count * 0.6 + Math.hypot(x - fromX, z - fromZ) * 0.15 + (high ? 60 : 0) + (dugShallow ? 120 : 0) + (pastFront ? 80 : 0) });
     }
     cands.sort((a, b) => a.s - b.s);
     for (const c of cands.slice(0, 8)) {
@@ -284,11 +317,17 @@ export class Pit {
   }
   /** Truck loading spot near an excavator, reachable from the zone anchor. */
   truckSpot(w: World, ex: number, ez: number): { x: number; z: number; yaw: number } | null {
+    const preHold: { x: number; z: number }[] = [];
+    for (const en of zoneById.get(this.zone)?.entries ?? []) {
+      if (en.hold !== undefined) for (let k = 0; k <= en.hold; k++) preHold.push(en.pts[k]);
+    }
     const cands: { x: number; z: number; yaw: number; d: number }[] = [];
     for (const R of [4.8, 5.6, 6.4]) for (let a = 0; a < 16; a++) {
       const ang = (a / 16) * Math.PI * 2;
       const x = ex + Math.sin(ang) * R, z = ez + Math.cos(ang) * R;
       if (!this.shallow && !this.onDesign(w, x, z, 0.3)) continue;
+      // penalise spots lying on the approach before the holding bay (avoid folding back past hold)
+      const nearApproach = preHold.some((p) => Math.hypot(x - p.x, z - p.z) < 4.5);
       for (let o = 0; o < 8; o++) {
         const yaw = (o / 8) * Math.PI * 2;
         const fx = Math.sin(yaw), fz = Math.cos(yaw);
@@ -301,7 +340,7 @@ export class Pit {
         // prefer spots whose nose points back toward the way in (easy exit) and that are close to it
         const toA = Math.atan2(this.entry.x - x, this.entry.z - z);
         const align = Math.abs(Math.atan2(Math.sin(toA - yaw), Math.cos(toA - yaw)));
-        cands.push({ x, z, yaw, d: Math.hypot(x - this.entry.x, z - this.entry.z) * 0.5 + align * 3 });
+        cands.push({ x, z, yaw, d: Math.hypot(x - this.entry.x, z - this.entry.z) * 0.5 + align * 3 + (nearApproach ? 25 : 0) });
       }
     }
     cands.sort((a, b) => a.d - b.d);
@@ -339,15 +378,17 @@ export class Earthworks {
     const z = Math.min(toe - 5.0, 30);
     return z >= 18.6 ? { x, z } : null;
   }
-  /** Highest accessible pile face for loader scooping. */
+  /** Highest accessible pile face for loader scooping, staying clear of R3 and the R3/R4 corner. */
   scoopPoint(w: World): { x: number; z: number; tx: number; tz: number } | null {
     const r = this.stockRect; let best: { x: number; z: number; tx: number; tz: number } | null = null, bh = 0.4;
+    const clear = (sx: number, sz: number) => sx >= 53.8 && sx <= 62.5 && !(sx < 56.8 && sz > 34.5) && w.terrain.heightAt(sx, sz) < 0.5 && w.nav.passable(sx, sz, 1);
     for (let z = r.z0 + 2; z <= r.z1 - 2; z += 2) for (let x = r.x0 + 2; x <= r.x1 - 1; x += 2) {
       const h = w.terrain.heightAt(x, z);
       if (h > bh) {
-        // approach from the west (road side), stand 3.5 m away on low ground
-        const sx = x - 3.6;
-        if (w.terrain.heightAt(sx, z) < 0.5 && w.nav.passable(sx, z, 1)) { bh = h; best = { x: sx, z, tx: x, tz: z }; }
+        // prefer standing on low ground west of the pile (clear of R3/R4 corner), else south or east
+        if (clear(x - 3.6, z)) { bh = h; best = { x: x - 3.6, z, tx: x, tz: z }; }
+        else if (z - 3.6 >= 18 && clear(x, z - 3.6)) { bh = h; best = { x, z: z - 3.6, tx: x, tz: z }; }
+        else if (clear(x + 3.6, z)) { bh = h; best = { x: x + 3.6, z, tx: x, tz: z }; }
       }
     }
     return best;
@@ -428,13 +469,34 @@ export class Earthworks {
       if (excCount < want) w.tasks.add(w, { type: 'dig', prio: digPrio, kinds: ['excavator'], x: pit.anchor.x, z: pit.anchor.z, zone: id, b: id, label: `${id}棟開挖`, d: { pit: id } });
       // trucks in the pit zone: one loading per excavator + one in the holding bay outside the
       // single-lane way in (a pit without one: a second truck waits inside)
-      w.locks.setCap('z:' + pit.zone, zoneById.get(pit.zone)?.lane ? Math.max(1, excCount) + 1 : Math.max(1, excCount) * 2);
-      // trucks per active excavator
-      for (const t of w.tasks.list()) {
-        if (t.type !== 'dig' || t.d.pit !== id || !t.agent) continue;
-        const exc = t.agent;
-        const n = w.tasks.countBy((h) => h.type === 'haul' && h.d.exc === exc);
-        if (n < 3) w.tasks.add(w, { type: 'haul', prio: 4 + w.bmap[id].priority, kinds: ['dumpTruck'], x: pit.anchor.x, z: pit.anchor.z, zone: id, b: id, label: '土方運輸', d: { pit: id, exc, src: 'pit' } });
+      const digTasks = w.tasks.list().filter((t) => t.type === 'dig' && t.d.pit === id && t.agent);
+      const activeDigs = digTasks.filter((t) => t.state === 'executing' || (w.ent(t.agent) as { zoneId?: string } | undefined)?.zoneId === pit.zone).sort((a, b) => a.agent - b.agent);
+      const zk = 'z:' + pit.zone;
+      const cap = zoneById.get(pit.zone)?.lane ? Math.max(1, excCount) + 1 : Math.max(1, excCount) * 2;
+      w.locks.setCap(zk, cap);
+      const lock = w.locks.get(zk, cap);
+      const activeExcIds = new Set(activeDigs.map((t) => t.agent));
+      // pit-called dispatch: only keep as many pending haul tasks as there are free pit zone slots,
+      // and only while an excavator is actually digging here (the truck takes z:<pit> on assignment)
+      const pendHauls = w.tasks.list()
+        .filter((h) => h.type === 'haul' && h.d.src === 'pit' && h.d.pit === id && h.state === 'pending')
+        .sort((a, b) => a.id - b.id);
+      const validPend: Task[] = [];
+      for (const h of pendHauls) {
+        if (!activeExcIds.has(h.d.exc)) w.tasks.cancel(w, h);
+        else validPend.push(h);
+      }
+      const free = Math.max(0, lock.cap - lock.holders.length);
+      while (validPend.length > free) w.tasks.cancel(w, validPend.pop()!);
+      let need = free - validPend.length;
+      if (need > 0 && activeDigs.length > 0) {
+        const loadOf = (excId: number) => w.tasks.countBy((h) => h.type === 'haul' && h.d.src === 'pit' && h.d.exc === excId && (h.state === 'pending' || (h.agent ? lock.holders.includes(h.agent) : false)));
+        while (need > 0) {
+          activeDigs.sort((a, b) => loadOf(a.agent) - loadOf(b.agent) || a.agent - b.agent);
+          const exc = activeDigs[0].agent;
+          w.tasks.add(w, { type: 'haul', prio: 4 + w.bmap[id].priority, kinds: ['dumpTruck'], x: pit.anchor.x, z: pit.anchor.z, zone: id, b: id, label: '土方運輸', d: { pit: id, exc, src: 'pit' } });
+          need--;
+        }
       }
     }
     // pit bottom compaction (deep pits with access ramp: roller drives in, compacts, drives back out)

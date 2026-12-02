@@ -10,6 +10,7 @@ import type { Entity } from '../sim/entity.ts';
 import type { Worker } from '../sim/agents/worker.ts';
 import type { Vehicle } from '../sim/vehicle.ts';
 import * as THREE from 'three';
+import { GRID_MODES, CELL, LEG, MARK_COLOR, legendFor, pathOf, type GridMode, type LegKind, type MarkKind } from '../render/navOverlay.ts';
 
 export const WAIT_LABEL: Record<string, string> = {
   noTruck: '等待砂石車', noPump: '等待泵浦車', noMixer: '等待預拌車', noCrew: '人力不足', noMaterial: '工作面缺料', yardEmpty: '材料場缺料', yardFull: '材料場已滿',
@@ -69,7 +70,8 @@ export class UI {
   constructor(root: HTMLElement, w: World, r: SceneRenderer, app: AppCtl) {
     this.root = root; this.w = w; this.r = r; this.app = app;
     root.innerHTML = `
-      <header id="top"></header>
+      <header id="top"><div class="ts"></div><div class="view" id="viewbar"></div></header>
+      <div id="legend"></div>
       <nav id="tools">
         ${this.toolBtn('select', '選取 / 檢視 (1)')}${this.toolBtn('road', '規劃施工道路 (2)')}${this.toolBtn('pad', '設置材料堆置區 (3)')}<hr/>
         ${this.toolBtn('machines', '機具租用與部署')}${this.toolBtn('workers', '人力招募')}${this.toolBtn('materials', '材料訂購與物流')}${this.toolBtn('schedule', '施工排程與優先')}${this.toolBtn('bottleneck', '瓶頸分析')}<hr/>
@@ -140,6 +142,9 @@ export class UI {
     if (['[', ']'].includes(k)) { const sp = [1, 4, 16, 32, 64]; const i = sp.indexOf(this.app.speed); this.app.setSpeed(sp[Math.max(0, Math.min(sp.length - 1, i + (k === ']' ? 1 : -1)))]); }
     // floor cutaway: hide the floors above to see work on the lower ones
     if (k === ',' || k === '.') this.cutStep(k === '.' ? 1 : -1);
+    // display overlays: passability grid (cycles wheeled → tracked → people → off), waypoints of the selection
+    if (k === 'g') { const o = this.r.overlay; o.grid = ((o.grid + 1) % GRID_MODES.length) as GridMode; this.toast(o.grid ? `可通行網格：${GRID_MODES[o.grid].label}（G 切換）` : '關閉可通行網格'); }
+    if (k === 'p') { const o = this.r.overlay; o.path = !o.path; this.toast(o.path ? '顯示選取車輛 / 工人的路徑點（P）' : '隱藏路徑點'); }
   }
   private cutStep(d: number) {
     const r = this.r, top = 12;
@@ -220,6 +225,8 @@ export class UI {
       case 'timelapse': { const on = this.app.speed < 64; this.app.setSpeed(on ? 64 : 1); this.r.rig.orbit = on; this.toast(on ? '縮時攝影：64× 並自動環繞' : '恢復 1×'); break; }
       case 'focus': { const b = w.bmap[v]; const r = b.rect; this.r.rig.focus((r.x0 + r.x1) / 2, (r.z0 + r.z1) / 2, 30); break; }
       case 'cut': this.r.cutLevel = Number(v); break;
+      case 'vzones': this.r.overlay.zones = !this.r.overlay.zones; break;
+      case 'vpath': this.r.overlay.path = !this.r.overlay.path; break;
       case 'quality': this.r.setQuality(v as any); break;
       case 'prio': { const [bid, p] = v.split(':'); w.bmap[bid].priority = Number(p); break; }
       case 'padmat': this.padMat = v as Material; break;
@@ -236,6 +243,9 @@ export class UI {
     const t = e.target as HTMLSelectElement;
     if (t.dataset.assign && this.sel?.type === 'entity') { const ent = this.w.ent(this.sel.id); if (ent) { ent.assignZone = t.value; this.toast('已指定作業區域'); } }
     if (t.dataset.reorder) { this.w.settings.reorder[t.dataset.reorder as Material] = Number(t.value) / 100; }
+    // top-bar display options: hand the keyboard back (G, P, , and . otherwise go to the focused select)
+    if (t.dataset.cut !== undefined && t.tagName === 'SELECT') { this.r.cutLevel = Number(t.value) >= 13 ? 99 : Number(t.value); t.blur(); }
+    if (t.dataset.grid !== undefined) { this.r.overlay.grid = Number(t.value) as GridMode; t.blur(); }
     this.lastPanel = '';
   }
   private onInput(e: Event) {
@@ -248,7 +258,7 @@ export class UI {
   // ------------------------------------------------------------------ periodic render
   update() {
     const w = this.w;
-    this.renderTop(); this.renderTime(); this.renderSched(); this.renderEvents();
+    this.renderTop(); this.renderView(); this.renderTime(); this.renderSched(); this.renderEvents();
     const active = document.activeElement;
     const busy = active && active.tagName === 'SELECT' && this.root.querySelector('#panel')!.contains(active);
     if (!busy) this.renderPanel();
@@ -261,7 +271,7 @@ export class UI {
     const wk = w.workers(); const on = wk.filter((x) => x.onSite).length, busy = wk.filter((x) => x.taskId).length;
     const prog = w.overallProgress();
     const mat = (m: Material) => `<div class="mat"><span class="k">${MATERIAL_LABEL[m]}</span><span class="v mono">${w.inv.yardStock(m).toFixed(0)}<span style="color:var(--fg3)">/${w.inv.yardCap(m)}</span></span></div>`;
-    (this.root.querySelector('#top') as HTMLElement).innerHTML = `
+    (this.root.querySelector('#top .ts') as HTMLElement).innerHTML = `
       <div class="brand"><i></i>自主工地沙盒</div>
       <div class="stat"><span class="k">預算</span><span class="v mono ${w.inv.budget < 0 ? 'bad' : ''}">${money(w.inv.budget)}</span></div>
       <div class="stat"><span class="k">整體進度</span><span class="v mono">${pct(prog)}</span><div class="prog"><b style="width:${prog * 100}%"></b></div></div>
@@ -270,6 +280,45 @@ export class UI {
       <div class="stat opt"><span class="k">任務 待指派 / 進行</span><span class="v mono">${w.tasks.countBy((t) => t.state === 'pending')} / ${w.tasks.countBy((t) => t.state !== 'pending')}</span></div>
       <div class="spacer"></div>
       <div class="mats">${MATERIALS.map(mat).join('')}<div class="mat"><span class="k">土方堆</span><span class="v mono">${w.earth.stockVolume(w).toFixed(0)}m³</span></div></div>`;
+  }
+  private lastView = ''; private lastLegend = '';
+  /** Display options in the top bar (floor cutaway, passability grid, zones, waypoints of the selection) and the
+   *  legend of what they draw. Rebuilt only when they change, so an open select is never replaced under the cursor. */
+  private renderView() {
+    const r = this.r, o = r.overlay;
+    const cut = r.cutLevel >= 99 ? 99 : r.cutLevel;
+    const floors = [`<option value="99" ${cut === 99 ? 'selected' : ''}>全部</option>`, ...Array.from({ length: 13 }, (_, i) => 12 - i).map((k) => `<option value="${k}" ${cut === k ? 'selected' : ''}>${k + 1}F</option>`)].join('');
+    const html = `<span class="vk">顯示</span>
+      <label class="vsel" title="樓層剖視：隱藏上方樓層以觀看下層施工（鍵盤 , . 逐層調整）"><span>樓層</span><select data-cut="1">${floors}</select></label>
+      <label class="vsel" title="可通行網格：1 m 導航格與 4 m 道路格，依可否通行與原因上色（鍵盤 G 切換）"><span>網格</span><select data-grid="1">${GRID_MODES.map((m, i) => `<option value="${i}" ${o.grid === i ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
+      <button class="vchip ${o.zones ? 'on' : ''}" data-act="vzones" title="各區域的進場（綠）與出場（粉紅）路徑、坑口等候位與佔用數">區域</button>
+      <button class="vchip ${o.path ? 'on' : ''}" data-act="vpath" title="選取的車輛或工人接下來的路徑點，以及沿途要取得與交還的鎖（鍵盤 P）">路徑點</button>`;
+    const bar = this.root.querySelector('#viewbar') as HTMLElement;
+    if (html !== this.lastView && !(document.activeElement?.tagName === 'SELECT' && bar.contains(document.activeElement))) { bar.innerHTML = html; this.lastView = html; }
+    // legend
+    const sw = (c: number[]) => `<i class="sw" style="background:rgba(${c[0]},${c[1]},${c[2]},${Math.min(1, (c[3] / 255) * 2.4).toFixed(2)})"></i>`;
+    const ln = (hex: number) => `<i class="ln" style="background:#${hex.toString(16).padStart(6, '0')}"></i>`;
+    const li = (mark: string, text: string) => `<div class="li">${mark}<span>${text}</span></div>`;
+    const parts: string[] = [];
+    if (o.grid) parts.push(`<h5>可通行網格 · ${GRID_MODES[o.grid].label}</h5>${legendFor(o.grid).map((k) => li(sw(CELL[k].rgba), CELL[k].label)).join('')}`);
+    if (o.zones) parts.push(`<h5>區域</h5>${li(ln(0x34d399), '進場路徑')}${li(ln(0xf472b6), '出場路徑')}${li(`<i class="dt" style="background:#facc15"></i>`, '坑口等候位')}${li(`<i class="dt" style="background:#fff"></i>`, '出場後交還通道的位置')}${li(sw([248, 113, 113, 120]), '已被佔用（標籤：佔用 / 容量）')}`);
+    if (o.path) {
+      const e = this.sel?.type === 'entity' ? this.w.ent(this.sel.id) : undefined;
+      const pv = e ? pathOf(this.w, e) : null;
+      let body: string;
+      if (!e || !pv) body = '<div class="tip">點選一台車輛或一位工人</div>';
+      else if (!pv.legs.length) body = `<div class="tip">${esc(e.name)}：目前沒有要走的路徑</div>`;
+      else {
+        const legs = [...new Set(pv.legs.map((l) => l.kind))] as LegKind[], marks = [...new Set(pv.marks.map((m) => m.kind))] as MarkKind[];
+        const ML: Record<MarkKind, string> = { acq: '取得鎖（區域、通道、裝載位）', rel: '交還鎖', gate: '大門門禁停等', level: '換樓層', end: '目的地' };
+        body = `<div class="tip">${esc(e.name)}</div>${legs.map((k) => li(ln(LEG[k].color), LEG[k].label)).join('')}${li(`<i class="dt" style="background:#fff"></i>`, '路徑點')}${marks.map((k) => li(`<i class="dt" style="background:#${MARK_COLOR[k].toString(16).padStart(6, '0')}"></i>`, ML[k])).join('')}`;
+      }
+      parts.push(`<h5>路徑點</h5>${body}`);
+    }
+    const lg = parts.join('');
+    const el = this.root.querySelector('#legend') as HTMLElement;
+    if (lg !== this.lastLegend) { el.innerHTML = lg; this.lastLegend = lg; }
+    el.style.display = lg ? 'block' : 'none';
   }
   private renderTime() {
     const w = this.w, W = w.weather;
@@ -350,7 +399,7 @@ export class UI {
   private inspectHtml(): string {
     const w = this.w, s = this.sel;
     if (!s) return this.overviewHtml();
-    if (s.type === 'building') return this.buildingHtml(w.bmap[s.id]) + this.cutHtml();
+    if (s.type === 'building') return this.buildingHtml(w.bmap[s.id]);
     if (s.type === 'entity') {
       const e = w.ent(s.id);
       if (!e) { this.sel = null; return this.overviewHtml(); }
@@ -402,7 +451,7 @@ export class UI {
     h += `<div class="sec"><h4>目前主要瓶頸（近 12 小時）</h4>${top.length ? top.map(([k, v]) => `<div class="row"><span class="k">${WAIT_LABEL[k] ?? k}</span><span class="v mono">${(v / 60).toFixed(1)} 工時</span></div>`).join('') : '<div class="tip">暫無明顯瓶頸</div>'}${top[0] && SUGGEST[top[0][0]] ? `<div class="hint">${SUGGEST[top[0][0]]}</div>` : ''}</div>`;
     const sp = w.inv.spent;
     h += `<div class="sec"><h4>財務</h4><div class="row"><span class="k">工程款收入</span><span class="v mono">${money(w.inv.earned)}</span></div>${['wage', 'rent', 'material', 'concrete', 'dump', 'soil'].map((k) => `<div class="row"><span class="k">${({ wage: '工資', rent: '機具租金', material: '材料', concrete: '混凝土', dump: '土方棄置', soil: '回填購土' } as any)[k]}</span><span class="v mono">-${money(sp[k] ?? 0)}</span></div>`).join('')}</div>`;
-    h += `<div class="sec"><div class="tip">操作：左鍵拖曳平移、右鍵拖曳旋轉、滾輪縮放、WASD/QE 鍵盤控制；空白鍵暫停；[ ] 調整速度；O 觀察模式；H 隱藏介面。</div><div class="btns"><button class="btn" data-act="home">回到全景</button></div></div>`;
+    h += `<div class="sec"><div class="tip">操作：左鍵拖曳平移、右鍵拖曳旋轉、滾輪縮放、WASD/QE 鍵盤控制；空白鍵暫停；[ ] 調整速度；O 觀察模式；H 隱藏介面；, . 樓層剖視；G 可通行網格；P 選取對象的路徑點（顯示選項在頂端列）。</div><div class="btns"><button class="btn" data-act="home">回到全景</button></div></div>`;
     return h;
   }
   private buildingHtml(b: Building): string {
@@ -534,7 +583,6 @@ export class UI {
         <div class="chk" data-act="orbit"><span>自動緩慢環繞</span><span class="switch ${r.rig.orbit ? 'on' : ''}"></span></div>
         <div class="btns"><button class="btn sm" data-act="followsel">跟隨選取對象</button><button class="btn sm" data-act="hookcam">跟隨吊掛作業</button><button class="btn sm" data-act="home">全景</button></div>
         <div class="btns">${this.w.buildings.map((b) => `<button class="btn sm" data-act="focus" data-v="${b.id}">聚焦 ${b.id}棟</button>`).join('')}</div></div>
-      <div class="sec"><h4>建築樓層剖視</h4><div class="row"><span class="k">顯示至</span><span class="v"><input type="range" min="0" max="13" step="1" value="${r.cutLevel >= 99 ? 13 : r.cutLevel}" data-cut="1"> <span class="mono">${r.cutLevel >= 99 ? '全部' : r.cutLevel + 1 + 'F'}</span></span></div></div>
       <div class="sec"><h4>縮時攝影</h4><div class="btns"><button class="btn" data-act="timelapse">${this.app.speed >= 64 ? '停止縮時' : '開始縮時（64× + 環繞）'}</button></div></div>
       <div class="sec"><h4>畫面</h4><div class="chk" data-act="tilt"><span>微縮景深（移軸）</span><span class="switch ${r.tiltOn ? 'on' : ''}"></span></div>
         <div class="row"><span class="k">畫質</span><span class="v"><span class="seg">${(['high', 'medium', 'low'] as const).map((q) => `<button data-act="quality" data-v="${q}" class="${r.quality === q ? 'on' : ''}">${{ high: '高', medium: '中', low: '低' }[q]}</button>`).join('')}</span></span></div></div>`;
@@ -543,11 +591,6 @@ export class UI {
   /** Scenario picker for a new site. */
   private newSiteHtml(): string {
     return this.head('新工地', '選擇起始場景與進度') + SCENARIOS.map((s) => `<div class="sec"><h4>${s.name}</h4><div class="tip">${s.desc}</div><div class="btns"><button class="btn pri" data-act="newSite" data-v="${s.id}">開工</button></div></div>`).join('') + `<div class="sec"><div class="btns"><button class="btn" data-tool="save">返回</button></div></div>`;
-  }
-  /** Floor cutaway control (also in the observer panel; keys , and .). */
-  private cutHtml(): string {
-    const r = this.r;
-    return `<div class="sec"><h4>樓層剖視</h4><div class="row"><span class="k">顯示至</span><span class="v"><input type="range" min="0" max="13" step="1" value="${r.cutLevel >= 99 ? 13 : r.cutLevel}" data-cut="1"> <span class="mono">${r.cutLevel >= 99 ? '全部' : r.cutLevel + 1 + 'F'}</span></span></div><div class="tip">隱藏上方樓層以觀看下層施工（鍵盤 , . 逐層調整）</div></div>`;
   }
   private saveHtml(): string {
     let has = false; try { has = !!localStorage.getItem('cstr-save'); } catch { /* ignore */ }

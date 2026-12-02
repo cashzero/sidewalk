@@ -6,12 +6,12 @@
 
 **所有車輛與本文件列管的機具都必須有 LOD0、LOD1、LOD2。** 匯出 `<車種>.glb`、`<車種>-lod1.glb` 與 `<車種>-lod2.glb`。三級保留相同的關節、貨物與施工接點。測試面數時要計入所有重複實例，例如車輪、履帶片、標準節和停靠平台。
 
-- [ ] 為所有車種（含市區車輛）及列管機具製作遠景 LOD2。既有模型補齊第三級，新模型一併交付三級。
+- [ ] 為其餘車種及列管機具製作遠景 LOD2。既有模型補齊第三級，新模型一併交付三級。塔式起重機與六種市區車輛已完成。
 
 - [ ] 單位 1 m、+Y 向上、車頭朝 +Z（與現有模型座標一致），原點在車體中心的地面投影。
 - [ ] 匯出 glTF 2.0（`.glb`）；網格用 meshopt 或 Draco 壓縮、貼圖用 KTX2；放在 `public/models/`。
 - [ ] 每個可動部件是獨立節點，pivot 放在真實的銷軸位置，名稱固定（例如 `boom`、`arm`、`bucket`、`cyl_boom_a`、`cyl_boom_b`），對應現有 `Model.update()` 驅動的關節。
-- [ ] 面數預算（LOD0 / LOD1）：大型機具 ≤ 15k / 4k 三角面；卡車 ≤ 10k / 3k；堆高機、壓路機 ≤ 6k / 2k。車輪、履帶片獨立出來以便實例化。
+- [ ] 面數預算（LOD0 / LOD1）：大型機具 ≤ 15k / 4k 三角面；卡車 ≤ 10k / 3k；堆高機、壓路機 ≤ 6k / 2k。市區車輛每輛 ≤ 3,000／1,650／900 三角面（LOD0／1／2，含車輪）。車輪與履帶片獨立實例化。
 - [ ] 材質：PBR（baseColor、ORM），共用 1–2 張 1024 px 圖集；髒污與 AO 烘焙進圖集或頂點色，配合現有低彩度插畫風格。
 - [ ] 不使用任何品牌標誌、商標或特定廠牌外觀；參考照片只用來取比例與結構。
 - [ ] 貼圖只用自製或 CC0 素材（例如 Poly Haven、ambientCG）。
@@ -41,14 +41,15 @@
 | 履帶式鑽掘機 | 雙履帶、上部迴轉、雙油壓缸、收折伸縮桅桿、動力頭、螺旋鑽頭與 H 型鋼打樁錘 | 鑽孔軸名義位置距原點 2.6 m，作業時對準實際樁位 |
 | 施工電梯 | 標準節（可重複）、車廂（門）、停靠平台與樓層閘門 | 與 `hoistModel` 的停靠平台、閘門開關對應 |
 | 材料運輸車 | 車斗立柱、車斗、駕駛室 | 車斗貨物原點必須對齊 `BED`（`src/sim/cargo.ts`） |
-| 駕駛 / 操作員 | 坐姿低面數角色（≤ 1.5k 三角面），手放方向盤 / 操縱桿 | 取代現有 `operator()`；所有駕駛室改為鏤空 + 玻璃 |
+| 市區車輛 | 車輪滾動、前輪轉向、機車前叉、頭尾燈 | `j[0]` 為滾動角、`j[1]` 為轉向角、`j[4]` 為煞車燈 |
+| 駕駛 / 操作員 | 坐姿低面數角色（≤ 1.5k 三角面），手放方向盤 / 操縱桿 | 工地機具的駕駛室採鏤空與玻璃，並逐步取代現有 `operator()` |
 
 ## 3. 程式整合
 
 - [ ] 加入 `GLTFLoader` + `KTX2Loader` + meshopt 解碼，非同步載入；載入完成前或失敗時沿用現有程序化模型。
 - [ ] 每種機具寫一個節點對應表（關節索引 → 節點名稱 → 旋轉軸 / 平移軸），由 `Model.update()` 套用。
 - [ ] 車輪、履帶片、塔吊與電梯標準節用 InstancedMesh；靜態部件合併以降低 draw call。
-- [x] 已換裝的十二種機具依車體在畫面上的大小切換 LOD。高畫質放大到 120 px 切入 LOD0，縮到 96 px 以下切回 LOD1；中畫質兩個門檻提高 35%，低畫質固定採用 LOD1。
+- [x] 已換裝機具及車輛依投影尺寸切換 LOD。高畫質放大到 120 px 切入 LOD0，縮到 96 px 以下切回 LOD1。中畫質門檻提高 35%，低畫質可採用 LOD1 與已接入的 LOD2。
 - [ ] 接入 LOD2 非同步載入與切換。依投影尺寸分別設定 LOD1／LOD2 的切入與切出門檻，並驗證三級切換時的關節狀態、拾取與作業接點。
 - [ ] 近景 LOD0 改用獨立的低面數陰影模型。
 - [ ] 拾取、hover 高亮、選取外框沿用 `pickRoot`。
@@ -260,4 +261,27 @@ blender --background --factory-startup --python-exit-code 1 --python tools/blend
 
 ```sh
 blender --background --factory-startup --python-exit-code 1 --python tools/blender/tower-crane.py -- assets/blender/tower-crane.blend public/models/tower-crane.glb
+```
+
+## 市區車輛 V1
+
+- [x] 重做轎車、休旅車、計程車、廂型車、公車與機車。六種車型使用無品牌外觀，保留各自的車身比例、輪拱和燈具。計程車與公車近景有透明車窗、簡化內裝及駕駛，計程車有車頂燈牌，公車有車門及路線顯示窗，機車有騎士與可轉動的前叉。
+- [x] 依原廠外觀照片重做轎車、休旅車與廂型車的車身比例。轎車保留低引擎蓋、斜車柱與獨立行李廂，休旅車使用較高的前保桿、延伸到尾門的車頂與深色輪拱護板，廂型車有短引擎蓋、封閉貨艙側板與對開尾門。三款各有頭尾燈、保桿和輪圈造型，沿用不透明反光車窗。參考 [Toyota Camry 型錄](https://www.toyota.com/content/dam/toyota/brochures/pdf/2025/my25-camry-ebrochure.pdf#page=4)、[Toyota RAV4 原廠照片](https://media.toyota.co.uk/images/rav4-exterior-static-2023-current/)、[Ford Transit Custom 原廠照片](https://www.ford.co.uk/vans-and-pickups/transit-custom/gallery)。
+- [x] 三級 LOD 共用轎車、休旅車及廂型車的車頂、引擎蓋與尾部輪廓。略收平車頂與引擎蓋，減少車門鼓度及保桿轉角的弧度，保留窗柱斜度與輪拱。以 Blender 查看前視斜角、側面和後視斜角，並從匯出的三級模型量測各車型的車頂、車頭與尾部高度。
+- [x] 原檔為 `assets/blender/city-traffic.blend`。每款匯出 `city-<車型>.glb`、`city-<車型>-lod1.glb`、`city-<車型>-lod2.glb`，以 meshopt 壓縮。中景以不透明頂點色呈現車窗，遠景保留車型輪廓與燈具。車輪每輛使用一個 `InstancedMesh`。
+- [x] 接入三級非同步切換。高畫質以車長的參考投影尺寸選級，低於 36 px 切入 LOD2，放大至 48 px 切回。三級維持前輪轉向、滾動、選取、夜間頭尾燈和煞車燈。
+- [x] 自動測試計入全部車輪，驗證三級輪軸對齊、切換及轉向中滾動。測試採樣最大胎面離地小於 7 mm。Blender 查看三級外觀，並對載入的網格檢查直行及左右轉向的共面重疊。
+- [ ] 用瀏覽器 GPU 驗證路上行駛、遠景辨識度、閃爍與幀率。
+
+| 市區車型 | LOD0 | LOD1 | LOD2 |
+|---|---:|---:|---:|
+| 轎車（sedan） | 2,740 | 1,604 | 774 |
+| 休旅車（suv） | 2,784 | 1,584 | 778 |
+| 計程車（taxi） | 2,546 | 1,106 | 682 |
+| 廂型車（van） | 2,668 | 1,456 | 700 |
+| 公車（bus，含後軸雙胎） | 2,898 | 1,626 | 846 |
+| 機車（motorcycle，含騎士） | 1,192 | 848 | 576 |
+
+```sh
+blender --background --factory-startup --python-exit-code 1 --python tools/blender/city-traffic.py -- assets/blender/city-traffic.blend public/models
 ```

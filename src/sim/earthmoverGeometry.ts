@@ -4,7 +4,16 @@ export const DOZER_RIPPER = { rear: 2.60, travel: 0.71, side: 0.68 };
 export const EXCAVATOR = {
   boom: 5.7, stick: 2.9, x: -0.15, baseY: 1.75, baseZ: 0.9,
   toothY: -1.12, toothZ: 0.82, toothSpacing: 0.245, bucketZero: 0.6,
+  // Angle of the bucket mouth's outward normal in the bucket frame (rad, from +z toward +y), set by the bowl
+  // in src/render/models/excavatorBucket.ts: the mouth faces the stick underside.
+  mouth: -2.367,
 } as const;
+
+/** Curl that turns the bucket mouth straight up for the given boom and stick angles (the branch nearest the working range). */
+export function excavatorLevelCurl(boom: number, arm: number) {
+  const curl = boom + arm + EXCAVATOR.bucketZero + EXCAVATOR.mouth - Math.PI / 2;
+  return curl + 2 * Math.PI * Math.round((1.3 - curl) / (2 * Math.PI));
+}
 
 export function excavatorIk(r: number, h: number, secondR: number, secondH = 0) {
   const l = EXCAVATOR.boom, second = Math.hypot(secondR, secondH);

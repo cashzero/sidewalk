@@ -81,6 +81,10 @@ export class PileRig extends Vehicle {
         this.setState('stowing');
       } else {
         if (!this.arrived) this.drive(w, dt);
+        else if (this.x > 40 && this.x < 48 && this.z > 10 && this.z < 24) {
+          // move off pit C's ramp entrance / holding bay once piling is done
+          this.routeTo(w, 36, -4);
+        }
         this.setState('idle');
       }
     }

@@ -7,6 +7,7 @@ import { bRect } from '../sim/layout.ts';
 import { mat, PAL, TEX, merge, M, box } from './kit.ts';
 import { hash2 } from '../core/rng.ts';
 import { rebarLayout, forEachRebarBox, HOOP_REL, STIRRUP, type RebarKind } from '../sim/rebar.ts';
+import { formworkLayout, forEachFormBox, FORM_CLAMP_REL, type FormKind, type FormLod } from '../sim/formwork.ts';
 
 const B3 = (w: number, h: number, d: number, x = 0, y = 0, z = 0) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
 
@@ -21,6 +22,76 @@ function hoopGeo() {
   const g: THREE.BufferGeometry[] = [];
   for (const s of [-1, 1]) g.push(B3(1, 1, r, 0, 0, s * (0.5 - r / 2)), B3(r * 0.8, 1, 1 - 2 * r - 0.004, s * (0.5 - r / 2), 0, 0));
   return merge(g);
+}
+/** Column formwork clamp / yoke ring LODs (outer 1 x 1 in plan, height 1): LOD0 adds corner wedge pins & bolt lugs. */
+function clampGeoLod0() {
+  const r = FORM_CLAMP_REL;
+  const g: THREE.BufferGeometry[] = [];
+  for (const s of [-1, 1]) {
+    g.push(B3(1.22, 1.0, r, 0, 0, s * (0.5 - r / 2)));
+    g.push(B3(r * 0.85, 0.84, 1 - 2 * r - 0.012, s * (0.5 - r / 2), 0, 0));
+    // Mid-rail tie-bolt nut proud of outer Z face
+    g.push(B3(0.08, 0.62, 0.036, 0, 0, s * (0.5 + 0.022)));
+    // Vertical locking wedge pins through the protruding yoke ears
+    for (const sx of [-1, 1]) g.push(B3(0.028, 1.85, 0.028, sx * 0.545, 0, s * (0.5 - r / 2)));
+  }
+  return merge(g);
+}
+function clampGeoLod1() {
+  const r = FORM_CLAMP_REL;
+  const g: THREE.BufferGeometry[] = [];
+  for (const s of [-1, 1]) {
+    g.push(B3(1.18, 1, r, 0, 0, s * (0.5 - r / 2)));
+    g.push(B3(r * 0.85, 0.86, 1 - 2 * r - 0.01, s * (0.5 - r / 2), 0, 0));
+  }
+  return merge(g);
+}
+function clampGeoLod2() {
+  const r = FORM_CLAMP_REL;
+  const g: THREE.BufferGeometry[] = [];
+  for (const s of [-1, 1]) {
+    g.push(B3(1.06, 1, r, 0, 0, s * (0.5 - r / 2)));
+    g.push(B3(r * 0.85, 0.86, 1 - 2 * r - 0.01, s * (0.5 - r / 2), 0, 0));
+  }
+  return merge(g);
+}
+/** Adjustable steel shoring prop LODs (unit height 0..1 along +Y, radii in metres). */
+function propGeoLod0() {
+  const g: THREE.BufferGeometry[] = [];
+  g.push(B3(0.135, 0.008, 0.135, 0, 0.004, 0));                                       // base footplate
+  g.push(new THREE.CylinderGeometry(0.035, 0.035, 0.545, 8).translate(0, 0.2815, 0));  // outer steel tube
+  g.push(new THREE.CylinderGeometry(0.049, 0.049, 0.044, 8).translate(0, 0.562, 0));   // threaded adjustment collar
+  g.push(B3(0.16, 0.007, 0.014, 0, 0.562, 0));                                         // wing turning handle
+  g.push(new THREE.CylinderGeometry(0.024, 0.024, 0.402, 8).translate(0, 0.788, 0));   // telescopic inner tube
+  g.push(B3(0.135, 0.008, 0.135, 0, 0.996, 0));                                        // top U-head plate
+  return merge(g);
+}
+function propGeoLod1() {
+  const g: THREE.BufferGeometry[] = [];
+  g.push(B3(0.12, 0.008, 0.12, 0, 0.004, 0));
+  g.push(new THREE.CylinderGeometry(0.036, 0.036, 0.55, 6).translate(0, 0.284, 0));
+  g.push(new THREE.CylinderGeometry(0.048, 0.048, 0.036, 6).translate(0, 0.566, 0));
+  g.push(new THREE.CylinderGeometry(0.025, 0.025, 0.402, 6).translate(0, 0.788, 0));
+  g.push(B3(0.12, 0.008, 0.12, 0, 0.996, 0));
+  return merge(g);
+}
+function propGeoLod2() {
+  return new THREE.CylinderGeometry(0.042, 0.042, 1, 6).translate(0, 0.5, 0);
+}
+/** Steel form-tie washer plate + threaded rod stub + butterfly wing-nut (facing +Z, LOD0 only). */
+function tieGeo() {
+  const g: THREE.BufferGeometry[] = [];
+  g.push(B3(0.088, 0.088, 0.012, 0, 0, 0.006));   // square steel washer plate
+  g.push(B3(0.022, 0.022, 0.032, 0, 0, 0.029));   // tie-rod stub
+  g.push(B3(0.115, 0.022, 0.016, 0, 0, 0.032));   // butterfly wing-nut ears
+  return merge(g);
+}
+/** Orthographic screen-scale LOD selector for formwork detail (with hysteresis to avoid flicker while zooming). */
+export function chooseFormLod(pxPerMetre: number, prev: FormLod, quality: 'high' | 'medium' | 'low'): FormLod {
+  const scale = quality === 'high' ? 1 : 1.35;
+  if (pxPerMetre < (prev === 2 ? 12 : 9.5) * scale) return 2;
+  if (quality === 'low') return 1;
+  return pxPerMetre >= (prev === 0 ? 19 : 24) * scale ? 0 : 1;
 }
 /** A beam stirrup: a ring across a beam along z, outer 1 x 1 in x / y, depth 1 along the beam (same construction). */
 function stirrupGeo() {
@@ -39,11 +110,14 @@ function starterGeo() {
 function scafGeo() { // unit bay: x [-0.5,0.5], y [0,1], z [0, 1] (outward = +z)
   const g: THREE.BufferGeometry[] = [];
   const t = 0.045;
-  for (const x of [-0.5, 0.5]) for (const z of [0.15, 0.95]) g.push(B3(t, 1, t, x, 0.5, z));
-  for (const y of [0.02, 0.5, 0.98]) for (const z of [0.15, 0.95]) g.push(B3(1, t * 0.8, t, 0, y, z));
-  for (const x of [-0.5, 0.5]) for (const y of [0.02, 0.98]) g.push(B3(t, t * 0.8, 0.8, x, y, 0.55));
+  // A vertex faces up on each horizontal tube. Its sides cannot share the deck's plane as the bay scales.
+  const tube = (r: number, length: number, angle = 0) => new THREE.CylinderGeometry(r, r, length, 6, 1, true, angle);
+  const ledger = (r: number) => tube(r, 1, Math.PI / 2).rotateZ(Math.PI / 2).scale(1, .8, 1);
+  for (const x of [-0.5, 0.5]) for (const z of [0.15, 0.95]) g.push(tube(t / 2, 1).translate(x, 0.5, z));
+  for (const y of [0.02, 0.5, 0.98]) for (const z of [0.15, 0.95]) g.push(ledger(t / 2).translate(0, y, z));
+  for (const x of [-0.5, 0.5]) for (const y of [0.02, 0.98]) g.push(tube(t / 2, .8).rotateX(Math.PI / 2).scale(1, .8, 1).translate(x, y, .55));
   // guard rails on the outside at mid height
-  g.push(B3(1, 0.03, 0.03, 0, 0.32, 0.95), B3(1, 0.03, 0.03, 0, 0.7, 0.95));
+  for (const y of [0.32, 0.7]) g.push(ledger(.015).translate(0, y, .95));
   return merge(g);
 }
 function scafDiagGeo() {
@@ -91,7 +165,9 @@ function buildGeos() {
   const unit = new THREE.BoxGeometry(1, 1, 1);
   return {
     unit, hoop: hoopGeo(), stirrup: stirrupGeo(), starter: starterGeo(), scaf: scafGeo(), diag: scafDiagGeo(), plank: plankGeo(), debris: debrisGeo(), rooftop: rooftopGeo(),
-    prop: new THREE.CylinderGeometry(0.045, 0.045, 1, 6).translate(0, 0.5, 0),
+    clamp: [clampGeoLod0(), clampGeoLod1(), clampGeoLod2()] as [THREE.BufferGeometry, THREE.BufferGeometry, THREE.BufferGeometry],
+    prop: [propGeoLod0(), propGeoLod1(), propGeoLod2()] as [THREE.BufferGeometry, THREE.BufferGeometry, THREE.BufferGeometry],
+    tie: tieGeo(),
     cyl: new THREE.CylinderGeometry(0.5, 0.5, 1, 14).translate(0, 0.5, 0),
     cone: new THREE.ConeGeometry(0.55, 1, 12).translate(0, 0.5, 0),
     fac: { residential: facadeGeos('residential'), office: facadeGeos('office'), podium: facadeGeos('podium') } as Record<string, ReturnType<typeof facadeGeos>>,
@@ -102,8 +178,10 @@ function buildMats() {
   const conc = mat({ color: 0xffffff, rough: 0.88, map: TEX.concrete() });
   return {
     conc, rebar: mat({ color: PAL.rebar, rough: 0.6, metal: 0.45 }),
-    form: mat({ color: PAL.formwork, rough: 0.65, map: TEX.plywood() }),
-    deck: mat({ color: PAL.plywood, rough: 0.8, map: TEX.plywood() }),
+    form: mat({ color: PAL.formwork, rough: 0.68, map: TEX.formwork() }),
+    deck: mat({ color: PAL.plywood, rough: 0.78, map: TEX.deckPlywood() }),
+    waler: mat({ color: 0x8f6b47, rough: 0.85, map: TEX.plywood() }),
+    clamp: mat({ color: 0x4b5560, rough: 0.45, metal: 0.65 }),
     prop: mat({ color: 0x6f8fb0, rough: 0.45, metal: 0.6 }),
     scaf: mat({ color: PAL.scaffold, rough: 0.5, metal: 0.3 }), plank: mat({ color: PAL.plank, rough: 0.9 }),
     facWall: mat({ color: 0xebe7e0, rough: 0.7, map: TEX.concrete() }), facGlass: new THREE.MeshStandardMaterial({ color: 0x6f8ea3, roughness: 0.18, metalness: 0.35, envMapIntensity: 1.1 }),
@@ -120,12 +198,13 @@ function buildMats() {
 }
 
 type IM = THREE.InstancedMesh;
-/** Instanced meshes that grow on demand (rebar pieces: how many are out at once depends on the work). */
-const GROW = new Set(['bar', 'spacer', 'hoop', 'stirrup']);
+/** Instanced meshes that grow on demand (rebar & formwork pieces: how many are out at once depends on the work). */
+const GROW = new Set(['bar', 'spacer', 'hoop', 'stirrup', 'form', 'deck', 'waler', 'clamp', 'prop', 'tie']);
 export class BuildingView {
   group = new THREE.Group();
   b: Building;
   ver = -1; cut = 99; lastT = -99;
+  formLod: FormLod = 1;
   m: Record<string, IM> = {};
   stair = new THREE.Group();
   stairH = -1;
@@ -153,9 +232,12 @@ export class BuildingView {
     mk('spacer', G.unit, BM.blinding, 256, false);
     mk('hoop', G.hoop, BM.rebar, 256, false);
     mk('stirrup', G.stirrup, BM.rebar, 512, false);
-    mk('form', G.unit, BM.form, nC + nB + 60);
-    mk('deck', G.unit, BM.deck, nS);
-    mk('prop', G.prop, BM.prop, nS * 9);
+    mk('form', G.unit, BM.form, Math.max(256, nC * 8 + nB * 8));
+    mk('deck', G.unit, BM.deck, Math.max(128, nS * 12));
+    mk('waler', G.unit, BM.waler, Math.max(256, nS * 10 + nC * 12));
+    mk('clamp', G.clamp[1], BM.clamp, Math.max(128, nC * 6));
+    mk('prop', G.prop[1], BM.prop, Math.max(256, nS * 12 + nB * 4 + nC * 2));
+    mk('tie', G.tie, BM.clamp, Math.max(128, nC * 8), false);
     mk('scaf', G.scaf, BM.scaf, nSc + portal); mk('diag', G.diag, BM.scaf, nSc + portal); mk('plank', G.plank, BM.plank, nSc + portal);
     const fs = G.fac[b.def.facadeStyle] ?? G.fac.office;
     mk('facWall', fs.wall, BM.facWall, nF + portal); mk('facGlass', fs.glass, BM.facGlass, nF + portal, false); mk('facFrame', fs.frame, BM.facFrame, nF + portal);
@@ -172,11 +254,19 @@ export class BuildingView {
     this.group.add(this.stair);
   }
 
-  update(w: World, cutLevel: number, night: number) {
+  update(w: World, cutLevel: number, night: number, pxPerMetre = 14, quality: 'high' | 'medium' | 'low' = 'high') {
     const b = this.b;
     (_BM!.light as THREE.MeshStandardMaterial).emissiveIntensity = night * 1.6;
+    const nextLod = chooseFormLod(pxPerMetre, this.formLod, quality);
+    const lodChanged = nextLod !== this.formLod;
+    if (lodChanged) {
+      this.formLod = nextLod;
+      const G = _G!;
+      this.m.prop.geometry = G.prop[nextLod];
+      this.m.clamp.geometry = G.clamp[nextLod];
+    }
     const wetRefresh = w.t - this.lastT > 4;
-    if (b.version === this.ver && cutLevel === this.cut && !wetRefresh) return;
+    if (b.version === this.ver && cutLevel === this.cut && !wetRefresh && !lodChanged) return;
     this.ver = b.version; this.cut = cutLevel; this.lastT = w.t;
     this.rebuild(w, cutLevel);
   }
@@ -197,21 +287,26 @@ export class BuildingView {
     const b = this.b, E = b.elems;
     const n: Record<string, number> = {};
     for (const k in this.m) n[k] = 0;
-    const M4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), s = new THREE.Vector3(), col = new THREE.Color();
+    const M4 = new THREE.Matrix4(), q = new THREE.Quaternion(), eul = new THREE.Euler(0, 0, 0, 'YXZ'), v = new THREE.Vector3(), s = new THREE.Vector3(), col = new THREE.Color();
     const yAxis = new THREE.Vector3(0, 1, 0);
-    const put = (name: string, x: number, y: number, z: number, sx: number, sy: number, sz: number, ry = 0, c?: THREE.Color) => {
+    const put = (name: string, x: number, y: number, z: number, sx: number, sy: number, sz: number, ry = 0, c?: THREE.Color, rx = 0) => {
       let im = this.m[name]; const i = n[name]++;
       if (i >= im.instanceMatrix.count) {
         if (!GROW.has(name)) { n[name]--; return; }
         im = this.grow(name);
       }
-      q.setFromAxisAngle(yAxis, ry); v.set(x, y, z); s.set(sx, sy, sz);
+      if (rx !== 0) q.setFromEuler(eul.set(rx, ry, 0, 'YXZ'));
+      else q.setFromAxisAngle(yAxis, ry);
+      v.set(x, y, z); s.set(sx, sy, sz);
       M4.compose(v, q, s); im.setMatrixAt(i, M4);
       if (c && im.instanceColor) im.setColorAt(i, c);
     };
-    // the rebar pieces of an element put in so far (all of them at wk = 1)
+    // the rebar & formwork pieces of an element put in so far (all of them at wk = 1)
     const drawRebar = (e: Elem, kind: RebarKind, wk: number) => {
       forEachRebarBox(rebarLayout(b, e, kind), e, wk, (k, x, y, z, sx, sy, sz, ry) => put(k, x, y, z, sx, sy, sz, ry));
+    };
+    const drawForm = (e: Elem, kind: FormKind, wk: number, strip: boolean) => {
+      forEachFormBox(formworkLayout(b, e, kind), e, wk, strip, (k, x, y, z, sx, sy, sz, ry, rx) => put(k, x, y, z, sx, sy, sz, ry, undefined, rx), this.formLod);
     };
     const concCol = (e: Elem) => {
       const age = e.pourT < 0 ? 9999 : w.gm - e.pourT;
@@ -285,18 +380,12 @@ export class BuildingView {
             put('blind', e.x - (bw * (1 - e.bFill)) / 2, top - 0.55, e.z, bw * e.bFill, 0.08, bd);
           }
           if ((e.st & F.CONC) === 0 && (e.st & F.REBAR || ((e.st & F.BLIND) && e.wk > 0))) drawRebar(e, 'raft', e.st & F.REBAR ? 1 : e.wk);
-          const formOn = (e.st & F.FORM) && !(e.st & F.STRIP);
-          const formStage = !(e.st & F.FORM) && (e.st & F.REBAR) && e.wk > 0.02;
-          const stripping = formOn && (e.st & F.CURED) && e.wk > 0.02;
-          if (formOn || formStage) {
-            const k = formOn ? (stripping ? 1 - e.wk : 1) : e.wk;
-            if (k > 0.02) {
-              if (e.ix === 0) put('form', e.x - e.w / 2 - 0.05, top - 0.42, e.z - (e.d * (1 - k)) / 2, 0.06, 0.88, e.d * k);
-              if (e.ix === b.nx - 1) put('form', e.x + e.w / 2 + 0.05, top - 0.42, e.z - (e.d * (1 - k)) / 2, 0.06, 0.88, e.d * k);
-              if (e.iz === 0) put('form', e.x - (e.w * (1 - k)) / 2, top - 0.42, e.z - e.d / 2 - 0.05, e.w * k, 0.88, 0.06);
-              if (e.iz === b.nz - 1) put('form', e.x - (e.w * (1 - k)) / 2, top - 0.42, e.z + e.d / 2 + 0.05, e.w * k, 0.88, 0.06);
-            }
-          }
+          const formOn = !!(e.st & F.FORM) && !(e.st & F.STRIP);
+          const formStage = !(e.st & F.FORM) && !!(e.st & F.REBAR) && e.wk > 0;
+          const stripping = formOn && !!(e.st & F.CURED) && e.wk > 0;
+          if (stripping) drawForm(e, 'raft', e.wk, true);
+          else if (formOn) drawForm(e, 'raft', 1, false);
+          else if (formStage) drawForm(e, 'raft', e.wk, false);
           // top 3 cm above the floor level: a ground-floor raft at grade would be coplanar with the terrain
           if (e.fill > 0) put('conc', e.x - (e.w * (1 - e.fill)) / 2, top - 0.235, e.z, e.w * e.fill, 0.53, e.d, 0, concCol(e));
           break;
@@ -304,17 +393,22 @@ export class BuildingView {
         case 'col': case 'wall': {
           const y0 = L(e.lv - 1), h = L(e.lv) - y0 - (e.t === 'col' ? 0.7 : 0.2);
           const w2 = e.t === 'col' ? e.w : e.ax <= 1 ? e.w : 0.3, d2 = e.t === 'col' ? e.d : e.ax <= 1 ? 0.3 : e.d;
-          const formOn = (e.st & F.FORM) && !(e.st & F.STRIP);
+          const formOn = !!(e.st & F.FORM) && !(e.st & F.STRIP);
           const rebarStage = !(e.st & F.REBAR) && e.wk > 0;
           if ((e.st & F.REBAR || rebarStage) && !(e.st & F.CONC) && !formOn) drawRebar(e, e.t === 'col' ? 'col' : 'wall', e.st & F.REBAR ? 1 : e.wk);
-          const formStage = !(e.st & F.FORM) && (e.st & F.REBAR) && e.wk > 0.02;
-          if (formOn || formStage) {
-            const k = formOn ? 1 : e.wk;
-            put('form', e.x, y0 + (h * k) / 2, e.z, w2 + 0.12, h * k, d2 + 0.12);
+          const formStage = !(e.st & F.FORM) && !!(e.st & F.REBAR) && e.wk > 0;
+          const stripping = formOn && !!(e.st & F.CURED) && e.wk > 0;
+          const fKind: FormKind = e.t === 'col' ? 'col' : 'wall';
+          if (stripping) drawForm(e, fKind, e.wk, true);
+          else if (formOn) drawForm(e, fKind, 1, false);
+          else if (formStage) drawForm(e, fKind, e.wk, false);
+          // Concrete rises inside the form during pour, and is immediately exposed behind panels as stripping proceeds
+          if (e.st & F.CONC) {
+            if (!formOn || stripping) put('conc', e.x, y0 + (h + 0.5) / 2, e.z, w2, h + 0.5, d2, 0, concCol(e));
+          } else if (e.fill > 0) {
+            const ch = (h + 0.5) * e.fill;
+            put('conc', e.x, y0 + ch / 2, e.z, w2, ch, d2, 0, concCol(e));
           }
-          if (e.st & F.CONC && !formOn) put('conc', e.x, y0 + (h + 0.5) / 2, e.z, w2, h + 0.5, d2, 0, concCol(e));
-          // stripping in progress: concrete appears as forms come off
-          if (e.st & F.CONC && formOn && e.wk > 0.5) put('conc', e.x, y0 + (h + 0.5) / 2, e.z, w2, h + 0.5, d2, 0, concCol(e));
           // first-storey column starter bars rising out of the cast raft (placed during raftRebar)
           if (e.t === 'col' && e.lv === b.base + 1 && !(e.st & F.CONC)) {
             const rf = rafts.find((r2) => Math.abs(r2.x - e.x) <= r2.w / 2 + 0.01 && Math.abs(r2.z - e.z) <= r2.d / 2 + 0.01 && (r2.st & F.CONC) && r2.fill >= 1);
@@ -344,38 +438,25 @@ export class BuildingView {
         case 'beam': {
           const top = L(e.lv) - 0.18;
           const len = e.ax === 0 ? e.w : e.d;
-          const formOn = (e.st & F.FORM) && !(e.st & F.STRIP);
-          // the form is an open trough (soffit + two sides) so the cage inside shows; the sides stop 4 cm below the
-          // beam's concrete top (flush tops are coplanar and z-fight where the edge beam stands out past the slab
-          // edge), and the soffit is 1 cm narrower than the sides' outer faces (never coplanar with them)
-          // the form runs 1 cm past the grid node (forms of the next bay overlap it in the same material); the concrete
-          // frames into the columns and stops 1 cm inside them: concrete ends flush with a node made the crossing beams'
-          // tops, the deck ends and the facade ends coplanar with it
-          const lf = (len + 0.02) * (formOn ? 1 : e.wk), lc = Math.max(0.1, len - 0.58);
-          if (formOn || (!(e.st & F.FORM) && e.wk > 0.02)) {
-            const ax = e.ax === 0;
-            put('form', e.x, top - 0.55, e.z, ax ? lf : 0.44, 0.04, ax ? 0.44 : lf);
-            for (const s of [-1, 1]) put('form', e.x + (ax ? 0 : s * 0.2), top - 0.285, e.z + (ax ? s * 0.2 : 0), ax ? lf : 0.06, 0.49, ax ? 0.06 : lf);
-          }
+          const formOn = !!(e.st & F.FORM) && !(e.st & F.STRIP);
+          const formStage = !(e.st & F.FORM) && e.wk > 0;
+          const stripping = formOn && !!(e.st & F.CURED) && e.wk > 0;
+          if (stripping) drawForm(e, 'beam', e.wk, true);
+          else if (formOn) drawForm(e, 'beam', 1, false);
+          else if (formStage) drawForm(e, 'beam', e.wk, false);
           if ((e.st & F.REBAR || (e.st & F.FORM && e.wk > 0)) && !(e.st & F.CONC)) drawRebar(e, 'beam', e.st & F.REBAR ? 1 : e.wk);
+          const lc = Math.max(0.1, len - 0.58);
           if (e.st & F.CONC && (!formOn || e.fill > 0)) put('conc', e.x, top - 0.25, e.z, e.ax === 0 ? lc : 0.3, 0.5, e.ax === 0 ? 0.3 : lc, 0, concCol(e));
           break;
         }
         case 'slab': {
-          const top = L(e.lv), bot = top - 0.2;
-          const formOn = (e.st & F.FORM) && !(e.st & F.STRIP);
-          const formStage = !(e.st & F.FORM) && e.wk > 0.02;
-          const stripping = formOn && e.st & F.CURED && e.wk > 0.02;
-          if (formOn || formStage) {
-            const k = formOn ? (stripping ? 1 - e.wk : 1) : e.wk;
-            // the deck stops 5 mm short of the beam troughs' sides (0.23 m off the grid lines): the beams are open from above
-            put('deck', e.x, bot - 0.03, e.z - ((e.d - 0.47) * (1 - k)) / 2, e.w - 0.47, 0.05, (e.d - 0.47) * k);
-            const yb = L(e.lv - 1), ph = bot - 0.06 - yb;
-            if (ph > 0.5) for (let a = 0; a < 3; a++) for (let c = 0; c < 3; c++) {
-              if ((a * 3 + c) / 9 > k) continue;
-              put('prop', e.x - e.w / 3 + (a * e.w) / 3, yb, e.z - e.d / 3 + (c * e.d) / 3, 1, ph, 1);
-            }
-          }
+          const top = L(e.lv);
+          const formOn = !!(e.st & F.FORM) && !(e.st & F.STRIP);
+          const formStage = !(e.st & F.FORM) && e.wk > 0;
+          const stripping = formOn && !!(e.st & F.CURED) && e.wk > 0;
+          if (stripping) drawForm(e, 'slab', e.wk, true);
+          else if (formOn) drawForm(e, 'slab', 1, false);
+          else if (formStage) drawForm(e, 'slab', e.wk, false);
           if ((e.st & F.REBAR || (e.st & F.FORM && e.wk > 0 && !(e.st & F.CONC))) && !(e.st & F.CONC && e.fill >= 1)) {
             drawRebar(e, 'slab', e.st & F.REBAR ? 1 : e.wk);
           }

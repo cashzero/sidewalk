@@ -35,6 +35,22 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #d8e4ea; fon
 .prog { width: 90px; height: 4px; background: rgba(255,255,255,0.1); border-radius: 2px; margin-top: 3px; overflow: hidden; }
 .prog > b { display: block; height: 100%; background: var(--acc); }
 #top .spacer { flex: 1; }
+#top .ts { display: contents; }
+/* display options (floor cutaway, passability grid, zones, waypoints) */
+#top .view { display: flex; align-items: center; gap: 6px; margin-left: 12px; padding-left: 12px; border-left: 1px solid var(--line); white-space: nowrap; }
+#top .view .vk { font-size: 10px; color: var(--fg3); letter-spacing: 0.06em; }
+#top .view .vsel { display: flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--fg2); cursor: pointer; }
+#top .view select { padding: 2px 4px; font-size: 11.5px; }
+#top .view .vchip { height: 24px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--line); background: rgba(255,255,255,0.05); color: var(--fg2); cursor: pointer; font: inherit; font-size: 11.5px; }
+#top .view .vchip.on { background: var(--acc); color: #1c1c1c; border-color: transparent; font-weight: 700; }
+#legend { position: absolute; top: 62px; left: 64px; max-width: 300px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); backdrop-filter: blur(8px); padding: 8px 10px; font-size: 11.5px; display: none; pointer-events: none; }
+#legend h5 { margin: 8px 0 4px; font-size: 11px; color: var(--fg3); font-weight: 500; letter-spacing: 0.04em; }
+#legend h5:first-child { margin-top: 0; }
+#legend .li { display: flex; align-items: center; gap: 7px; line-height: 1.65; }
+#legend .sw { width: 12px; height: 12px; border-radius: 3px; flex: none; border: 1px solid rgba(255,255,255,0.25); }
+#legend .ln { width: 16px; height: 4px; border-radius: 2px; flex: none; }
+#legend .dt { width: 8px; height: 8px; border-radius: 50%; flex: none; margin: 0 4px; box-shadow: 0 0 0 2px #0b1220; }
+#legend .tip { color: var(--fg2); }
 #top .mats { display: flex; gap: 10px; }
 #top .mat { display: flex; flex-direction: column; align-items: center; }
 #top .mat .k { font-size: 10px; color: var(--fg3); }
@@ -129,7 +145,7 @@ table.t td.n { text-align: right; }
 #obsbar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: none; gap: 6px; background: rgba(20,24,30,0.7); padding: 6px; border-radius: 10px; backdrop-filter: blur(8px); pointer-events: auto; opacity: 0.25; transition: opacity 0.3s; }
 #obsbar:hover { opacity: 1; }
 #ui.observer #obsbar { display: flex; }
-#ui.observer #top, #ui.observer #tools, #ui.observer #panel, #ui.observer #bottom, #ui.observer #time { display: none; }
+#ui.observer #top, #ui.observer #tools, #ui.observer #panel, #ui.observer #bottom, #ui.observer #time, #ui.observer #legend { display: none; }
 #ui.hidden > *:not(#obsbar) { display: none !important; }
 #toast { position: absolute; left: 50%; top: 66px; transform: translateX(-50%); background: rgba(20,24,30,0.9); border: 1px solid var(--line); padding: 7px 14px; border-radius: 8px; opacity: 0; transition: opacity 0.3s; pointer-events: none; }
 #toast.on { opacity: 1; }
@@ -138,12 +154,15 @@ table.t td.n { text-align: right; }
 #hovertip .bad { color: #ff8a7a; }
 #label { position: absolute; pointer-events: none; background: rgba(20,24,30,0.85); border: 1px solid rgba(56,214,255,0.5); padding: 3px 8px; border-radius: 5px; font-size: 11.5px; white-space: nowrap; transform: translate(-50%, -130%); display: none; }
 
+/* the top bar also carries the display options: drop the secondary stats first, then the stock row */
+@media (max-width: 1200px) { #top .stat.opt { display: none; } }
+@media (max-width: 1080px) { #top .mats { display: none; } }
 @media (max-width: 900px) {
   #panel { width: calc(100% - 74px); max-height: 40%; }
   #bottom { right: 10px; grid-template-columns: 1fr; height: 96px; bottom: 136px; }
   #bottom #events { display: none; }
   #time { width: calc(100% - 74px); }
-  #top .mats, #top .stat.opt { display: none; }
+  #top .mats, #top .stat.opt, #top .view .vk { display: none; }
 }
 
 /* roster rows (people / machines) */

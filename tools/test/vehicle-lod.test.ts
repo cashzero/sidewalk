@@ -6,6 +6,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { chooseVehicleLod } from '../../src/render/models/vehicleAsset.ts';
 import { bindExcavatorAsset } from '../../src/render/models/excavatorAsset.ts';
+import { BUCKET_MOUTH } from '../../src/render/models/excavatorBucket.ts';
 import { bindFlatbedAsset, FLATBED_GATE_NAMES } from '../../src/render/models/flatbedAsset.ts';
 import { bindConcretePumpAsset } from '../../src/render/models/concretePumpAsset.ts';
 import { bindMobileCraneAsset } from '../../src/render/models/mobileCraneAsset.ts';
@@ -62,7 +63,7 @@ test('excavator LODs share simulated mouth, linkage, track contact and movement'
     for (const asset of models) {
       const slew = 0.65;
       asset.pose(0, slew, boom, stick, curl);
-      const local = new Vector3(0, -1.05, 0.62).applyAxisAngle(new Vector3(1, 0, 0), curl - 0.60);
+      const local = new Vector3(...BUCKET_MOUTH).applyAxisAngle(new Vector3(1, 0, 0), curl - 0.60);
       local.z += 2.9;
       local.applyAxisAngle(new Vector3(1, 0, 0), -stick).add(new Vector3(0, 0, 5.7));
       local.applyAxisAngle(new Vector3(1, 0, 0), -boom).add(new Vector3(-0.15, 0.65, 0.9));

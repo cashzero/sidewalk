@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { M, mat, box, cyl, grp, bakeGrime, PAL, profileGeo, boxGeo, freeze, flattenStatic, ScreenRope } from '../kit.ts';
+import { M, mat, box, cyl, grp, bakeGrime, PAL, TEX, profileGeo, boxGeo, freeze, flattenStatic, ScreenRope, dedupeMaterial } from '../kit.ts';
 import type { World } from '../../sim/world.ts';
-import type { PumpTruck } from '../../sim/agents/trucks.ts';
+import type { CityCar, PumpTruck } from '../../sim/agents/trucks.ts';
 import { pumpPipeline } from './pumpPipeline.ts';
 import type { Entity } from '../../sim/entity.ts';
 import { PUMP_L, PUMP_OUTLET_DROP, type Mixer } from '../../sim/agents/trucks.ts';
@@ -11,16 +11,18 @@ import { BED, UNIT_GEOM, bedUnit, padUnit } from '../../sim/cargo.ts';
 import { mobileCraneAsset, mobileCraneOutriggers } from './mobileCraneAsset.ts';
 import { concretePumpAsset, pumpHoseExtend, pumpSupportPose } from './concretePumpAsset.ts';
 import { flatbedAsset, flatbedGateAngle } from './flatbedAsset.ts';
-import { vehicleLodInstance, type VehicleDetail } from './vehicleAsset.ts';
+import { vehicleLodInstance, type VehicleDetail, type VehicleLod } from './vehicleAsset.ts';
 import { mixerWash } from './mixerWash.ts';
 import { MIXER_CHUTE, mixerAsset, poseMixerChute } from './mixerAsset.ts';
 import { truckTieDowns } from './truckTieDowns.ts';
 import { cargoSlings } from './cargoSling.ts';
 import { DUMP_BED, DUMP_WHEELS, dumpTruckAsset, poseDumpBody, type DumpBodyRig } from './dumpTruckAsset.ts';
+import { cityTrafficAsset } from './cityTrafficAsset.ts';
 
 export interface Model {
   root: THREE.Group;
   update(e: Entity, a: number, time: number, night: number): void;
+  dispose?: () => void;
   hook?: () => THREE.Vector3 | null;
   /** World position of a bucket's mouth (where poured material leaves it). */
   mouth?: () => THREE.Vector3;
@@ -135,16 +137,16 @@ function chassis(len: number, w: number, y: number) {
 function tailLights(g: THREE.Object3D, w: number, y: number, z: number) {
   for (const s of [-1, 1]) g.add(box(0.28, 0.14, 0.05, M().tail, { x: s * (w / 2 - 0.25), y, z, name: 'tail' }));
 }
-interface WheelSlot { x: number; y: number; z: number; steer: boolean; sx: number }
+interface WheelSlot { x: number; y: number; z: number; steer: boolean; sx: number; flipped?: boolean }
 interface TruckRig { root: THREE.Group; wheels: THREE.Object3D[]; steer: THREE.Object3D[]; inst?: THREE.InstancedMesh; slots?: WheelSlot[] }
 /** All wheels of a vehicle are one InstancedMesh (one draw call), posed per frame. */
-function truckRig(axles: readonly { z: number; steer?: boolean; dual?: boolean; tyreOffsets?: readonly number[] }[], r: number, track: number): TruckRig {
+function truckRig(axles: readonly { z: number; steer?: boolean; dual?: boolean; tyreOffsets?: readonly number[] }[], r: number, track: number, width = 0.38): TruckRig {
   const root = new THREE.Group();
   const slots: WheelSlot[] = [];
-  for (const ax of axles) for (const s of [-1, 1]) for (const x of ax.tyreOffsets ?? [track]) {
+  for (const ax of axles) for (const s of track ? [-1, 1] : [1]) for (const x of ax.tyreOffsets ?? [track]) {
     slots.push({ x: s * x, y: r, z: ax.z, steer: !!ax.steer, sx: ax.dual ? 0.55 / 0.38 : 1 });
   }
-  const proto = wheel(r, 0.38).children[0] as THREE.Mesh;
+  const proto = wheel(r, width).children[0] as THREE.Mesh;
   const inst = new THREE.InstancedMesh(proto.geometry, proto.material, slots.length);
   inst.castShadow = true; inst.receiveShadow = true; inst.frustumCulled = false; inst.name = 'wheels';
   root.add(inst);
@@ -156,7 +158,9 @@ const _wm = new THREE.Matrix4(), _wq = new THREE.Quaternion(), _we = new THREE.E
 function poseWheels(rig: TruckRig, rot: number, steer: number) {
   if (!rig.inst || !rig.slots) return;
   rig.slots.forEach((sl, i) => {
-    _we.set(rot, sl.steer ? steer : 0, 0); _wq.setFromEuler(_we);
+    const turn = sl.steer ? steer : 0;
+    _we.set(sl.flipped ? -rot : rot, turn + (sl.flipped ? Math.PI : 0), 0);
+    _wq.setFromEuler(_we);
     _wv.set(sl.x, sl.y, sl.z); _ws.set(sl.sx, 1, 1);
     _wm.compose(_wv, _wq, _ws); rig.inst!.setMatrixAt(i, _wm);
   });
@@ -445,8 +449,8 @@ export function loadMesh(code: number, units: number): THREE.Group {
 }
 const cargoMats = () => ({
   rebar: mat({ color: PAL.rebar, rough: 0.7, metal: 0.4 }),
-  form: mat({ color: PAL.formwork, rough: 0.6 }),
-  ply: mat({ color: PAL.plywood, rough: 0.8 }),
+  form: mat({ color: PAL.formwork, rough: 0.65, map: typeof document !== 'undefined' ? TEX.formwork() : null }),
+  ply: mat({ color: PAL.plywood, rough: 0.78, map: typeof document !== 'undefined' ? TEX.deckPlywood() : null }),
   facade: mat({ color: 0xe9e6df, rough: 0.6 }),
   crate: mat({ color: 0x3a74c8, rough: 0.6 }),
   block: mat({ color: 0xb9b5ae, rough: 0.9 }),
@@ -830,37 +834,93 @@ export function mobileCraneModel(detail: () => VehicleDetail = () => 0): Model {
 
 // ================================================================== city cars
 const CAR_COLORS = [0xe9e9e6, 0x2b2d31, 0x9aa3ad, 0xb8342b, 0x2e5fa8, 0xd8c9a3, 0x4b6b4a, 0xf0c419];
-export function carModel(variant: number, color: number): Model {
-  const mm = M();
-  const paint = mat({ color: variant === 2 ? 0xf2c218 : CAR_COLORS[color % CAR_COLORS.length], rough: 0.3, metal: 0.35, vc: true });
+const CITY_FALLBACK = {
+  dark: mat({ color: PAL.dark }),
+  glass: mat({ color: PAL.glass, rough: .17 }),
+  white: mat({ color: PAL.white }),
+  steel: mat({ color: PAL.steel }),
+  lightOn: mat({ color: 0xfff8e0, emissive: 0xffeed3, ei: 0 }),
+  tail: mat({ color: 0xA22424, emissive: 0xe12725, ei: 0 }),
+};
+
+export function carModel(variant: number, color: number, detail: () => VehicleDetail = () => 0,
+  load: (level: VehicleLod) => ReturnType<typeof cityTrafficAsset> = (level) => cityTrafficAsset(variant, level)): Model {
+  const mm = CITY_FALLBACK;
+  const tint = variant === 2 ? 0xf2c218 : variant === 4 ? 0x4c947a : (CAR_COLORS[color % CAR_COLORS.length] ?? CAR_COLORS[0]);
+  const paint = dedupeMaterial(mat({ color: tint, rough: 0.3, metal: 0.35 }));
   let rig: TruckRig;
   const root = new THREE.Group();
   if (variant === 4) { // bus
-    rig = truckRig([{ z: 3.6, steer: true }, { z: -3.0, dual: true }], 0.5, 1.0);
-    root.add(rig.root);
-    const busPaint = mat({ color: 0x2d8a5a, rough: 0.35, metal: 0.2, vc: true });
-    rig.root.add(box(2.5, 2.7, 10.5, busPaint, { y: 1.85, r: 0.15 }));
+    rig = truckRig([{ z: 3.6, steer: true }, { z: -3.0, tyreOffsets: [0.79, 1.08] }], 0.5, 1.08, 0.245);
+    rig.root.add(box(2.5, 2.7, 10.5, paint, { y: 1.85, r: 0.15 }));
     rig.root.add(box(2.52, 1.0, 9.6, mm.glass, { y: 2.35, z: -0.2 }));
     rig.root.add(box(2.3, 1.2, 0.05, mm.glass, { y: 2.2, z: 5.26 }));
     rig.root.add(box(2.4, 0.1, 6, mm.white, { y: 3.25, z: 0 }));
   } else if (variant === 3) { // van
-    rig = truckRig([{ z: 1.7, steer: true }, { z: -1.6 }], 0.36, 0.85);
-    root.add(rig.root);
+    rig = truckRig([{ z: 1.6, steer: true }, { z: -1.58 }], 0.36, 0.79, 0.23);
     rig.root.add(box(1.9, 1.9, 4.9, paint, { y: 1.25, r: 0.18 }));
     rig.root.add(box(1.7, 0.6, 0.05, mm.glass, { y: 1.65, z: 2.44, rx: -0.25 }));
     for (const s of [-1, 1]) rig.root.add(box(0.04, 0.55, 1.2, mm.glass, { x: s * 0.96, y: 1.6, z: 1.5 }));
+  } else if (variant === 5) { // motorcycle
+    rig = truckRig([{ z: .74, steer: true }, { z: -.74 }], .30, 0, .145);
+    rig.root.add(box(.39, .34, 1.20, paint, { y: .7, r: .08 }));
+    rig.root.add(box(.32, .13, .62, mm.dark, { y: .95, z: -.29 }));
+    rig.root.add(box(.35, .46, .26, mm.dark, { y: 1.21, z: -.23, rx: .24, r: .06 }));
+    rig.root.add(box(.24, .26, .24, mm.white, { y: 1.52, z: -.16, r: .064 }));
+    rig.root.add(box(.25, .12, .08, mm.lightOn, { y: 1.03, z: .57, name: 'headlight' }));
+    rig.root.add(box(.24, .07, .035, mm.tail, { y: .8, z: -.70, name: 'tail' }));
+    for (const x of [-.11, .11]) rig.root.add(box(.06, .64, .07, mm.steel, { x, y: .62, z: .61, rx: -.43 }));
   } else {
-    rig = truckRig([{ z: 1.35, steer: true }, { z: -1.35 }], 0.33, 0.8);
-    root.add(rig.root);
     const tall = variant === 1;
+    rig = truckRig([{ z: tall ? 1.37 : 1.35, steer: true }, { z: tall ? -1.34 : -1.35 }],
+      tall ? .36 : .33, tall ? .79 : .77, tall ? .248 : .215);
     rig.root.add(box(1.85, tall ? 0.85 : 0.7, 4.4, paint, { y: tall ? 0.85 : 0.72, r: 0.2 }));
     rig.root.add(box(1.6, tall ? 0.7 : 0.55, tall ? 2.6 : 2.2, paint, { y: tall ? 1.6 : 1.33, z: -0.25, r: 0.18 }));
     rig.root.add(box(1.62, tall ? 0.55 : 0.45, tall ? 2.3 : 1.9, mm.glass, { y: tall ? 1.6 : 1.34, z: -0.25 }));
     if (variant === 2) rig.root.add(box(0.5, 0.18, 0.25, mm.white, { y: 1.68, z: -0.2, name: 'beacon' }));
   }
-  for (const s of [-1, 1]) rig.root.add(box(0.3, 0.12, 0.05, mm.lightOn, { x: s * 0.6, y: 0.75, z: variant === 4 ? 5.27 : variant === 3 ? 2.46 : 2.21, name: 'headlight' }));
-  tailLights(rig.root, variant === 4 ? 2.3 : 1.7, 0.85, variant === 4 ? -5.27 : variant === 3 ? -2.46 : -2.21);
-  bakeGrime(root, 1.2, 0.18, color + 1); freeze(root);
-  return { root, update(e, a, _t, night) { applyWheels(rig, e, a); lights(root, night, e.speed < 0.3 && e.speed > 0.01); } };
+  if (variant !== 5) {
+    const end = variant === 4 ? 5.27 : variant === 3 ? 2.46 : 2.21;
+    for (const s of [-1, 1]) {
+      rig.root.add(box(.30, .12, .05, mm.lightOn, { x: s * .6, y: .75, z: end, name: 'headlight' }));
+      rig.root.add(box(.28, .14, .05, mm.tail, { x: s * (variant === 4 ? .9 : .6), y: .85, z: -end, name: 'tail' }));
+    }
+  }
+  const fallback = rig.root, wheels = rig.inst!;
+  const original = { wheel: { geometry: wheels.geometry, material: wheels.material }, slots: rig.slots! };
+  root.add(fallback, wheels);
+  const loaded = new Set<NonNullable<ReturnType<typeof cityTrafficAsset>>>();
+  const next = vehicleLodInstance(load, (asset) => {
+    loaded.add(asset);
+    asset.paint.color.setHex(tint);
+    asset.root.traverse((part) => { part.userData.pickRoot = root; });
+  });
+  let mounted: ReturnType<typeof cityTrafficAsset>;
+  return { root, update(e, a, _t, night) {
+    const asset = next(detail());
+    if (asset !== mounted) {
+      (mounted?.root ?? fallback).removeFromParent();
+      root.add(asset?.root ?? fallback);
+      mounted = asset;
+      const current = asset ?? original;
+      wheels.geometry = current.wheel.geometry;
+      wheels.material = current.wheel.material;
+      wheels.boundingBox = null;
+      wheels.boundingSphere = null;
+      rig.slots = current.slots;
+    }
+    const steer = lj(e, 1, a);
+    const radius = rig.slots![0].y;
+    poseWheels(rig, lj(e, 0, a) * (((e as CityCar).wheelR ?? .33) / radius), steer);
+    const braking = lj(e, 4, a) >= .5;
+    if (asset) asset.pose(steer, night, braking);
+    else lights(fallback, night, braking);
+  }, dispose() {
+    for (const asset of loaded) asset.dispose();
+    fallback.traverse((part) => {
+      if (part instanceof THREE.Mesh && part.userData.own) (part.material as THREE.Material).dispose();
+    });
+    wheels.dispose();
+  } };
 }
 export { boxGeo, grp, profileGeo };

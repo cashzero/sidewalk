@@ -2,8 +2,9 @@
 import * as THREE from 'three';
 import type { World } from '../sim/world.ts';
 import type { Worker } from '../sim/agents/worker.ts';
-import { mat, merge } from './kit.ts';
-import type { Trade } from '../sim/config.ts';
+import { mat, merge, PAL, TEX } from './kit.ts';
+import { workerBodyGeometries, workerLod, workerScreenHeight, workerVestMap, type WorkerGeometries, type WorkerLod } from './models/worker.ts';
+import { MATERIALS, type Material, type Trade } from '../sim/config.ts';
 
 const MAX = 160;
 /** Distance covered by one full gait cycle (two steps), m. */
@@ -12,7 +13,7 @@ const HAT: Record<Trade, number> = { laborer: 0xf2c22b, rebar: 0xf08a24, carpent
 const VEST: Record<Trade, number> = { laborer: 0xf3e33a, rebar: 0xf47a1f, carpenter: 0xf47a1f, concrete: 0xc7f03a, facade: 0xf3e33a, mep: 0xc7f03a };
 const SKIN = [0xe0b48f, 0xc99a74, 0xa87652, 0xd6a882];
 
-interface Part { mesh: THREE.InstancedMesh; geo: THREE.BufferGeometry }
+interface Part { mesh: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>; geos: WorkerGeometries }
 /**
  * A-frame step ladder, 2 m, facing +z (towards the work): the fixer stands at the origin on one of the steps (every
  * 0.3 m, top faces at the rung heights the simulation uses), the back legs reach 0.35 m towards the work.
@@ -31,8 +32,8 @@ function ladderGeo() {
     rail(s * 0.23, 0, zf, s * 0.2, H, top, 0.045, 0.028);
     rail(s * 0.23, 0, zb, s * 0.2, H - 0.04, top + 0.02, 0.035, 0.025);
   }
-  // steps: top faces at 0.3 .. 1.8 m; the top cap above the last rung
-  for (let k = 1; k <= 6; k++) { const y = k * 0.3, zz = zf + (top - zf) * (y / H); g.push(new THREE.BoxGeometry(0.4, 0.03, 0.09).translate(0, y - 0.015, zz - 0.01)); }
+  // steps: top faces at 0.3 .. 1.8 m (0.42 m wide so step ends are never coplanar with a 0.40 m torso); top cap above last rung
+  for (let k = 1; k <= 6; k++) { const y = k * 0.3, zz = zf + (top - zf) * (y / H); g.push(new THREE.BoxGeometry(0.42, 0.03, 0.09).translate(0, y - 0.015, zz - 0.01)); }
   g.push(new THREE.BoxGeometry(0.46, 0.05, 0.16).translate(0, H + 0.025, top));
   return merge(g);
 }
@@ -62,19 +63,66 @@ function breakerGeo() {
   g.push(new THREE.BoxGeometry(0.42, 0.045, 0.045).translate(0, 0.825, 0));       // T-handle
   return merge(g);
 }
+/** Carpenter's claw hammer held in right hand (local +z forward from grip). */
+function hammerGeo() {
+  const g: THREE.BufferGeometry[] = [];
+  g.push(new THREE.BoxGeometry(0.03, 0.03, 0.34).translate(0, 0, 0.16));
+  g.push(new THREE.BoxGeometry(0.042, 0.12, 0.046).translate(0, 0.025, 0.34));
+  return merge(g);
+}
+/** Wrecking / pry bar held in right hand for stripping formwork. */
+function prybarGeo() {
+  const g: THREE.BufferGeometry[] = [];
+  g.push(new THREE.BoxGeometry(0.024, 0.02, 0.60).translate(0, 0, 0.28));
+  g.push(new THREE.BoxGeometry(0.038, 0.09, 0.024).translate(0, 0.04, 0.59));
+  return merge(g);
+}
+/** Material-specific geometry carried by a worker (zero internal coplanar faces). */
+function carryGeo(m: Material): THREE.BufferGeometry {
+  const g: THREE.BufferGeometry[] = [];
+  if (m === 'rebar') {
+    for (const [ox, oy] of [[-0.022, 0], [0.022, 0], [0, 0.036]]) {
+      g.push(new THREE.CylinderGeometry(0.015, 0.015, 2.3, 6).rotateX(Math.PI / 2).translate(ox, oy, 0));
+    }
+    for (const z of [-0.55, 0.55]) g.push(new THREE.BoxGeometry(0.085, 0.075, 0.04).translate(0, 0.018, z));
+  } else if (m === 'formwork') {
+    // Framed plywood shutter panel: main sheet + perimeter edge rails + two cross stiffener battens
+    g.push(new THREE.BoxGeometry(0.036, 0.72, 1.32));
+    for (const sy of [-0.335, 0.335]) g.push(new THREE.BoxGeometry(0.032, 0.044, 1.30).translate(0.036, sy, 0));
+    for (const z of [-0.635, -0.21, 0.21, 0.635]) g.push(new THREE.BoxGeometry(0.030, 0.618, 0.044).translate(0.036, 0, z));
+  } else if (m === 'facade') {
+    // Precast facade panel section with frame lip
+    g.push(new THREE.BoxGeometry(0.07, 0.82, 1.28));
+    g.push(new THREE.BoxGeometry(0.085, 0.06, 1.24).translate(0, 0.37, 0));
+    g.push(new THREE.BoxGeometry(0.085, 0.06, 1.24).translate(0, -0.37, 0));
+  } else if (m === 'mep') {
+    // MEP equipment / conduit box with top lid
+    g.push(new THREE.BoxGeometry(0.38, 0.28, 0.46));
+    g.push(new THREE.BoxGeometry(0.41, 0.04, 0.49).translate(0, 0.165, 0));
+  } else {
+    // Stack of 4 concrete blocks with 8 mm gaps between units
+    for (const sx of [-0.105, 0.105]) for (const sy of [-0.072, 0.072]) {
+      g.push(new THREE.BoxGeometry(0.195, 0.132, 0.40).translate(sx, sy, 0));
+    }
+  }
+  return merge(g);
+}
 
 export class WorkerView {
   group = new THREE.Group();
   parts: Record<string, Part> = {};
   ids: number[] = [];
   private m = new THREE.Matrix4(); private t = new THREE.Matrix4(); private q = new THREE.Quaternion(); private e = new THREE.Euler(); private v = new THREE.Vector3(); private s = new THREE.Vector3(1, 1, 1);
-  carryMesh: THREE.InstancedMesh;
-  /** Step ladders set up by fixers for high rebar work (Worker.lad). */
+  carryMeshes: Record<Material, THREE.InstancedMesh>;
+  /** Step ladders set up by fixers / carpenters for high work (Worker.lad). */
   ladderMesh: THREE.InstancedMesh;
   /** Hand plate compactors pushed by laborers during shallow pit-bottom compaction. */
   compactorMesh: THREE.InstancedMesh;
   /** Handheld concrete breakers held by laborers chipping pile heads. */
   breakerMesh: THREE.InstancedMesh;
+  /** Handheld carpenter hammers and pry bars. */
+  hammerMesh: THREE.InstancedMesh;
+  prybarMesh: THREE.InstancedMesh;
   ring: THREE.Mesh;
   selected = 0;
   /** Hover feedback: a soft ring under the worker and a marker over the head. */
@@ -83,36 +131,41 @@ export class WorkerView {
   /** Rendered positions (x, y, z per instance) for screen-space picking. */
   private pos: number[] = [];
   sparkPoints: { x: number; y: number; z: number }[] = [];
+  private lod: WorkerLod = 2;
+  private vestMap = workerVestMap();
 
   constructor() {
-    const P = (name: string, geo: THREE.BufferGeometry, color: number, rough = 0.8) => {
-      const mesh = new THREE.InstancedMesh(geo, mat({ color: 0xffffff, rough }), MAX);
+    const P = (name: string, geos: WorkerGeometries, color: number, rough = 0.8) => {
+      const mesh = new THREE.InstancedMesh(geos[this.lod], mat({ color: 0xffffff, rough }), MAX);
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = false; mesh.count = 0;
       mesh.setColorAt(0, new THREE.Color(color));
-      this.parts[name] = { mesh, geo }; this.group.add(mesh);
+      this.parts[name] = { mesh, geos }; this.group.add(mesh);
       mesh.name = 'worker:' + name;
     };
-    const capsule = (r: number, l: number) => { const g = new THREE.CapsuleGeometry(r, l, 3, 8); g.translate(0, -l / 2 - r, 0); return g; };
-    const torso = new THREE.BoxGeometry(0.4, 0.56, 0.24); torso.translate(0, 0.28, 0);
-    P('torso', torso, 0xf47a1f, 0.7);
-    const pelvis = new THREE.BoxGeometry(0.36, 0.2, 0.22); pelvis.translate(0, -0.05, 0);
-    P('pelvis', pelvis, 0x2c3440);
-    const head = new THREE.SphereGeometry(0.115, 12, 10); head.translate(0, 0.12, 0);
-    P('head', head, 0xd6a882, 0.6);
-    const hat = new THREE.SphereGeometry(0.135, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2); hat.scale(1, 0.8, 1.08); hat.translate(0, 0.17, 0.005);
-    const brim = new THREE.CylinderGeometry(0.17, 0.17, 0.018, 14); brim.translate(0, 0.17, 0.03);
-    P('hat', hat, 0xf2c22b, 0.35); P('brim', brim, 0xf2c22b, 0.35);
-    const ua = capsule(0.055, 0.2), fa = capsule(0.048, 0.18), th = capsule(0.07, 0.3), sh = capsule(0.06, 0.3);
-    const boot = new THREE.BoxGeometry(0.12, 0.09, 0.24); boot.translate(0, -0.045, 0.04);
+    const body = workerBodyGeometries();
+    P('torso', body.torso, 0xf47a1f, 0.7);
+    P('pelvis', body.pelvis, 0x2c3440);
+    P('head', body.head, 0xd6a882, 0.6);
+    P('hat', body.hat, 0xf2c22b, 0.35);
     for (const sd of ['L', 'R']) {
-      P('uarm' + sd, ua, 0xf47a1f); P('farm' + sd, fa, 0xd6a882);
-      P('thigh' + sd, th, 0x2c3440); P('shin' + sd, sh, 0x2c3440); P('boot' + sd, boot, 0x3a2a1c);
+      P('uarm' + sd, body.upperArm, 0xf47a1f); P('farm' + sd, body.forearm, 0xd6a882);
+      P('thigh' + sd, body.thigh, 0x2c3440); P('shin' + sd, body.shin, 0x2c3440); P('boot' + sd, body.boot, 0x3a2a1c);
     }
-    const carry = new THREE.BoxGeometry(0.3, 0.2, 0.9);
-    this.carryMesh = new THREE.InstancedMesh(carry, mat({ color: 0xffffff, rough: 0.7 }), MAX);
-    this.carryMesh.castShadow = true; this.carryMesh.count = 0; this.carryMesh.frustumCulled = false; this.carryMesh.setColorAt(0, new THREE.Color(1, 1, 1));
-    this.group.add(this.carryMesh);
+    const carryMat: Record<Material, THREE.Material> = {
+      rebar: mat({ color: PAL.rebar, rough: 0.6, metal: 0.45 }),
+      formwork: mat({ color: PAL.formwork, rough: 0.68, map: TEX.formwork() }),
+      facade: mat({ color: 0xe6e2da, rough: 0.7 }),
+      mep: mat({ color: 0x3a74c8, rough: 0.55 }),
+      blocks: mat({ color: 0xb9b5ae, rough: 0.9 }),
+    };
+    this.carryMeshes = {} as Record<Material, THREE.InstancedMesh>;
+    for (const m of MATERIALS) {
+      const cm = new THREE.InstancedMesh(carryGeo(m), carryMat[m], MAX);
+      cm.castShadow = true; cm.receiveShadow = true; cm.count = 0; cm.frustumCulled = false; cm.name = 'worker:carry:' + m;
+      this.carryMeshes[m] = cm;
+      this.group.add(cm);
+    }
     this.ladderMesh = new THREE.InstancedMesh(ladderGeo(), mat({ color: 0xb9c0c6, rough: 0.45, metal: 0.6 }), 64);
     this.ladderMesh.castShadow = true; this.ladderMesh.receiveShadow = true; this.ladderMesh.count = 0; this.ladderMesh.frustumCulled = false;
     this.group.add(this.ladderMesh);
@@ -122,6 +175,12 @@ export class WorkerView {
     this.breakerMesh = new THREE.InstancedMesh(breakerGeo(), mat({ color: 0x3b444f, rough: 0.45, metal: 0.65 }), 32);
     this.breakerMesh.castShadow = true; this.breakerMesh.receiveShadow = true; this.breakerMesh.count = 0; this.breakerMesh.frustumCulled = false;
     this.group.add(this.breakerMesh);
+    this.hammerMesh = new THREE.InstancedMesh(hammerGeo(), mat({ color: 0x5c646c, rough: 0.45, metal: 0.55 }), 64);
+    this.hammerMesh.castShadow = true; this.hammerMesh.count = 0; this.hammerMesh.frustumCulled = false;
+    this.group.add(this.hammerMesh);
+    this.prybarMesh = new THREE.InstancedMesh(prybarGeo(), mat({ color: 0xb84028, rough: 0.5, metal: 0.45 }), 64);
+    this.prybarMesh.castShadow = true; this.prybarMesh.count = 0; this.prybarMesh.frustumCulled = false;
+    this.group.add(this.prybarMesh);
     this.ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.7, 32), new THREE.MeshBasicMaterial({ color: 0x2fd2ff, transparent: true, opacity: 0.9, depthTest: false }));
     this.ring.rotation.x = -Math.PI / 2; this.ring.renderOrder = 10; this.ring.visible = false;
     this.group.add(this.ring);
@@ -132,6 +191,21 @@ export class WorkerView {
     this.hoverMark = new THREE.Mesh(cone, new THREE.MeshBasicMaterial({ color: 0x2fd2ff, depthTest: false }));
     this.hoverMark.renderOrder = 11; this.hoverMark.visible = false;
     this.group.add(this.hoverRing, this.hoverMark);
+  }
+
+  setDetail(pxPerMetre: number, elevation: number, quality: 'high' | 'medium' | 'low') {
+    const lod = workerLod(workerScreenHeight(pxPerMetre, elevation), this.lod, quality);
+    if (lod === this.lod) return;
+    this.lod = lod;
+    // Orthographic projection gives the same on-screen scale to every worker.
+    for (const { mesh, geos } of Object.values(this.parts)) {
+      mesh.geometry = geos[lod];
+      mesh.boundingSphere = null;
+    }
+    this.parts.torso.mesh.material.map = lod === 0 ? this.vestMap : null;
+    this.parts.torso.mesh.material.needsUpdate = true;
+    this.parts.head.mesh.material.vertexColors = lod === 0;
+    this.parts.head.mesh.material.needsUpdate = true;
   }
 
   private put(part: string, i: number, base: THREE.Matrix4, x: number, y: number, z: number, rx: number, ry = 0, rz = 0, out?: THREE.Matrix4) {
@@ -156,8 +230,9 @@ export class WorkerView {
     this.ids.length = 0; this.pos.length = 0;
     this.sparkPoints.length = 0;
     this.hoverRing.visible = this.hoverMark.visible = false;
-    const base = new THREE.Matrix4(), torsoM = new THREE.Matrix4(), hip = new THREE.Matrix4(), tmp = new THREE.Matrix4(), tmp2 = new THREE.Matrix4();
-    let n = 0, nc = 0, nl = 0, np = 0, nb = 0;
+    const base = new THREE.Matrix4(), torsoM = new THREE.Matrix4(), hip = new THREE.Matrix4(), tmp = new THREE.Matrix4(), tmp2 = new THREE.Matrix4(), faRM = new THREE.Matrix4(), toolOff = new THREE.Matrix4(), carryOff = new THREE.Matrix4();
+    let n = 0, nl = 0, np = 0, nb = 0, nh = 0, npr = 0;
+    const nc: Record<Material, number> = { rebar: 0, formwork: 0, facade: 0, mep: 0, blocks: 0 };
     const col = new THREE.Color();
     for (const wk of ws) {
       if (n >= MAX) break;
@@ -196,7 +271,10 @@ export class WorkerView {
         knL = (Math.max(0, cs) * 0.95 + 0.08) * k; knR = (Math.max(0, -cs) * 0.95 + 0.08) * k;
         shL = -sn * 0.38 * k; shR = sn * 0.38 * k; elL = elR = -0.35;
         bob = (Math.cos(2 * g.ph) * 0.5 + 0.5) * 0.035 * k; lean = 0.06 * k;
-        if (anim === 'carry' || wk.carry) { shL = -2.6; shR = -0.3 + sn * 0.15 * k; elL = -1.6; elR = -0.3; lean = 0.02; }
+        if (anim === 'carry' || wk.carry) {
+          if (wk.carry === 'mep' || wk.carry === 'blocks') { shL = shR = -1.1; elL = elR = -0.85; lean = -0.04; }
+          else { shL = -2.35; shR = -0.25 + sn * 0.15 * k; elL = -1.45; elR = -0.3; lean = 0.02; }
+        }
         else if (anim === 'compact') { shL = shR = -1.05; elL = elR = -0.35; lean = 0.16; bob += Math.sin(ph * 10) * 0.004; }
       } else switch (anim) {
         case 'compact': shL = shR = -1.05; elL = elR = -0.35; lean = 0.16; bob = Math.sin(ph * 10) * 0.006; break;
@@ -204,7 +282,10 @@ export class WorkerView {
         case 'tie': case 'weld': crouch = 0.42; lean = 0.55; hipL = hipR = -1.4; knL = knR = 2.0; shL = shR = -1.1; elL = -0.6 + Math.sin(ph * 2) * 0.35; elR = -0.6 - Math.sin(ph * 2.3) * 0.35; headP = 0.4;
           if (anim === 'weld' && Math.sin(ph * 0.7) > -0.2) this.sparkPoints.push({ x: x + Math.sin(yaw) * 0.55, y: y + 0.35, z: z + Math.cos(yaw) * 0.55 });
           break;
-        case 'hammer': case 'pry': lean = 0.15; shR = -2.2 + Math.max(0, Math.sin(ph * 1.6)) * 1.6; elR = -0.5; shL = -0.8; elL = -0.8; break;
+        case 'hammer': lean = 0.15; shR = -2.2 + Math.max(0, Math.sin(ph * 1.6)) * 1.6; elR = -0.5; shL = -0.8; elL = -0.8; break;
+        case 'hammerHigh': lean = -0.06; shR = -2.75 + Math.max(0, Math.sin(ph * 1.6)) * 0.65; elR = -0.35; shL = -2.35; elL = -0.3; headP = -0.38; break;
+        case 'pry': lean = 0.18; shR = -1.75 + Math.sin(ph * 1.5) * 0.55; elR = -0.55; shL = -1.1; elL = -0.65; break;
+        case 'pryHigh': lean = -0.08; shR = -2.55 + Math.sin(ph * 1.4) * 0.45; elR = -0.45; shL = -2.25; elL = -0.4; headP = -0.35; break;
         // tying at chest height, standing (column hoops, wall bars; also on a step ladder)
         case 'tieMid': lean = 0.12; shL = shR = -1.25; elL = -0.75 + Math.sin(ph * 2) * 0.3; elR = -0.75 - Math.sin(ph * 2.3) * 0.3; headP = 0.15; break;
         case 'drill': shL = shR = -1.5; elL = elR = -0.5; lean = 0.1; headP = -0.2; bob = Math.sin(ph * 6) * 0.004; break;
@@ -218,6 +299,10 @@ export class WorkerView {
         case 'sit': crouch = 0.45; hipL = hipR = -1.5; knL = knR = 1.5; shL = shR = -0.4; elL = elR = -0.9; break;
         case 'sweep': lean = 0.25; shL = shR = -0.9 + Math.sin(ph * 1.1) * 0.5; elL = elR = -0.4; break;
         case 'climb': { const s = Math.sin(ph * 1.3); hipL = -0.6 + s * 0.5; hipR = -0.6 - s * 0.5; knL = 0.9 - s * 0.4; knR = 0.9 + s * 0.4; shL = -0.5 + s * 0.3; shR = -0.5 - s * 0.3; break; }
+        case 'carry':
+          if (wk.carry === 'mep' || wk.carry === 'blocks') { shL = shR = -1.1; elL = elR = -0.85; lean = -0.04; }
+          else { shL = -2.35; shR = -0.25; elL = -1.45; elR = -0.3; lean = 0.02; }
+          break;
         default: { const s = Math.sin(time * 0.6 + wk.id); shL = 0.05 + s * 0.04; shR = -0.05 - s * 0.04; headP = Math.sin(time * 0.3 + wk.id * 3) * 0.15; }
       }
       base.makeRotationY(yaw).setPosition(x, y + 0.02 - crouch + bob, z);
@@ -226,15 +311,15 @@ export class WorkerView {
       for (const [sd, side, hp, kn] of [['L', 1, hipL, knL], ['R', -1, hipR, knR]] as const) {
         const th = this.put('thigh' + sd, i, hip, side * 0.1, -0.05, 0, hp, 0, 0, tmp);
         const sh = this.put('shin' + sd, i, th, 0, -0.44, 0, kn, 0, 0, tmp2);
-        this.put('boot' + sd, i, sh, 0, -0.42, 0, -hp - kn, 0, 0);
+        this.put('boot' + sd, i, sh, 0, -0.4, 0, -hp - kn, 0, 0);
       }
       // torso, head, arms
       this.put('torso', i, hip, 0, 0.05, 0, lean, 0, 0, torsoM);
       const hd = this.put('head', i, torsoM, 0, 0.58, 0, headP, 0, 0, tmp);
-      this.put('hat', i, hd, 0, 0, 0, 0); this.put('brim', i, hd, 0, 0, 0, 0);
+      this.put('hat', i, hd, 0, 0, 0, 0);
       for (const [sd, side, sv, el, out] of [['L', 1, shL, elL, armOutL], ['R', -1, shR, elR, armOutR]] as const) {
-        const uaM = this.put('uarm' + sd, i, torsoM, side * 0.25, 0.5, 0, sv, 0, side * out, tmp);
-        this.put('farm' + sd, i, uaM, 0, -0.3, 0, el, 0, 0);
+        const uaM = this.put('uarm' + sd, i, torsoM, side * 0.22, 0.5, 0, sv, 0, side * out, tmp);
+        this.put('farm' + sd, i, uaM, 0, -0.3, 0, el, 0, 0, sd === 'R' ? faRM : undefined);
       }
       // colours
       const tr = wk.trade;
@@ -242,7 +327,6 @@ export class WorkerView {
       const pants = [0x2c3440, 0x3b3f45, 0x4a4234][wk.id % 3];
       this.parts.torso.mesh.setColorAt(i, col.setHex(VEST[tr]));
       this.parts.hat.mesh.setColorAt(i, col.setHex(HAT[tr]));
-      this.parts.brim.mesh.setColorAt(i, col.setHex(HAT[tr]));
       this.parts.head.mesh.setColorAt(i, col.setHex(skin));
       this.parts.pelvis.mesh.setColorAt(i, col.setHex(pants));
       for (const sd of ['L', 'R']) {
@@ -253,11 +337,16 @@ export class WorkerView {
         this.parts['boot' + sd].mesh.setColorAt(i, col.setHex(0x3a2a1c));
       }
       if (wk.carry) {
-        const cm = new THREE.Matrix4().makeRotationY(0).setPosition(0.12, 0.62, 0.05);
-        const m2 = new THREE.Matrix4().multiplyMatrices(torsoM, cm);
-        this.carryMesh.setMatrixAt(nc, m2);
-        this.carryMesh.setColorAt(nc, col.setHex(({ rebar: 0x8a4f32, formwork: 0xcf5a30, facade: 0xe9e6df, mep: 0x3a74c8, blocks: 0xb9b5ae } as Record<string, number>)[wk.carry] ?? 0xffffff));
-        nc++;
+        const cm = wk.carry as Material;
+        const mesh = this.carryMeshes[cm];
+        if (mesh && nc[cm] < MAX) {
+          if (cm === 'rebar') carryOff.makeRotationX(0.06).setPosition(0.24, 0.61, 0.12);
+          else if (cm === 'formwork') carryOff.makeRotationX(0.05).setPosition(0.30, 0.42, 0.10);
+          else if (cm === 'facade') carryOff.makeRotationX(0.04).setPosition(0.31, 0.44, 0.08);
+          else carryOff.makeRotationY(0).setPosition(0, 0.28, 0.38);
+          tmp.multiplyMatrices(torsoM, carryOff);
+          mesh.setMatrixAt(nc[cm]++, tmp);
+        }
       }
       if (wk.lad && nl < this.ladderMesh.instanceMatrix.count) this.ladderMesh.setMatrixAt(nl++, new THREE.Matrix4().makeRotationY(wk.ladYaw).setPosition(wk.ladX, wk.ladY, wk.ladZ));
       if (anim === 'compact' && np < this.compactorMesh.instanceMatrix.count) {
@@ -268,13 +357,25 @@ export class WorkerView {
         const vib = Math.abs(Math.sin(ph * 16)) * 0.03;
         this.breakerMesh.setMatrixAt(nb++, new THREE.Matrix4().makeRotationY(yaw).setPosition(x + Math.sin(yaw) * 0.42, y + vib, z + Math.cos(yaw) * 0.42));
       }
+      if ((anim === 'hammer' || anim === 'hammerHigh') && nh < this.hammerMesh.instanceMatrix.count) {
+        toolOff.makeRotationX(Math.PI * 0.65).setPosition(0, -0.26, -0.02);
+        tmp.multiplyMatrices(faRM, toolOff);
+        this.hammerMesh.setMatrixAt(nh++, tmp);
+      }
+      if ((anim === 'pry' || anim === 'pryHigh') && npr < this.prybarMesh.instanceMatrix.count) {
+        toolOff.makeRotationX(Math.PI * 0.65).setPosition(0, -0.26, -0.02);
+        tmp.multiplyMatrices(faRM, toolOff);
+        this.prybarMesh.setMatrixAt(npr++, tmp);
+      }
       if (wk.id === this.selected) { this.ring.visible = true; this.ring.position.set(x, y + 0.05, z); }
     }
     for (const k in this.parts) { const p = this.parts[k].mesh; p.count = n; p.instanceMatrix.needsUpdate = true; if (p.instanceColor) p.instanceColor.needsUpdate = true; }
     this.ladderMesh.count = nl; this.ladderMesh.instanceMatrix.needsUpdate = true;
     this.compactorMesh.count = np; this.compactorMesh.instanceMatrix.needsUpdate = true;
     this.breakerMesh.count = nb; this.breakerMesh.instanceMatrix.needsUpdate = true;
-    this.carryMesh.count = nc; this.carryMesh.instanceMatrix.needsUpdate = true; if (this.carryMesh.instanceColor) this.carryMesh.instanceColor.needsUpdate = true;
+    this.hammerMesh.count = nh; this.hammerMesh.instanceMatrix.needsUpdate = true;
+    this.prybarMesh.count = npr; this.prybarMesh.instanceMatrix.needsUpdate = true;
+    for (const m of MATERIALS) { this.carryMeshes[m].count = nc[m]; this.carryMeshes[m].instanceMatrix.needsUpdate = true; }
     if (!ws.some((x) => x.id === this.selected)) this.ring.visible = false;
   }
   pick(instanceId: number): number { return this.ids[instanceId] ?? 0; }

@@ -14,7 +14,9 @@ import type { World } from '../../src/sim/world.ts';
 
 const H = Number(process.argv.find((a) => /^\d+(\.\d+)?$/.test(a)) ?? 55);
 const LOG = process.argv.includes('--log');
-const w = greenfield();
+const trucksArg = process.argv.find((a) => a.startsWith('--trucks='));
+const N_TRUCKS = trucksArg ? Math.max(1, Number(trucksArg.slice('--trucks='.length))) : undefined;
+const w = greenfield(N_TRUCKS ? { fleet: { dumpTruck: N_TRUCKS } } : {});
 type R = { x0: number; z0: number; x1: number; z1: number };
 const ins = (r: R, x: number, z: number, m = 0) => x >= r.x0 - m && x <= r.x1 + m && z >= r.z0 - m && z <= r.z1 + m;
 const EARTH = new Set(['dumpTruck', 'excavator', 'bulldozer', 'loader', 'roller']);

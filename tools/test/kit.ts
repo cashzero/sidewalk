@@ -7,6 +7,7 @@ import { newGame, baseSite, addInfrastructure, placeMachine, addWorker, fillPads
 import { WPS, type WPKind } from '../../src/sim/building.ts';
 import { ITEM_FLAG } from '../../src/sim/construction.ts';
 import { MAP, SIM_DT, TS, type Trade } from '../../src/sim/config.ts';
+import { zoneById } from '../../src/sim/layout.ts';
 import type { Task } from '../../src/sim/tasks.ts';
 import { Excavator, DumpTruck, Loader, Bulldozer, Roller } from '../../src/sim/agents/earthmovers.ts';
 import { PumpTruck, Forklift } from '../../src/sim/agents/trucks.ts';
@@ -93,6 +94,11 @@ function invariants(w: World, out: Set<string>) {
       const t = w.tasks.get(e.taskId);
       if (!t) bad(`${e.kind} #${e.id} holds missing task ${e.taskId}`);
       else if (t.agent !== e.id) bad(`task ${t.id} (${t.type}) agent ${t.agent} ≠ holder ${e.kind} #${e.id}`);
+      else if (e.kind === 'dumpTruck' && (e as { phase?: string }).phase === 'loading' && t.d.src === 'pit') {
+        const pit = w.earth.pits[t.d.pit];
+        if (pit && zoneById.get(pit.zone)?.lane && !(e as { held?: string[] }).held?.includes('slot:' + t.d.exc))
+          bad(`${e.name} loading at pit ${t.d.pit} without holding slot:${t.d.exc}`);
+      }
     }
   }
   for (const t of w.tasks.list()) {

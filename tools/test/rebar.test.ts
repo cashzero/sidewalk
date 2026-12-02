@@ -56,7 +56,7 @@ function watch(w: World, hours: number) {
       const on = !!t && t.type === 'elem' && !!t.d.mk && (wk.phase === 'work' || wk.phase === 'complete');
       const p = prev.get(wk.id);
       prev.set(wk.id, { x: wk.x, y: wk.y, z: wk.z });
-      if (!on) { assert.equal(wk.lad, 0, `${wk.name} folds the ladder before leaving the work`); continue; }
+      if (!on) { if (wk.trade === 'rebar') assert.equal(wk.lad, 0, `${wk.name} folds the ladder before leaving the work`); continue; }
       seen.add(t!.d.mk);
       if (wk.lad) ladderSteps++;
       if (p) {

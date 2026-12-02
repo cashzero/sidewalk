@@ -363,6 +363,8 @@ export class Logistics {
     w.tasks.cancel(w, t);
   }
   unreserve(w: World, t: Task) {
+    if (t.d.unreserved) return;
+    t.d.unreserved = true;
     if (t.type === 'lift' || t.type === 'transfer') {
       const from = t.type === 'lift' ? (t.d.from.type === 'store' ? w.inv.stores[t.d.from.id] : null) : w.inv.stores[t.d.from];
       const to = t.type === 'lift' ? w.inv.stores[t.d.to.id] : w.inv.stores[t.d.to];
@@ -497,7 +499,24 @@ export class Logistics {
   /** Send a vehicle to a parking bay, which is assigned to it before it sets off (so it never
    *  arrives to find the bay taken and waits on the road). No free bay: with `fallback`, the edge of
    *  the stockpile area; without, nothing is planned and false is returned (the caller decides). */
-  parkVehicle(v: Vehicle, leaveStock = false, fallback = true): boolean {
+  /** Park an idle concrete pump at pumpA (away from R4/pit haul routes) instead of taking dump-truck
+   *  parking bays or the stockpile; extra pumps fall back to other free pump stations. */
+  parkPump(v: Vehicle): boolean {
+    const w = this.w!;
+    if (v.zoneId === 'pumpA') return true;
+    const safe = (id: string) => id === 'pumpA' || !!w.earth.pits[id.slice(4)]?.done;
+    for (const p of ['pumpA', 'pumpD', 'pumpB', 'pumpC']) {
+      if (!safe(p)) continue;
+      if (v.zoneId === p) return true;
+      const key = 'z:' + p, l = w.locks.get(key, 1);
+      if (l.holders.length || l.queue.length) continue;
+      w.locks.acquire(key, v.id); if (!v.held.includes(key)) v.held.push(key);
+      if (v.plan(w, { zone: p })) return true;
+      v.releaseLock(w, key);
+    }
+    return this.parkVehicle(v, true, false);
+  }
+  parkVehicle(v: Vehicle, leaveStock = false, _fallback = false): boolean {
     const w = this.w!;
     if (v.zoneId.startsWith('park') || (v.zoneId === 'stockpile' && !leaveStock)) return true;
     for (const p of ['park1', 'park2', 'park3']) {
@@ -507,9 +526,7 @@ export class Logistics {
       if (v.plan(w, { zone: p })) return true;
       v.releaseLock(w, key);
     }
-    if (!fallback) return false;
-    v.plan(w, { zone: 'stockpile', target: { x: 59 + (v.id % 3) * 1.5, z: 38 - (v.id % 4) * 4 } });
-    return true;
+    return false;
   }
 
   // ------------------------------------------------------------------ loader ↔ trucks

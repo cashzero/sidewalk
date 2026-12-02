@@ -68,6 +68,69 @@ export const TEX = {
     for (let y = 0; y < s; y += 3) { g.fillStyle = hash2(y, 2) > 0.5 ? '#5a3a1a' : '#ffffff'; g.fillRect(0, y, s, 1); }
     g.globalAlpha = 1;
   }),
+  /** Close-up recognizable plywood shuttering panel: wood grain, perimeter frame shadow, cross-rib lines, tie holes & light mortar wear. */
+  formwork: () => canvasTex('formwork', 512, (g, s) => {
+    noiseFill(g, s, 0.90, 0.14, 3, 43);
+    // Longitudinal wood grain streaks
+    for (let x = 0; x < s; x += 2) {
+      const a = 0.04 + hash2(x, 11, 44) * 0.10;
+      g.fillStyle = hash2(x, 12, 44) > 0.45 ? `rgba(72,38,16,${a})` : `rgba(255,235,210,${a * 0.6})`;
+      g.fillRect(x, 0, 1 + (hash2(x, 13, 44) > 0.7 ? 1 : 0), s);
+    }
+    // Subtle cement-slurry scuffs near edges (reused site shuttering look)
+    for (let k = 0; k < 48; k++) {
+      const rx = hash2(k, 1, 45) * s, ry = hash2(k, 2, 45) * s;
+      const r = 14 + hash2(k, 3, 45) * 32;
+      g.fillStyle = `rgba(215,212,205,${0.04 + hash2(k, 5, 45) * 0.07})`;
+      g.beginPath(); g.arc(rx, ry, r, 0, Math.PI * 2); g.fill();
+    }
+    // Perimeter panel framing border + inner stiffener band shadows (fillRect-only for headless canvas compatibility)
+    const bw = Math.round(s * 0.045);
+    const frameRect = (pad: number, t: number, style: string) => {
+      g.fillStyle = style;
+      g.fillRect(pad, pad, s - 2 * pad, t);
+      g.fillRect(pad, s - pad - t, s - 2 * pad, t);
+      g.fillRect(pad, pad + t, t, s - 2 * (pad + t));
+      g.fillRect(s - pad - t, pad + t, t, s - 2 * (pad + t));
+    };
+    frameRect(0, bw, 'rgba(55,26,10,0.48)');
+    frameRect(bw, 3, 'rgba(255,220,185,0.22)');
+    // Internal horizontal cross-rib seam hints + nail dot rows
+    g.fillStyle = 'rgba(65,32,12,0.16)';
+    for (const fy of [0.33, 0.67]) g.fillRect(bw, Math.round(s * fy) - 4, s - 2 * bw, 8);
+    g.fillStyle = 'rgba(42,24,14,0.55)';
+    for (const fx of [0.10, 0.50, 0.90]) for (const fy of [0.16, 0.33, 0.50, 0.67, 0.84]) {
+      g.beginPath(); g.arc(s * fx, s * fy, 3.2, 0, Math.PI * 2); g.fill();
+    }
+    // Two form-tie grommet holes with light outer rings (fill-only for headless canvas compatibility)
+    for (const fx of [0.28, 0.72]) for (const fy of [0.28, 0.72]) {
+      g.fillStyle = 'rgba(225,220,210,0.45)'; g.beginPath(); g.arc(s * fx, s * fy, 9, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(35,28,24,0.72)'; g.beginPath(); g.arc(s * fx, s * fy, 6.5, 0, Math.PI * 2); g.fill();
+    }
+  }),
+  /** Modular yellow-tan plywood deck sheet texture: wood grain, dark edge sealing, joist nail rows. */
+  deckPlywood: () => canvasTex('deckPlywood', 512, (g, s) => {
+    noiseFill(g, s, 0.91, 0.13, 3, 47);
+    for (let y = 0; y < s; y += 2) {
+      const a = 0.04 + hash2(y, 21, 48) * 0.09;
+      g.fillStyle = hash2(y, 22, 48) > 0.45 ? `rgba(92,58,24,${a})` : `rgba(255,246,225,${a * 0.65})`;
+      g.fillRect(0, y, s, 1 + (hash2(y, 23, 48) > 0.75 ? 1 : 0));
+    }
+    for (let k = 0; k < 32; k++) {
+      g.fillStyle = `rgba(218,215,208,${0.04 + hash2(k, 5, 49) * 0.06})`;
+      g.beginPath(); g.arc(hash2(k, 1, 49) * s, hash2(k, 2, 49) * s, 16 + hash2(k, 3, 49) * 28, 0, Math.PI * 2); g.fill();
+    }
+    // Sealed sheet edge trim
+    const bw = Math.round(s * 0.032);
+    g.fillStyle = 'rgba(84,48,18,0.45)';
+    g.fillRect(0, 0, s, bw); g.fillRect(0, s - bw, s, bw);
+    g.fillRect(0, bw, bw, s - 2 * bw); g.fillRect(s - bw, bw, bw, s - 2 * bw);
+    // Joist nail-line markings across sheet
+    g.fillStyle = 'rgba(65,38,16,0.42)';
+    for (const fx of [0.08, 0.36, 0.64, 0.92]) for (let k = 1; k <= 7; k++) {
+      g.beginPath(); g.arc(s * fx, (s * k) / 8, 2.5, 0, Math.PI * 2); g.fill();
+    }
+  }),
   concrete: () => canvasTex('concrete', 256, (g, s) => {
     noiseFill(g, s, 0.93, 0.14, 5, 51);
     for (let k = 0; k < 140; k++) { g.fillStyle = `rgba(80,80,80,${0.06 + hash2(k, 1) * 0.08})`; g.beginPath(); g.arc(hash2(k, 2) * s, hash2(k, 3) * s, 0.6 + hash2(k, 4) * 1.4, 0, 6.3); g.fill(); }

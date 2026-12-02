@@ -124,23 +124,35 @@ export class Vehicle extends Entity {
     if (!ch) { this.finishRoute(w); return true; }
     if (!ch.san && this.si === 0 && ch.ev.length === 0) sanitizeChunk(ch, this.x, this.z);
     const P = ch.p, n = P.length / 2;
-    // projection: nearest segment within a small look-ahead window (robust to stubs and cusps)
-    let t = 0, segLen = 0;
+    let acqS = Infinity;
+    for (const ev of ch.ev) if (ev.acq && !ev.done && ev.s < acqS) acqS = ev.s;
+    const hasPendingAcq = acqS < Infinity;
+    let s0 = 0;
+    for (let k = 0; k < this.si; k++) s0 += Math.hypot(P[k * 2 + 2] - P[k * 2], P[k * 2 + 3] - P[k * 2 + 1]);
+    // projection: nearest segment within a small look-ahead window (robust to stubs and cusps,
+    // and never jumping past an undone lock acquisition on a fold-back)
+    let t = 0, segLen = 0, cum = s0;
     {
-      let bestK = this.si, bestD = Infinity, bestT = 0, bestL = 1;
+      let bestK = this.si, bestD = Infinity, bestT = 0, bestL = 1, bestCum = s0;
+      let segCum = s0;
       for (let k = this.si; k <= Math.min(n - 2, this.si + 4); k++) {
+        if (k > this.si && segCum >= acqS - 0.05) break;
         const ax = P[k * 2], az = P[k * 2 + 1], bx = P[k * 2 + 2], bz = P[k * 2 + 3];
         const vx = bx - ax, vz = bz - az; const L = Math.hypot(vx, vz) || 1e-6;
         const tt = ((this.x - ax) * vx + (this.z - az) * vz) / (L * L);
         const tc = Math.max(0, Math.min(1, tt));
         const d = Math.hypot(this.x - (ax + vx * tc), this.z - (az + vz * tc));
-        if (d <= bestD + 0.05) { bestD = d; bestK = k; bestT = tt; bestL = L; }
+        if (d <= bestD + 0.05) { bestD = d; bestK = k; bestT = tt; bestL = L; bestCum = segCum; }
+        segCum += L;
       }
-      this.si = bestK; t = bestT; segLen = bestL;
-      if (t >= 1 && this.si < n - 2) { this.si++; const ax = P[this.si * 2], az = P[this.si * 2 + 1], bx = P[this.si * 2 + 2], bz = P[this.si * 2 + 3]; segLen = Math.hypot(bx - ax, bz - az) || 1e-6; t = ((this.x - ax) * (bx - ax) + (this.z - az) * (bz - az)) / (segLen * segLen); }
+      this.si = bestK; t = bestT; segLen = bestL; cum = bestCum;
+      if (t >= 1 && this.si < n - 2 && cum + segLen < acqS - 0.05) {
+        cum += segLen; this.si++;
+        const ax = P[this.si * 2], az = P[this.si * 2 + 1], bx = P[this.si * 2 + 2], bz = P[this.si * 2 + 3];
+        segLen = Math.hypot(bx - ax, bz - az) || 1e-6;
+        t = ((this.x - ax) * (bx - ax) + (this.z - az) * (bz - az)) / (segLen * segLen);
+      }
     }
-    let cum = 0;
-    for (let k = 0; k < this.si; k++) cum += Math.hypot(P[k * 2 + 2] - P[k * 2], P[k * 2 + 3] - P[k * 2 + 1]);
     const sCur = cum + clamp(t, -0.5, 1.5) * segLen;
     this.cs = sCur;
     const remaining = ch.len - sCur;
@@ -151,10 +163,11 @@ export class Vehicle extends Entity {
     // pure pursuit: first path point ahead of the projection that is at least Ld away from us
     // (path lookups start at the current segment: walking the whole chunk from its first point for
     // every probe made path following the single most expensive part of a simulation step)
-    let tp = this.pointAt(ch, sCur + Ld, next && !stopAtEnd ? next : undefined, this.si, cum);
+    const maxS = hasPendingAcq ? Math.max(sCur, acqS) : ch.len + (next && !stopAtEnd ? next.len : 0);
+    let tp = this.pointAt(ch, Math.min(sCur + Ld, maxS), !hasPendingAcq && next && !stopAtEnd ? next : undefined, this.si, cum);
     for (let s2 = Math.max(0, sCur) + 0.5; s2 < sCur + Ld + 14; s2 += 0.5) {
-      const q = this.pointAt(ch, s2, next && !stopAtEnd ? next : undefined, this.si, cum);
-      if (Math.hypot(q.x - this.x, q.z - this.z) >= Ld || s2 > ch.len + (next && !stopAtEnd ? next.len : 0)) { tp = q; break; }
+      const q = this.pointAt(ch, Math.min(s2, maxS), !hasPendingAcq && next && !stopAtEnd ? next : undefined, this.si, cum);
+      if (Math.hypot(q.x - this.x, q.z - this.z) >= Ld || s2 >= maxS) { tp = q; break; }
     }
     const rev = ch.rev;
     const desired = rev ? Math.atan2(this.x - tp.x, this.z - tp.z) : Math.atan2(tp.x - this.x, tp.z - this.z);
@@ -270,7 +283,8 @@ export class Vehicle extends Entity {
       this.orbSpin = 0; this.orbBest = -1e9;
       w.stats.count('orbit');
       const dEnd = Math.hypot(P[P.length - 2] - this.x, P[P.length - 1] - this.z);
-      if (dEnd < Math.max(2.5, this.turnR * 1.6)) forced = true; // circling just past the end: take it as reached
+      const badPark = this.destZone.startsWith('park') && (this.overlapsRoad(w) || Math.abs(angleDiff(this.yaw, zoneById.get(this.destZone)?.pose.yaw ?? this.yaw)) > 0.35);
+      if (dEnd < Math.max(2.5, this.turnR * 1.6) && !hasPendingAcq && !badPark) forced = true; // circling just past the end: take it as reached
       else {
         const bx = this.x - Math.sin(this.yaw) * 4 * sgn, bz = this.z - Math.cos(this.yaw) * 4 * sgn;
         this.route.splice(this.ci, 0, { p: [this.x, this.z, bx, bz], rev: !moveRev, vmax: V_FREE, ev: [], len: 4, san: true });
@@ -279,7 +293,7 @@ export class Vehicle extends Entity {
       }
     }
     // chunk end
-    if ((remaining < 0.45 || forced) && !kt && (Math.abs(this.speed) < 0.3 || !stopAtEnd || forced)) {
+    if (!hasPendingAcq && (remaining < 0.45 || forced) && !kt && (Math.abs(this.speed) < 0.3 || !stopAtEnd || forced)) {
       for (const ev of ch.ev) { if (ev.rel && !ev.done) this.releaseLock(w, ev.rel); }
       this.ci++; this.si = 0;
       if (this.ci >= this.route.length) { this.finishRoute(w); return true; }
@@ -310,6 +324,15 @@ export class Vehicle extends Entity {
 
   rearExtent(): number { return this.halfL; }
 
+  /** True if any corner of the vehicle body rests on a road tile. */
+  overlapsRoad(w: World): boolean {
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw), rx = fz, rz = -fx;
+    for (const s of [-this.rearExtent(), this.halfL]) for (const l of [-this.halfW, this.halfW]) {
+      if (w.isRoadAt(this.x + fx * s + rx * l, this.z + fz * s + rz * l)) return true;
+    }
+    return false;
+  }
+
   /** Leading-bumper samples along the route ahead: [x,z,dist] triples. */
   samples(out: number[], look: number, step = 1.6): number {
     out.length = 0;
@@ -317,11 +340,15 @@ export class Vehicle extends Entity {
     let ch = this.route[this.ci];
     let s = this.cs + (ch.rev ? this.rearExtent() : this.halfL);
     let ci = this.ci, n = 0, d = 0;
+    const stopOf = (c: Chunk) => { let lim = c.len; for (const ev of c.ev) if (ev.acq && !ev.done && ev.s < lim) lim = ev.s; return lim; };
+    let lim = stopOf(ch);
     while (d <= look && n < 12) {
-      if (s > ch.len) {
+      if (s > lim) {
+        if (lim < ch.len) { const p = this.pointAt(ch, lim); out.push(p.x, p.z, d); n++; break; }
         const nx = this.route[ci + 1];
         if (!nx || nx.rev !== ch.rev) { const p = this.pointAt(ch, ch.len); out.push(p.x, p.z, d); n++; break; }
-        s -= ch.len; ci++; ch = nx;
+        s -= ch.len; ci++; ch = nx; lim = stopOf(ch);
+        if (s > lim) { const p = this.pointAt(ch, lim); out.push(p.x, p.z, d); n++; break; }
       }
       const p = this.pointAt(ch, s);
       out.push(p.x, p.z, d); n++;
@@ -356,13 +383,16 @@ export class Vehicle extends Entity {
   /** Start position on the road network from the current zone (or road state). */
   plan(w: World, dest: Dest): boolean {
     w.locks.dequeueAll(this.id);   // a new plan re-requests what it needs; never leave a stale queue entry
-    // turning away from a zone we were still driving to: hand back the place taken at its entrance
-    if (!this.arrived && this.destZone && this.destZone !== this.zoneId && !('zone' in dest && dest.zone === this.destZone)) this.releaseLock(w, 'z:' + this.destZone);
+    // turning away from a zone we had reserved (parking bay or pit): hand back any z:* lock that is
+    // neither the zone we are still standing in nor our new destination
+    for (const h of [...this.held]) {
+      if (h.startsWith('z:') && h !== 'z:' + this.zoneId && !('zone' in dest && h === 'z:' + dest.zone)) this.releaseLock(w, h);
+    }
     // a single-lane way in and the loading slot taken with it are only ours while in that zone (the
     // way out hands them back): any others are left over from a trip given up on the way, and two
     // trucks each holding what the other waited for deadlocked a pit
     const zl = this.zoneId ? zoneById.get(this.zoneId)?.lane : undefined;
-    for (const h of [...this.held]) if ((h.startsWith('slot:') && !zl) || ((h.startsWith('lane:') || h.startsWith('ramp:')) && h !== zl)) this.releaseLock(w, h);
+    for (const h of [...this.held]) if (h.startsWith('gate:') || (h.startsWith('slot:') && !zl) || ((h.startsWith('lane:') || h.startsWith('ramp:')) && h !== zl)) this.releaseLock(w, h);
     const rb = new RouteBuilder(this.x, this.z);
     let si = this.rti, sj = this.rtj, sdir = this.rdir;
     const destAccess = this.destAccessHint(dest);
@@ -373,12 +403,13 @@ export class Vehicle extends Entity {
         if ('zone' in dest && dest.zone === this.zoneId) {
           if (dest.target) {
             const lane = this.zoneLocks ? z.lane : undefined;
+            if (this.zoneLocks) for (const key of dest.wait ?? []) rb.event({ acq: key }, 0);
             if (lane) rb.event({ acq: lane }, 0);
             const ok = this.innerLeg(w, rb, dest.target.x, dest.target.z);
             if (!ok) return false;
             if (lane) rb.event({ rel: lane });
           }
-          this.commit(rb, dest);
+          this.commit(w, rb, dest);
           return true;
         }
         let best = z.exits[0], bc = Infinity;
@@ -402,23 +433,29 @@ export class Vehicle extends Entity {
           for (let k = 0; k < best.pts.length - 1; k++) { const d = Math.hypot(best.pts[k].x - this.x, best.pts[k].z - this.z); if (d < bd) { bd = d; k0 = k; } }
         }
         if (z.inner) { if (!this.innerLeg(w, rb, best.pts[k0].x, best.pts[k0].z)) rb.add(best.pts[k0].x, best.pts[k0].z, false, V_FREE); }
-        // clear of the way in (by default: back on the road): hand back the lane and the loading
-        // slot taken with it — only now may the next truck leave the holding bay
+        // clear of the way in (by default: back on the road): hand back the lane, loading slot and
+        // zone place — only now may the next truck leave the holding bay, and any re-plan past
+        // Exit.clear starts from the exit road tile instead of re-claiming the single-lane exit
         const clear = Math.max(k0, Math.min(best.clear ?? best.pts.length - 1, best.pts.length - 1));
-        const handBack = () => { if (lane) rb.event({ rel: lane }); for (const h of this.held) if (h.startsWith('slot:')) rb.event({ rel: h }); };
+        const handBack = () => {
+          if (lane) rb.event({ rel: lane });
+          for (const h of this.held) if (h.startsWith('slot:')) rb.event({ rel: h });
+          if (this.zoneLocks) rb.event({ rel: 'z:' + this.zoneId });
+        };
         if (clear === k0) handBack();
         for (let k = k0 + 1; k < best.pts.length; k++) { rb.add(best.pts[k].x, best.pts[k].z, false, V_FREE); if (k === clear) handBack(); }
-        if (this.zoneLocks) rb.event({ rel: 'z:' + this.zoneId });
         si = best.exitTile[0]; sj = best.exitTile[1];
         sdir = dirOf(best.exitTile[0] - best.exitFromTile[0], best.exitTile[1] - best.exitFromTile[1]);
       }
     }
+    const syncExitRoad = () => { if (this.zoneId) { this.rti = si; this.rtj = sj; this.rdir = sdir; } };
     if ('port' in dest) {
       const port = EDGE_PORTS.find((p) => p.id === dest.port)!;
       const tiles = w.roads.find(si, sj, sdir, port.i, port.j, -1);
       if (!tiles) return false;
       this.addRoad(w, rb, tiles, sdir, true);
-      this.commit(rb, dest);
+      syncExitRoad();
+      this.commit(w, rb, dest);
       return true;
     }
     const z = zoneById.get(dest.zone);
@@ -459,7 +496,8 @@ export class Vehicle extends Entity {
     }
     // inside the pit a truck keeps the lane lock until it is parked
     if (z.lane) rb.event({ rel: z.lane });
-    this.commit(rb, dest);
+    syncExitRoad();
+    this.commit(w, rb, dest);
     return true;
   }
 
@@ -514,15 +552,19 @@ export class Vehicle extends Entity {
     }
   }
 
-  private commit(rb: RouteBuilder, dest: Dest) {
+  private commit(w: World, rb: RouteBuilder, dest: Dest) {
     for (const c of rb.chunks) c.ev.sort((a, b) => a.s - b.s || (a.rel ? -1 : 1));
     this.route = rb.chunks;
     this.ci = 0; this.si = 0; this.cs = 0;
     this.arrived = this.route.length === 0;
     this.dock = null;
-    if ('port' in dest) { this.destPort = dest.port; this.destZone = ''; }
-    else { this.destPort = ''; this.destZone = dest.zone; if (this.arrived) this.zoneId = dest.zone; }
-    if (this.arrived && 'zone' in dest) this.zoneId = dest.zone;
+    if ('port' in dest) {
+      this.destPort = dest.port; this.destZone = '';
+      if (this.arrived) this.finishRoute(w);
+    } else {
+      this.destPort = ''; this.destZone = dest.zone;
+      if (this.arrived) this.zoneId = dest.zone;
+    }
   }
 
   /** Enter the map at a port, heading inward. */

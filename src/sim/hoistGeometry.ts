@@ -3,6 +3,7 @@ export const HOIST = {
   carX: .20, sillX: -.60, carWidth: 1.60, carDepth: 2.20,
   doorClearHalf: 1.00, carClearX: -.345, landingEndX: -.63,
   exitX: -2.18, boardHalf: .80, landingHalf: 1.22, portalHalf: 1.34,
+  queueLane: .66, queuePitch: .65,
   groundRise: .045, mastX: 1.54, sectionHeight: 1.5, headroom: 4.5,
 };
 

@@ -12,7 +12,7 @@ import type { World } from '../sim/world.ts';
 import type { Entity } from '../sim/entity.ts';
 import type { Excavator } from '../sim/agents/earthmovers.ts';
 import { DOZER_RIPPER, vehicleGroundFrame } from '../sim/earthmoverGeometry.ts';
-import type { PumpTruck } from '../sim/agents/trucks.ts';
+import type { CityCar, PumpTruck } from '../sim/agents/trucks.ts';
 import type { Hoist } from '../sim/agents/hoist.ts';
 import { CameraRig } from './camera.ts';
 import { Environment } from './environment.ts';
@@ -21,6 +21,7 @@ import { BuildingView } from './buildingView.ts';
 import { StoreView } from './storeView.ts';
 import { WorkerView } from './workers.ts';
 import { Effects } from './effects.ts';
+import { NavOverlay } from './navOverlay.ts';
 import { type Model, dumpTruckModel, mixerModel, flatbedModel, pumpModel, mobileCraneModel, carModel } from './models/vehicles.ts';
 import { pileRigModel } from './models/pileRig.ts';
 import { excavatorModel, bulldozerModel, loaderModel, rollerModel, forkliftModel } from './models/machines.ts';
@@ -30,6 +31,7 @@ import { towerCraneModel } from './models/crane.ts';
 import { TOWER_CRANE_LOD } from './models/towerCraneAsset.ts';
 import { hoistModel } from './models/hoist.ts';
 import { HOIST_LOD_SPAN } from './models/hoistAsset.ts';
+import { CITY_TRAFFIC_LENGTHS, CITY_TRAFFIC_LOD } from './models/cityTrafficAsset.ts';
 import { SURF } from '../sim/terrain.ts';
 import { WHEEL_WASH, washingOut } from '../sim/layout.ts';
 
@@ -80,6 +82,8 @@ export class SceneRenderer {
   dispose() {
     this.ac.abort();
     this.rig.dispose();
+    for (const { model } of this.views.values()) model.dispose?.();
+    this.overlay.dispose();
     this.composer.dispose();
     this.scene.clear();
     this.renderer.dispose();
@@ -94,6 +98,8 @@ export class SceneRenderer {
   stores = new StoreView();
   workers = new WorkerView();
   effects = new Effects();
+  /** Passability grid, zones and the selected entity's waypoints (display only; set from the top bar). */
+  overlay = new NavOverlay();
   views = new Map<number, { model: Model; kind: string; key: string }>();
   /** Last rendered bucket fill per excavator (render-side, to see soil leaving or entering the bucket). */
   private prevFill = new Map<number, number>();
@@ -142,7 +148,7 @@ export class SceneRenderer {
     this.scene.add(this.sun, this.sun.target, this.hemi);
     // content
     this.env.build(world);
-    this.scene.add(this.env.group, this.terrain.mesh, this.stores.group, this.workers.group, this.effects.group, this.dynamic);
+    this.scene.add(this.env.group, this.terrain.mesh, this.stores.group, this.workers.group, this.effects.group, this.dynamic, this.overlay.group);
     for (const b of world.buildings) { const v = new BuildingView(b); this.buildings.push(v); this.scene.add(v.group); }
     // post
     const size = r.getDrawingBufferSize(new THREE.Vector2());
@@ -216,7 +222,10 @@ export class SceneRenderer {
       case 'flatbed': return flatbedModel((e as any).tanker === 1, this.vehicleDetail(e));
       case 'pump': return pumpModel(this.vehicleDetail(e));
       case 'mobileCrane': return mobileCraneModel(this.vehicleDetail(e));
-      case 'car': return carModel((e as any).variant ?? 0, (e as any).color ?? 0);
+      case 'car': {
+        const { variant = 0, color = 0 } = e as CityCar;
+        return carModel(variant, color, this.vehicleDetail(e, CITY_TRAFFIC_LENGTHS[variant] ?? 2 * e.halfL, CITY_TRAFFIC_LOD));
+      }
       default: return null;
     }
   }
@@ -306,6 +315,7 @@ export class SceneRenderer {
     }
     for (const [id, v] of this.views) if (!seen.has(id)) {
       this.dynamic.remove(v.model.root); if (v.model.extra) for (const x of v.model.extra) this.dynamic.remove(x);
+      v.model.dispose?.();
       this.views.delete(id);
     }
   }
@@ -369,12 +379,15 @@ export class SceneRenderer {
     this.lighting(w); lap('light');
     const dbg = (this as any).dbg ?? {};
     if (!dbg.noTerrain) this.terrain.update(w, dt); lap('terrain');
-    if (!dbg.noBuild) for (const b of this.buildings) b.update(w, this.cutLevel, this.night);
+    const screenPxPerM = this.renderer.domElement.height / (2 * this.rig.zoom * this.renderer.getPixelRatio());
+    if (!dbg.noBuild) for (const b of this.buildings) b.update(w, this.cutLevel, this.night, screenPxPerM, this.quality);
     lap('buildings');
     if (!dbg.noStores) this.stores.update(w, dt, this.cutLevel); lap('stores');
     if (!dbg.noEnt) this.syncEntities(w, a); lap('entities');
+    this.workers.setDetail(screenPxPerM, this.rig.el, this.quality);
     this.workers.update(w, a, this.time, this.cutLevel); lap('workers');
     if (!this.paused) for (const p of this.workers.sparkPoints) if (Math.random() < 0.6) this.effects.spark(p.x, p.y, p.z);
+    this.overlay.update(w, this.selected?.type === 'entity' ? this.selected.id : 0, dt, this.renderer.getPixelRatio()); lap('overlay');
     this.env.update(w, this.night);
     const pxPerUnit = this.renderer.domElement.height / (2 * this.rig.zoom);
     this.effects.setScale(pxPerUnit);

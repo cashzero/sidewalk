@@ -3,7 +3,7 @@
 import type { World } from './world.ts';
 import type { Task } from './tasks.ts';
 import { F, WPS, CURE_TIME, MACHINE_VALUE, type WP, type Elem, type Building, type WPKind } from './building.ts';
-import { CURE_SLAB_STRIP, LOT, TS, type Material } from './config.ts';
+import { CURE_SLAB_STRIP, LOT, MATERIALS, TS, type Material } from './config.ts';
 import { SURF, TW } from './terrain.ts';
 import type { Demand } from './logistics.ts';
 import type { Worker, Loc } from './agents/worker.ts';
@@ -13,6 +13,7 @@ import { landingElems, landingState, liftsAtLanding } from './landing.ts';
 import { hash2 } from '../core/rng.ts';
 import { approach } from '../core/math.ts';
 import { rebarKindFor, rebarLayout, rebarCursor, rebarSpot, rebarOverhead, PLACE_F } from './rebar.ts';
+import { formworkKindFor, formworkLayout, formworkCursor, formworkSpot, formworkOverhead, FORM_PLACE_F, type FormKind } from './formwork.ts';
 
 /** Fixers shuffle from piece to piece over the bars a little slower than they walk. */
 const MAT_WALK = 1.1;
@@ -45,7 +46,7 @@ export class Construction {
     let s = w.inv.stores[id];
     const sy = b.floorYAt(level, b.def.staging.x, b.def.staging.z, w.groundY(b.def.staging.x, b.def.staging.z)) + 0.02;
     if (!s) s = w.inv.addStage(id, b.id, level, b.def.staging.x, b.def.staging.z, sy);
-    else if (level === b.base) s.y = sy;
+    else s.y = sy;
     return s;
   }
   /**
@@ -109,9 +110,11 @@ export class Construction {
         const exc = w.findWP(b.id, 'excavate'), prep = w.findWP(b.id, 'prep'), pc = w.findWP(b.id, 'pitCompact');
         if ((!exc || exc.state === 'done') && (!prep || prep.state === 'done') && (!pc || pc.state === 'done')) this.blockBuilding(w, b);
       }
-      // keep the base-level floor stage seated on whatever surface exists there (pit floor → blinding → rebar → raft)
-      const baseStage = w.inv.stores[`stg:${b.id}:${b.base}`];
-      if (baseStage) baseStage.y = b.floorYAt(b.base, baseStage.x, baseStage.z, w.groundY(baseStage.x, baseStage.z)) + 0.02;
+      // keep every floor stage seated on whatever surface exists there (pit / blinding / deck → rebar → cast slab)
+      for (const sid in w.inv.stores) {
+        const st = w.inv.stores[sid];
+        if (st.kind === 'stage' && st.b === b.id) st.y = b.floorYAt(st.level, st.x, st.z, w.groundY(st.x, st.z)) + 0.02;
+      }
       let phase = '';
       for (const id of b.wps) {
         const wp = w.wps[id];
@@ -245,19 +248,28 @@ export class Construction {
         if (w.inv.available(st, spec.mat) < amt - 1e-6) { wp.block = wp.kind.endsWith('Form') && w.inv.yardStock('formwork') < 1 ? 'formwork' : 'noMaterial'; break; }
         st.reserved[spec.mat] += amt;
       }
-      // rebar goes in piece by piece with the fixer moving along (src/sim/rebar.ts): they start at the first piece,
-      // and the walking / climbing comes out of the item's time (it takes as long as before, part of it moving)
+      // rebar and formwork go in / come off piece by piece with the worker moving along (rebar.ts / formwork.ts):
+      // they start at the first piece, and walking / climbing comes out of the item's time
       const mk = rebarKindFor(wp.kind, e);
+      const fk = mk ? null : formworkKindFor(wp.kind, e);
+      const strip = wp.kind.endsWith('Strip');
       let pos: { x: number; z: number; yaw: number }, dur = spec.dur(e);
       if (mk) {
         const L = rebarLayout(b, e, mk), s = rebarSpot(L, e, 0, 0);
         pos = { x: s.x, z: s.z, yaw: s.yaw };
         dur = Math.max(dur * 0.45, dur - rebarOverhead(L, e, MAT_WALK, CLIMB_V, LADDER_T) / TS);
+      } else if (fk) {
+        const L = formworkLayout(b, e, fk);
+        const firstStep = strip ? L.stripOrder[0] : { si: 0, rev: false };
+        const fi = firstStep && L.stages.length ? (firstStep.rev ? L.stages[firstStep.si].n - 1 : 0) : 0;
+        const s = formworkSpot(L, e, firstStep?.si ?? 0, fi, strip);
+        pos = { x: s.x, z: s.z, yaw: s.yaw };
+        dur = Math.max(dur * 0.45, dur - formworkOverhead(L, e, strip, MAT_WALK, CLIMB_V, LADDER_T) / TS);
       } else pos = this.freeSpot(w, b, lv, ground, this.workPos(b, e, wp.kind));
       const t = w.tasks.add(w, {
         type: 'elem', prio: (KIND_PRIO[wp.kind] ?? 1) + b.priority * 2, kinds: ['worker'], trade: spec.trade,
         x: e.x, z: e.z, y: ground ? 0 : b.levelY(lv), zone: b.id, b: b.id, label: `${b.id}棟 ${this.levelName(b, lv)} ${spec.label}`,
-        d: { wp: wp.id, el: e.id, k, stage: st ? st.id : '', mat: spec.mat ?? '', amt, ret: spec.returns ?? '', lv, ground, wx: pos.x, wz: pos.z, wyaw: pos.yaw, dur, anim: spec.anim, mk: mk ?? '' },
+        d: { wp: wp.id, el: e.id, k, stage: st ? st.id : '', mat: spec.mat ?? '', amt, ret: spec.returns ?? '', lv, ground, wx: pos.x, wz: pos.z, wyaw: pos.yaw, dur, anim: spec.anim, mk: mk ?? '', fk: fk ?? '', strip: strip ? 1 : 0 },
       });
       wp.claim[k] = t.id;
       active++;
@@ -292,6 +304,10 @@ export class Construction {
     if (wp.state === 'done') return;
     wp.state = 'done'; wp.t1 = w.gm; wp.block = '';
     const b = w.bmap[wp.b];
+    for (const nid of b.wps) {
+      const n = w.wps[nid];
+      if (n.state === 'locked' && n.deps.every((d) => w.wps[d].state === 'done')) n.state = 'ready';
+    }
     const spec = WPS[wp.kind];
     if (spec.cat === 'cure' && wp.kind !== 'blindingCure') for (const id of wp.items) b.elems[id].st |= F.CURED;
     if (wp.kind === 'slabSet') {
@@ -328,10 +344,53 @@ export function runWorkerTask(w: World, wk: Worker, t: Task, dt: number) {
   }
 }
 
+const STAGE_EXT: Record<Material, [number, number]> = {
+  rebar: [2.85, 0.55], formwork: [0.70, 1.80], facade: [0.60, 2.10], mep: [0.62, 1.15], blocks: [0.62, 1.15],
+};
+
+/** Standing spot on the perimeter outside a floor staging area's actual material stacks (never inside a stack). */
+function floorStageSpot(w: World, s: Store, wk: Worker): { x: number; z: number } {
+  const kinds = MATERIALS.filter((m) => s.stock[m] >= 0.25);
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  kinds.forEach((m, i) => {
+    const cx = (i - (kinds.length - 1) / 2) * 1.6;
+    const [hx, hz] = STAGE_EXT[m];
+    if (cx - hx < x0) x0 = cx - hx;
+    if (cx + hx > x1) x1 = cx + hx;
+    if (-hz < z0) z0 = -hz;
+    if (hz > z1) z1 = hz;
+  });
+  if (!Number.isFinite(x0)) { x0 = -0.8; x1 = 0.8; z0 = -0.8; z1 = 0.8; }
+  const clr = 0.55;
+  const px0 = s.x + x0 - clr, px1 = s.x + x1 + clr, pz0 = s.z + z0 - clr, pz1 = s.z + z1 + clr;
+  const b = s.b ? w.bmap[s.b] : undefined;
+  const r = b ? bRect(b.def) : null;
+  const inside = (x: number, z: number) => !r || (x >= r.x0 + 0.4 && x <= r.x1 - 0.4 && z >= r.z0 + 0.4 && z <= r.z1 - 0.4);
+  const cand: { x: number; z: number }[] = [];
+  const step = 0.85;
+  for (let x = px0; x <= px1 + 1e-4; x += step) {
+    if (inside(x, pz1)) cand.push({ x, z: pz1 });
+    if (inside(x, pz0)) cand.push({ x, z: pz0 });
+  }
+  for (let z = pz0 + step; z <= pz1 - step + 1e-4; z += step) {
+    if (inside(px1, z)) cand.push({ x: px1, z });
+    if (inside(px0, z)) cand.push({ x: px0, z });
+  }
+  if (!cand.length) {
+    const a = (wk.id * 2.39996) % (Math.PI * 2);
+    return { x: s.x + Math.cos(a) * 1.3, z: s.z + Math.sin(a) * 1.3 };
+  }
+  const others = w.workers().filter((o) => o !== wk && o.onSite && o.mode === 'b' && o.bId === s.b && o.level === s.level);
+  const start = (wk.id * 7) % cand.length;
+  for (let k = 0; k < cand.length; k++) {
+    const p = cand[(start + k) % cand.length];
+    if (!others.some((o) => Math.hypot(o.x - p.x, o.z - p.z) < 0.6)) return p;
+  }
+  return cand[start];
+}
+
 function stagePos(w: World, t: Task, wk: Worker) {
-  const s = w.inv.stores[t.d.stage];
-  const a = (wk.id * 2.39996) % (Math.PI * 2);
-  return { x: s.x + Math.cos(a) * 1.3, z: s.z + Math.sin(a) * 1.3 };
+  return floorStageSpot(w, w.inv.stores[t.d.stage], wk);
 }
 
 function elemTask(w: World, wk: Worker, t: Task, dt: number) {
@@ -352,6 +411,7 @@ function elemTask(w: World, wk: Worker, t: Task, dt: number) {
       break;
     case 'pick': {
       const s = w.inv.stores[d.stage];
+      wk.yaw = Math.atan2(s.x - wk.x, s.z - wk.z);
       wk.anim = 'pick'; wk.workT += dt;
       if (wk.workT < 1.5) break;
       if (s.stock[d.mat as Material] + 1e-6 < d.amt) { t.wait = 'noMaterial'; wk.wait = 'noMaterial'; wk.anim = 'idle'; break; }
@@ -367,6 +427,7 @@ function elemTask(w: World, wk: Worker, t: Task, dt: number) {
     case 'work': {
       const e = b.elems[d.el];
       if (d.mk) { rebarWork(w, wk, b, e, d, dt); if (e.wk >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; } break; }
+      if (d.fk) { formWork(w, wk, b, e, d, dt); if (e.wk >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; } break; }
       if (d.anim === 'compact') { compactWork(w, wk, b, e, d, dt); if (e.wk >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; } break; }
       wk.anim = d.anim; wk.yaw = d.wyaw;
       const p = wk.workProgress(dt, d.dur, w);
@@ -377,11 +438,13 @@ function elemTask(w: World, wk: Worker, t: Task, dt: number) {
     }
     case 'complete':
       wk.workT += dt; wk.anim = 'idle';
-      // a fixer up a ladder climbs down and folds it; one on a slab steps back to the floor, while a raft fixer stays
-      // on the top mat (no concrete has been poured yet)
-      if (d.mk) {
+      // a worker up a ladder climbs down and folds it; step smoothly back to the walkable floor level
+      if (d.mk || d.fk) {
         if (wk.lad && !ladderDown(wk, dt)) break;
-        const ty = d.mk === 'raft' ? b.levelY(d.lv) - 0.05 : d.mk === 'gbeam' ? b.levelY(d.lv) - 0.51 : b.levelY(d.lv);
+        const ty = d.mk === 'raft' ? b.levelY(d.lv) - 0.05
+          : d.mk === 'slab' ? b.levelY(d.lv) - 0.03
+          : d.mk === 'gbeam' ? b.levelY(d.lv) - 0.51
+          : b.floorYAt(d.lv, wk.x, wk.z, w.groundY(wk.x, wk.z));
         wk.y = approach(wk.y, ty, STEP_V * dt); if (wk.y !== ty) break;
       }
       if (wk.workT > 0.8) {
@@ -403,6 +466,42 @@ function elemTask(w: World, wk: Worker, t: Task, dt: number) {
       }
       break;
   }
+}
+
+/**
+ * Erecting or stripping formwork piece by piece (src/sim/formwork.ts): the carpenter walks to each panel / clamp /
+ * prop / waler, climbs a step ladder for high column or wall work, and advances `e.wk` only while standing at it.
+ */
+function formWork(w: World, wk: Worker, b: Building, e: Elem, d: Task['d'], dt: number) {
+  const strip = !!d.strip;
+  const L = formworkLayout(b, e, d.fk as FormKind);
+  if (!L.stages.length) { e.wk = 1; b.version++; return; }
+  const c = formworkCursor(L, e.wk, strip), s = formworkSpot(L, e, c.si, c.i, strip);
+  const floor = s.y - s.rung;
+  if (wk.lad && Math.hypot(wk.ladX - s.x, wk.ladZ - s.z) > 0.01) { ladderDown(wk, dt); return; }
+  const dx = s.x - wk.x, dz = s.z - wk.z, dd = Math.hypot(dx, dz);
+  if (dd > 0.005) {
+    wk.y = approach(wk.y, s.rung > 0 ? floor : s.y, STEP_V * dt);
+    const sp = MAT_WALK * w.workFactor(), st = Math.min(dd, sp * dt);
+    wk.x += (dx / dd) * st; wk.z += (dz / dd) * st;
+    wk.yaw = dd > 0.6 ? Math.atan2(dx, dz) : s.yaw;
+    wk.speed = sp; wk.anim = 'walk';
+    return;
+  }
+  wk.speed = 0; wk.yaw = s.yaw;
+  if (s.rung > 0 && !wk.lad) {
+    if (wk.y !== floor) { wk.y = approach(wk.y, floor, STEP_V * dt); wk.anim = 'idle'; return; }
+    wk.anim = 'pick'; wk.ladT += dt;
+    if (wk.ladT >= LADDER_T) { wk.lad = 1; wk.ladT = 0; wk.ladX = s.x; wk.ladZ = s.z; wk.ladY = floor; wk.ladYaw = s.yaw; }
+    return;
+  }
+  if (wk.y !== s.y) { wk.y = approach(wk.y, s.y, (wk.lad ? CLIMB_V : STEP_V) * dt); wk.anim = wk.lad ? 'climb' : 'idle'; return; }
+  wk.anim = s.anim;
+  const before = c;
+  e.wk = wk.workProgress(dt, d.dur, w);
+  const after = formworkCursor(L, e.wk, strip);
+  const thresh = strip ? 1 - FORM_PLACE_F : FORM_PLACE_F;
+  if (after.step !== before.step || after.i !== before.i || (before.f < thresh) !== (after.f < thresh) || ((w.tick + wk.id) & 15) === 0) b.version++;
 }
 
 /**
@@ -549,9 +648,12 @@ function crewTask(w: World, wk: Worker, t: Task, dt: number) {
 
 /** Where a hand carrier stands to pick up from (`pick`) or put down at a store: beside a yard pad, or on the floor
  *  next to a floor staging stack (reached through the hoist / stairs). */
-function carrySpot(s: Store, wk: Worker, pick: boolean): Loc {
+function carrySpot(w: World, s: Store, wk: Worker, pick: boolean): Loc {
+  if (s.kind === 'stage') {
+    const p = floorStageSpot(w, s, wk);
+    return { mode: 'b', b: s.b, level: s.level, x: p.x, z: p.z };
+  }
   const a = (wk.id * (pick ? 1.7 : 2.4)) % 6.28;
-  if (s.kind === 'stage') return { mode: 'b', b: s.b, level: s.level, x: s.x + Math.cos(a) * 1.2, z: s.z + Math.sin(a) * 1.2 };
   return { mode: 'g', x: s.x + Math.cos(a) * 2.2, z: s.z + 1.9 };
 }
 
@@ -561,7 +663,7 @@ function carryTask(w: World, wk: Worker, t: Task, dt: number) {
   if (!src || !dst) { w.tasks.cancel(w, t); wk.finishTask(w); return; }
   switch (wk.phase) {
     case 'start': {
-      if (!wk.goTo(w, carrySpot(src, wk, true))) { w.tasks.release(w, t); wk.finishTask(w); return; }
+      if (!wk.goTo(w, carrySpot(w, src, wk, true))) { w.tasks.release(w, t); wk.finishTask(w); return; }
       wk.phase = 'toSrc'; t.state = 'travelling';
       break;
     }
@@ -569,11 +671,12 @@ function carryTask(w: World, wk: Worker, t: Task, dt: number) {
       if (wk.move(w, dt)) { wk.phase = 'pick'; wk.workT = 0; t.state = 'preparing'; }
       break;
     case 'pick':
+      wk.yaw = Math.atan2(src.x - wk.x, src.z - wk.z);
       wk.anim = 'pick'; wk.workT += dt;
       if (wk.workT > 2) {
         w.inv.take(src, d.mat, d.units); src.reserved[d.mat as Material] = Math.max(0, src.reserved[d.mat as Material] - d.units); d.picked = true;
         wk.carry = d.mat; wk.carryAmt = d.units;
-        wk.goTo(w, carrySpot(dst, wk, false));
+        wk.goTo(w, carrySpot(w, dst, wk, false));
         wk.phase = 'toDst'; t.state = 'executing';
       }
       break;

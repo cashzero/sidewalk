@@ -183,10 +183,11 @@ export class Worker extends Entity {
       hoist.request(this.id, this.level, to);
     }
     this.hoistReq = true;
-    // Queue behind the gates' sweep in three lanes, extending back into the building.
-    const q = w.workers().filter((o) => o.hoistReq && !o.inHoist && o.mode === this.mode && o.bId === this.bId && o.level === this.level).sort((a, c) => a.id - c.id);
+    // Queue to either side of the doors, keeping the middle of the landing clear for exiting riders.
+    const side = this.id % 2;
+    const q = w.workers().filter((o) => o.hoistReq && !o.inHoist && o.mode === this.mode && o.bId === this.bId && o.level === this.level && o.id % 2 === side).sort((a, c) => a.id - c.id);
     const k = Math.max(0, q.indexOf(this));
-    const lx = hoist.x + HOIST.exitX - Math.floor(k / 3) * 0.6, lz = hoist.z + ((k % 3) - 1) * 0.65;
+    const lx = hoist.x + HOIST.exitX - k * HOIST.queuePitch, lz = hoist.z + (side ? HOIST.queueLane : -HOIST.queueLane);
     const d = Math.hypot(lx - this.x, lz - this.z);
     this.anim = 'idle';
     if (d > 0.02) {

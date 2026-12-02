@@ -2,7 +2,11 @@
 //   node --experimental-strip-types --no-warnings --test tools/test/haul.test.ts
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newGame, greenfield, run, fmt, completeWP } from './kit.ts';
+import { newGame, greenfield, cmd, run, fmt, completeWP } from './kit.ts';
+import { ZONES, EDGE_PORTS, PROPS, zoneById } from '../../src/sim/layout.ts';
+import { SIM_DT } from '../../src/sim/config.ts';
+import { PumpTruck } from '../../src/sim/agents/trucks.ts';
+import { DumpTruck } from '../../src/sim/agents/earthmovers.ts';
 import type { World } from '../../src/sim/world.ts';
 import type { Vehicle } from '../../src/sim/vehicle.ts';
 
@@ -110,4 +114,126 @@ test('backfill short of soil: trucks bring soil in, tip it on the stockpile, the
   assert.ok(d0 - d1 > 20, `the loader is filling the pit (${(d0 - d1).toFixed(0)} m³ placed)`);
   // soil on site (placed + still on the pile) grew: it came in by truck
   assert.ok(d0 - d1 + s1 > s0 + 20, `placed ${(d0 - d1).toFixed(0)} m³ + pile ${s1.toFixed(0)} m³ vs ${s0.toFixed(0)} m³ on the pile at the start`);
+});
+
+test('every zone in ZONES is reachable from at least one map-edge port and can exit back to one', () => {
+  for (const [label, mk] of [['greenfield', greenfield], ['newGame', newGame]] as const) {
+    const w = mk();
+    const v = new DumpTruck();
+    v.name = 'probe';
+    w.add(v);
+    for (const z of ZONES) {
+      const reached = EDGE_PORTS.some((p) => { v.spawnAt(w, p.id); return v.plan(w, { zone: z.id }); });
+      assert.ok(reached, `${label}: zone '${z.id}' is not reachable from any edge port`);
+      v.placeInZone(z.id);
+      const exited = EDGE_PORTS.some((p) => { v.placeInZone(z.id); return v.plan(w, { port: p.id }); });
+      assert.ok(exited, `${label}: zone '${z.id}' cannot route out to any edge port`);
+    }
+  }
+});
+
+test('planning to the port a vehicle is already at sends it off site immediately', () => {
+  const w = greenfield();
+  const v = new DumpTruck();
+  v.name = 'probe';
+  w.add(v);
+  v.spawnAt(w, 'EN');
+  assert.equal(v.offsite, false);
+  assert.equal(v.plan(w, { port: 'EN' }), true);
+  assert.equal(v.offsite, true, 'vehicle at EN planning to EN should transition off site immediately');
+  assert.equal(v.active, false);
+  assert.equal(v.route.length, 0);
+});
+
+test('parked vehicles in park1-park3 do not overlap any road tile', () => {
+  const w = greenfield();
+  const bad: string[] = [];
+  const r = run(w, 16, {
+    until: (ww) => {
+      for (const e of ww.list) {
+        if (e.removed || !(e instanceof DumpTruck)) continue;
+        if (e.zoneId.startsWith('park') && e.arrived && Math.abs(e.speed) < 0.05 && e.overlapsRoad(ww)) {
+          bad.push(`${e.name} in ${e.zoneId} at (${e.x.toFixed(1)}, ${e.z.toFixed(1)}) yaw=${e.yaw.toFixed(2)}`);
+        }
+      }
+      return false;
+    },
+  });
+  assert.deepEqual(r.violations, [], fmt(r));
+  assert.deepEqual(bad, [], 'parked truck overlapped a road tile');
+});
+
+test('six dump trucks: renting extra trucks triggers off-site waiting without road queues', () => {
+  const w = greenfield();
+  for (let k = 0; k < 3; k++) assert.ok(cmd.rent(w, 'dumpTruck'), `rent extra dump truck #${k + 1}`);
+  let offsiteWait = 0, roadWait = 0, idleRoad = 0, twoInPit = 0;
+  const r = run(w, 24, {
+    until: (ww) => {
+      const ts = ww.list.filter((e) => !e.removed && e.kind === 'dumpTruck') as Vehicle[];
+      for (const id of ['A', 'B', 'D']) {
+        const rect = ww.earth.pits[id].rect;
+        if (ts.filter((t) => t.active && inside(rect, t.x, t.z)).length > 1) twoInPit++;
+      }
+      for (const v of ts) {
+        if (v.offsite && v.wait === 'queue') offsiteWait++;
+        if (v.active && !v.taskId && v.arrived && Math.abs(v.speed) < 0.1 && ww.isRoadAt(v.x, v.z)) idleRoad++;
+        if (v.active && v.wait === 'queue' && Math.abs(v.speed) < 0.1 && ww.isRoadAt(v.x, v.z)) {
+          const q = Object.entries(ww.locks.m).filter(([, l]) => l.queue.includes(v.id)).map(([k]) => k);
+          if (!q.every((k) => k.startsWith('gate:'))) roadWait++;
+        }
+      }
+      return false;
+    },
+  });
+  assert.deepEqual(r.violations, [], fmt(r));
+  assert.ok(offsiteWait > 1000, `excess trucks waited off site (${offsiteWait} s)`);
+  assert.equal(twoInPit, 0, `seconds with two trucks inside one shallow pit: ${twoInPit}`);
+  assert.equal(roadWait, 0, `trucks waited on road for a zone/pit lock: ${roadWait} s`);
+  assert.equal(idleRoad, 0, `idle trucks stood on a road: ${idleRoad} s`);
+  assert.ok(w.earth.pits.B.done, 'pit B finished with 6 dump trucks');
+});
+
+test('parking bays: the cone rows marking them stay clear of trucks and pumps driving in and out', () => {
+  // every cone on site (5 per row, 1.2 m apart, 0.2 m base radius), bay markers and the others
+  const cones = PROPS.filter((p) => p.type === 'cones').flatMap((p) => [0, 1, 2, 3, 4].map((k) => ({ x: p.x + Math.cos(p.yaw) * (k * 1.2 - 2.4), z: p.z - Math.sin(p.yaw) * (k * 1.2 - 2.4) })));
+  const w = greenfield();
+  const pump = new PumpTruck(); pump.name = 'probe pump'; w.add(pump);
+  const close: string[] = [];
+  /** Body-to-cone clearance, checked every step while only `v` moves (no dispatching). */
+  const drive = (v: Vehicle, what: string, done: () => boolean) => {
+    let min = Infinity, at = '';
+    for (let i = 0; i < 20 * 300 && !done(); i++) {
+      v.update(w, SIM_DT);
+      const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+      for (const c of cones) {
+        const dx = c.x - v.x, dz = c.z - v.z, al = dx * fx + dz * fz, ac = Math.abs(dx * fz - dz * fx) - v.halfW;
+        // (chassis only: a pump's folded boom knuckle projects behind it at boom height, far above a cone)
+        const aa = Math.abs(al) - v.halfL;
+        const gap = (aa > 0 && ac > 0 ? Math.hypot(aa, ac) : Math.max(aa, ac)) - 0.2;
+        if (gap < min) { min = gap; at = `cone (${c.x.toFixed(1)}, ${c.z.toFixed(1)}), ${v.name} at (${v.x.toFixed(1)}, ${v.z.toFixed(1)}) yaw ${v.yaw.toFixed(2)}`; }
+      }
+    }
+    if (min < 0.2) close.push(`${what}: ${min.toFixed(2)} m from ${at}`);
+  };
+  for (const bay of ['park1', 'park2', 'park3']) {
+    const occ = trucks(w).find((t) => t.zoneId === bay)!, pose = zoneById.get(bay)!.pose;
+    const away = (v: Vehicle) => () => v.offsite || Math.hypot(v.x - pose.x, v.z - pose.z) > 45 || (v.arrived && v.zoneId !== bay);
+    const into = (v: Vehicle, from: string) => {
+      v.spawnAt(w, from); w.locks.dequeueAll(v.id); for (const h of [...v.held]) v.releaseLock(w, h);
+      w.locks.acquire('z:' + bay, v.id); v.held.push('z:' + bay);
+      assert.ok(v.plan(w, { zone: bay }), `${v.name}: no way into ${bay}`);
+      drive(v, `${v.name} into ${bay} from ${from}`, () => v.arrived && v.zoneId === bay);
+      assert.equal(v.zoneId, bay, `${v.name} did not reach ${bay}`);
+    };
+    // out to the gate, west (pit B) and east (stockpile) — the last two turn round on the way — and back in
+    const out = (v: Vehicle, to: string) => {
+      assert.ok(to === 'gate' ? v.plan(w, { port: 'WN' }) : v.plan(w, { zone: to }), `${v.name}: no way from ${bay} to ${to}`);
+      drive(v, `${v.name} out of ${bay} to ${to}`, away(v));
+    };
+    for (const to of ['gate', 'pitB', 'stockpile']) { out(occ, to); into(occ, 'EN'); }
+    out(occ, 'gate');
+    for (const to of ['gate', 'pitB', 'stockpile']) { into(pump, 'EN'); out(pump, to); }
+    into(occ, 'WN');
+  }
+  assert.deepEqual(close, [], 'vehicles came within 0.2 m of (or ran over) a cone');
 });
