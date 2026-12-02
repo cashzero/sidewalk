@@ -59,7 +59,7 @@ def forklift_wheel(detail):
     else:
         profile = [(-0.118, 0.18), (-0.118, 0.338), (-0.08, 0.350), (0.08, 0.350), (0.118, 0.338), (0.118, 0.18)]
         mesh.lathe_x(profile, TYRE_TINT, 22, TYRE_UV[0])
-        mesh.cylinder((-0.120, 0, 0), (0.120, 0, 0), 0.182, DARK_YELLOW, 8)
+        mesh.cylinder((-0.120, 0, 0), (0.120, 0, 0), 0.182, DARK_YELLOW, 6)
     return mesh
 
 
@@ -88,10 +88,10 @@ def chassis_body(detail):
     else:
         body.box((0, 0.37, -0.35), (0.72, 0.24, 1.38), FRAME)
     # Front drive axle housing & mast pivot trunnions
-    body.cylinder((-0.56, 0.35, 0.18), (0.56, 0.35, 0.18), 0.095, FRAME, 10 if detail else 6)
-    for s in (-1, 1):
-        body.box((s * 0.37, 0.22, 0.28), (0.09, 0.20, 0.24), FRAME)
-        if detail:
+    if detail:
+        body.cylinder((-0.56, 0.35, 0.18), (0.56, 0.35, 0.18), 0.095, FRAME, 10)
+        for s in (-1, 1):
+            body.box((s * 0.37, 0.22, 0.28), (0.09, 0.20, 0.24), FRAME)
             body.cylinder((s * 0.37, TILT_BASE[1], TILT_BASE[2]),
                           (s * 0.30, TILT_BASE[1], TILT_BASE[2]), 0.045, FRAME, 8)
     # Rear steer axle beam
@@ -178,13 +178,14 @@ def chassis_body(detail):
         # Side roof longitudinal rail
         body.box((px, 2.17, -0.49), (0.075, 0.075, 0.98), FRAME)
         # Front work headlights mounted on upper front pillars
-        body.box((s * 0.555, 1.88, 0.04), (0.09, 0.09, 0.10), FRAME)
+        if detail:
+            body.box((s * 0.555, 1.88, 0.04), (0.09, 0.09, 0.10), FRAME)
         lamps_front.box((s * 0.555, 1.88, 0.095), (0.072, 0.068, 0.022), IVORY)
     # Front and rear roof headers
     body.box((0, 2.17, -0.03), (1.06, 0.075, 0.085), FRAME)
     body.box((0, 2.17, -0.95), (1.06, 0.075, 0.085), FRAME)
     # Slatted overhead guard protective bars (lets light and sight pass through the cage roof)
-    for x in ((-0.36, -0.22, -0.08, 0.08, 0.22, 0.36) if detail else (-0.30, 0.0, 0.30)):
+    for x in ((-0.36, -0.22, -0.08, 0.08, 0.22, 0.36) if detail else (0.0,)):
         body.box((x, 2.175, -0.49), (0.028, 0.055, 0.84), FRAME)
     if detail:
         # Boarding grab handle on front-left pillar + side rear-view mirrors
@@ -196,42 +197,35 @@ def chassis_body(detail):
             body.box((s * 0.64, 1.70, 0.04), (0.035, 0.13, 0.08), FRAME)
 
     # Rear roof amber safety beacon
-    body.cylinder((0.36, 2.21, -0.94), (0.36, 2.25, -0.94), 0.052, FRAME, 8 if detail else 6)
+    if detail:
+        body.cylinder((0.36, 2.21, -0.94), (0.36, 2.25, -0.94), 0.052, FRAME, 8)
     beacon.cylinder((0.36, 2.25, -0.94), (0.36, 2.34, -0.94), 0.046, LIGHT, 10 if detail else 6)
 
     # Steering column, steering wheel & hydraulic control levers
     body.cylinder((0, 0.78, 0.10), (0, 1.32, -0.08), 0.034, FRAME, 8 if detail else 6)
     body.cylinder((0, 1.32, -0.08), (0, 1.36, -0.10), 0.155, BLACK, 12 if detail else 8)
-    body.cylinder((0, 1.33, -0.09), (0, 1.37, -0.105), 0.042, FRAME, 6)
     if detail:
-        for i, dx in enumerate((0.20, 0.25, 0.30)):
-            body.cylinder((dx, 0.99, 0.06), (dx, 1.24 - i * 0.015, 0.01), 0.010, STEEL, 5)
-            body.cylinder((dx, 1.24 - i * 0.015, 0.01), (dx, 1.28 - i * 0.015, 0.0), 0.018, BLACK, 5)
+        body.cylinder((0, 1.33, -0.09), (0, 1.37, -0.105), 0.042, FRAME, 6)
+    for i, x in enumerate((0.23, 0.27, 0.31) if detail else (0.23,)):
+        y = 1.35 - i * .018
+        if detail:
+            body.cylinder((x, .99, .06), (x, y - .04, -.08), .010, STEEL, 5)
+            body.cylinder((x, y - .04, -.08), (x, y, -.09), .018, BLACK, 5)
+        else:
+            body.cylinder((x, .99, .06), (x, y, -.09), .016, BLACK, 4)
+    if detail:
         # Floor pedals
         for dx in (-0.16, -0.04, 0.10):
             body.box((dx, 0.59, 0.03), (0.06, 0.025, 0.12), BLACK)
 
     # Operator suspension seat & seated operator (open ROPS -> clearly visible from all angles)
     body.box((0, 1.14, -0.48), (0.44, 0.10, 0.42), BLACK)
-    body.section((0, 1.44, -0.66), (0.42, 0.50, 0.09), 0.035, BLACK)
     if detail:
-        # Torso (hi-vis vest), head, hard hat, thighs, shins, boots and arms on steering wheel + levers
-        body.section((0, 1.44, -0.50), (0.34, 0.42, 0.22), 0.045, 0xD8CC46)  # hi-vis vest
-        body.section((0, 1.74, -0.47), (0.18, 0.20, 0.18), 0.04, 0xB88968)   # head
-        body.section((0, 1.86, -0.46), (0.24, 0.12, 0.25), 0.045, YELLOW)    # hard hat
-        body.box((0, 1.825, -0.34), (0.19, 0.025, 0.07), YELLOW)             # hat brim
-        for s in (-1, 1):
-            body.box((s * 0.10, 1.22, -0.28), (0.12, 0.12, 0.36), 0x3A454F)  # thighs
-            body.box((s * 0.10, 0.95, -0.11), (0.11, 0.42, 0.11), 0x3A454F)  # shins
-            body.box((s * 0.10, 0.62, -0.05), (0.12, 0.09, 0.22), 0x2F241C)  # boots
-        # Left arm reaching to steering wheel; right arm reaching to hydraulic levers
-        body.cylinder((-0.18, 1.54, -0.46), (-0.11, 1.36, -0.10), 0.048, 0xB88968, 6)
-        body.cylinder((0.18, 1.54, -0.46), (0.22, 1.28, -0.02), 0.048, 0xB88968, 6)
+        body.section((0, 1.44, -0.66), (0.42, 0.50, 0.09), 0.035, BLACK)
     else:
-        body.box((0, 1.44, -0.50), (0.34, 0.42, 0.22), 0xD8CC46)
-        body.box((0, 1.74, -0.47), (0.18, 0.20, 0.18), 0xB88968)
-        body.box((0, 1.86, -0.46), (0.24, 0.11, 0.25), YELLOW)
-        body.box((0, 1.22, -0.28), (0.32, 0.12, 0.34), 0x3A454F)
+        body.box((0, 1.44, -0.66), (0.42, 0.50, 0.09), BLACK)
+    body.seat_worker((0, 1.19, -.46), .88, [(-.13, 1.39, -.145), (.23, 1.35, -.09)],
+                     feet=[(-.15, .69, -.04), (.15, .69, -.04)], hat=YELLOW, lean=.19)
     return body, lamps_front, lamps_rear, beacon
 
 

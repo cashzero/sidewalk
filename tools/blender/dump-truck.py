@@ -9,7 +9,7 @@ from mathutils import Matrix, Vector
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vehicle_mesh import (CHROME, FRAME, IVORY, RED, RUBBER, STEEL, Mesh,
-                          blender_point, material, pivot, truck_wheel)
+                          blender_point, driver_seat, material, pivot, truck_wheel)
 from road_truck import front_apron, truck_cab
 from vehicle_lod import export_vehicle, triangles
 
@@ -35,6 +35,7 @@ def cab_shapes(detail):
     cab, glass, apron, front = (Mesh() for _ in range(4))
     if detail:
         truck_cab(cab, glass, front, (CAB, ROOF, TRIM))
+        cab.worker_seat['nearLod'] = 1
         front_apron(apron, TRIM)
         return cab, glass, apron, front
     truck_cab(Mesh(), glass, Mesh(), (CAB, ROOF, TRIM))
@@ -42,7 +43,7 @@ def cab_shapes(detail):
     cab.box((0, 2.86, 3.80), (2.33, 0.22, 1.82), ROOF)
     cab.box((0, 2.37, 2.96), (2.27, 0.82, 0.125), CAB)
     cab.box((0, 1.51, 4.969), (1.47, 0.43, 0.10), FRAME)
-    for y in (1.36, 1.51, 1.66):
+    for y in (1.43, 1.61):
         cab.box((0, y, 5.028), (1.35, 0.034, 0.031), STEEL)
     for s in (-1, 1):
         cab.cylinder((s * 1.06, 1.985, 4.87), (s * 1.09, 2.80, 4.62), 0.066, CAB, 5)
@@ -51,8 +52,7 @@ def cab_shapes(detail):
         cab.box((s * 1.35, 2.36, 4.56), (0.115, 0.27, 0.15), FRAME)
         front.box((s * 1.005, 1.46, 5.016), (0.28, 0.14, 0.043), IVORY)
     cab.box((0, 1.95, 4.57), (2.08, 0.13, 0.40), FRAME)
-    cab.box((-0.58, 1.92, 3.73), (0.32, 0.47, 0.23), 0xC3B54C)
-    cab.box((-0.58, 2.16, 3.75), (0.19, 0.19, 0.19), 0xA88466)
+    driver_seat(cab, -.58, 1.15, 3.88, 1.95, True, detail=False)
     apron.section((0, 0.905, 4.632), (2.48, 0.65, 0.79), 0.056, TRIM)
     apron.box((0, 0.87, 5.039), (1.53, 0.14, 0.057), FRAME)
     for s in (-1, 1):
@@ -79,9 +79,9 @@ def chassis(detail):
     add((0, 0.91, -4.02), (2.25, 0.207, 0.23), 0.044, TRIM)
     add((0, 0.74, -4.04), (1.88, 0.103, 0.16), 0.031, FRAME)
     add((0, 0.81, 1.94), (1.25, 0.29, 0.40), 0.041, FRAME)
-    for s in (-1, 1):
-        body.box((s * 0.22, 0.66, 1.94), (0.08, 0.27, 0.235), FRAME)
     if detail:
+        for s in (-1, 1):
+            body.box((s * 0.22, 0.66, 1.94), (0.08, 0.27, 0.235), FRAME)
         for z in AXLES:
             body.cylinder((-0.91, 0.55, z), (0.91, 0.55, z), 0.087, FRAME, 8)
         body.box((0.11, 0.953, -4.15), (0.33, 0.092, 0.026), STEEL)
@@ -214,7 +214,6 @@ def wheel_shape(detail):
     mesh.lathe_x([(-0.18, 0.32), (-0.18, 0.47), (-0.133, 0.55), (0.133, 0.55),
                  (0.18, 0.47), (0.18, 0.32)], RUBBER, 12)
     mesh.cylinder((-0.181, 0, 0), (0.181, 0, 0), 0.323, STEEL, 8)
-    mesh.cylinder((-0.192, 0, 0), (0.192, 0, 0), 0.126, FRAME, 6)
     return mesh
 
 

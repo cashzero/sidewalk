@@ -244,20 +244,20 @@ def interiors(spec, style, trim):
     # Seats, steering wheel and a seated driver sit inside the window band.
     _, width, sill = spec.front[0]
     front_z = spec.front[0][0]
-    z = front_z - (.95 if style == 'bus' else .87 if style == 'van' else .69)
+    bus = style == 'bus'
+    z = front_z - (.95 if bus else .69)
     x = -width * .51
-    driver_y = sill + (.56 if style == 'bus' else .40 if style == 'van' else .29)
+    driver_y = sill + (.56 if bus else .29)
     trim.box((0, sill + .012, front_z - .25), (width * 1.73, .105, .25), BLACK)
     trim.box((x, sill + .13, z - .15), (.32, .42, .105), GRAPHITE)
-    trim.section((x, driver_y - .19, z), (.27, .29, .16), .034, 0x596676)
-    trim.section((x, driver_y + .03, z + .017), (.157, .23, .17), .041, 0xA5785F)
-    trim.section((x, driver_y + .112, z + .015), (.166, .07, .177), .028, 0x393330)
-    wheel_z = z + .30
-    trim.cylinder((x, driver_y - .27, wheel_z), (x, driver_y - .22, wheel_z - .031), .094, BLACK, 8)
-    for side in (-1, 1):
-        trim.cylinder((x + side * .117, driver_y - .13, z + .018),
-                      (x + side * .065, driver_y - .24, wheel_z), .032, 0xA5785F, 5)
-    if style == 'bus':
+    seat_y = driver_y - (.54 if bus else .49)
+    trim.box((x, seat_y - .035, z), (.35, .07, .32), GRAPHITE)
+    wheel_y, wheel_z = driver_y - .21, z + .28
+    trim.cylinder((x, wheel_y - .05, wheel_z + .027), (x, wheel_y, wheel_z), .102, BLACK, 8)
+    trim.seat_worker((x, seat_y, z), .79 if bus else .72,
+                     [(x + side * .09, wheel_y + .025, wheel_z - .025) for side in (-1, 1)],
+                     role='driver', nearLod=2 if bus else 1)
+    if bus:
         for row in (-2.58, -.94, .70, 2.34):
             for side in (-1, 1):
                 trim.box((side * .68, 1.62, row), (.66, .55, .11), 0x415A59)
@@ -425,15 +425,8 @@ def motorcycle(lod):
     mudguard(trim, .30, -.74, lod)
     head.quad((-.14, 1.00, .58), (.14, 1.00, .58), (.116, 1.11, .58), (-.116, 1.11, .58), IVORY)
     tail.quad((.148, .791, -.956), (-.148, .791, -.956), (-.116, .858, -.956), (.116, .858, -.956), 0xBB282F)
-    # The rider stays on the seat across all LODs. Clothing and visor use flat colors.
-    trim.section((0, 1.216, -.31), (.38, .43, .263), .064, 0x4E5C72)
-    oval(trim, (0, 1.54, -.233), (.131, .149, .154), (12, 10, 8)[lod], 3 if lod == 0 else 2, IVORY)
-    trim.section((0, 1.555, -.090), (.224, .103, .055), .029, WINDOW)
-    for side in (-1, 1):
-        seg = (7, 5, 4)[lod]
-        trim.cylinder((side * .124, 1.00, -.29), (side * .221, .82, .012), .069, 0x444854, seg)
-        trim.cylinder((side * .22, .83, .004), (side * .174, .49, -.29), .059, 0x444854, seg)
-        trim.cylinder((side * .157, 1.33, -.294), (side * .253, 1.14, .37), .046, 0x4E5C72, seg)
+    trim.seat_worker((0, 1.03, -.28), .90, [(-.27, 1.12, .43), (.27, 1.12, .43)],
+                     role='rider', lean=.80, feet=[(-.189, .51, -.24), (.189, .51, -.24)])
     return (paint, trim, glass, head, tail), fork
 
 
@@ -500,7 +493,8 @@ def generate(blend_path, out):
             if visible_count > budgets[level]:
                 raise RuntimeError(f'{path.name} exceeds {budgets[level]} triangles')
             bpy.ops.export_scene.gltf(filepath=str(path), collection=collection.name, export_format='GLB',
-                                      export_yup=True, export_animations=False, export_meshopt_compression_enable=True)
+                                      export_yup=True, export_animations=False, export_extras=True,
+                                      export_meshopt_compression_enable=True)
 
         # Build simplified donor meshes before the editable near model.
         for level in (2, 1):

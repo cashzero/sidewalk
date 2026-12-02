@@ -9,7 +9,7 @@ from mathutils import Vector
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vehicle_mesh import (BLACK, CHROME, DARK_YELLOW, FRAME, LIGHT, STEEL, YELLOW,
-                          Mesh, cab, material, pivot)
+                          Mesh, cab, driver_seat, material, pivot)
 from vehicle_lod import export_vehicle
 from crawler_track import linked_track_shoes, simple_shoe
 
@@ -401,10 +401,7 @@ def simple_meshes():
         house.box((x, 1.58, -0.449), (0.066, 1.01, 0.067), YELLOW)
         house.box((x, 1.10, 0.39), (0.062, 0.07, 1.65), FRAME)
     house.box((0.81, 1.16, 0.93), (0.83, 0.1, 0.22), FRAME)
-    house.box((0.81, 1.36, 0.12), (0.34, 0.48, 0.10), FRAME)
-    house.box((0.81, 1.37, 0.28), (0.31, 0.41, 0.23), 0xC3B54C)
-    house.box((0.81, 1.68, 0.26), (0.18, 0.21, 0.19), 0xA78465)
-    house.box((0.81, 1.80, 0.27), (0.23, 0.114, 0.23), 0xEBE3D6)
+    driver_seat(house, .81, .64, .39, 1.77, False, detail=False)
     for z in (-1.76, -0.80):
         house.box((1.32, 0.85, z), (0.05, 0.85, 0.052), FRAME)
     house.box((1.32, 1.27, -1.28), (0.05, 0.052, 1.01), FRAME)

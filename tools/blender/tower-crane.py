@@ -10,7 +10,7 @@ import bpy
 from mathutils import Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from vehicle_mesh import Mesh, blender_point, cab, material, pivot
+from vehicle_mesh import Mesh, blender_point, cab, driver_seat, material, pivot
 from vehicle_lod import export_vehicle, triangles
 
 
@@ -215,10 +215,7 @@ def cabin(lod):
             glass.quad((u,1.102,.152),(u,1.102,2.084),(u,2.09,1.85),(u,2.09,.165),IVORY)
         for a,b in [(2.084,1.85),(.152,.165)]:
             glass.quad((x-.691,1.102,a),(x+.689,1.102,a),(x+.689,2.09,b),(x-.691,2.09,b),IVORY)
-        body.box((x,1.285,z-.12),(.38,.479,.39),METAL)
-        body.box((x,1.52,z-.10),(.31,.41,.24),0xCDBE65)
-        body.box((x,1.80,z-.10),(.19,.20,.19),0xB48B70)
-        body.box((x,1.94,z-.10),(.23,.088,.24),IVORY)
+        driver_seat(body,x,y,z,2.05,False,detail=False)
     else:
         body.box((x,1.421,z),(1.48,1.51,2.05),IVORY)
         for s in (-1,1):

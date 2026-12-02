@@ -1,9 +1,10 @@
 import type { Object3D } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { mountVehicleCrew } from './workerCrew.ts';
 
 /** Fetch and validate a shared template once, then bind an independent rig for each vehicle. */
-function vehicleAsset<T>(file: string, bind: (scene: Object3D) => T) {
+function vehicleAsset<T>(file: string, level: VehicleLod, bind: (scene: Object3D) => T) {
   let template: Object3D | undefined;
   let requested = false;
   return (): T | undefined => {
@@ -12,6 +13,7 @@ function vehicleAsset<T>(file: string, bind: (scene: Object3D) => T) {
       requested = true;
       const url = new URL(`models/${file}`, document.baseURI).href;
       void new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url).then(({ scene }) => {
+        mountVehicleCrew(scene, level);
         bind(scene.clone(true));
         template = scene;
       }).catch((error: unknown) => console.warn(`Unable to load ${file}`, error));
@@ -34,8 +36,8 @@ export function chooseVehicleLod(span: number, previous: VehicleLod, quality: 'h
 }
 
 export function vehicleLods<T>(name: string, bind: (scene: Object3D) => T, includeFar = false) {
-  const load = [vehicleAsset(`${name}.glb`, bind), vehicleAsset(`${name}-lod1.glb`, bind)];
-  if (includeFar) load.push(vehicleAsset(`${name}-lod2.glb`, bind));
+  const load = [vehicleAsset(`${name}.glb`, 0, bind), vehicleAsset(`${name}-lod1.glb`, 1, bind)];
+  if (includeFar) load.push(vehicleAsset(`${name}-lod2.glb`, 2, bind));
   return (level: VehicleLod) => load[Math.min(level, load.length - 1)]();
 }
 

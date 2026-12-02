@@ -19,6 +19,7 @@ import { truckTieDowns } from './truckTieDowns.ts';
 import { cargoSlings } from './cargoSling.ts';
 import { DUMP_BED, DUMP_WHEELS, dumpTruckAsset, poseDumpBody, type DumpBodyRig } from './dumpTruckAsset.ts';
 import { cityTrafficAsset } from './cityTrafficAsset.ts';
+import { seatedWorker } from './workerCrew.ts';
 
 export interface Model {
   root: THREE.Group;
@@ -71,29 +72,9 @@ export function wheel(r: number, w: number, rimColor = PAL.steel): THREE.Group {
   g.add(m);
   return g;
 }
-/** Generic truck cab facing +z. */
-let _opMats: Record<string, THREE.Material> | null = null;
-/**
- * A seated machine operator (hard hat, hi-vis vest), origin at the seat surface, facing +z, hands forward on
- * the wheel / levers.
- */
-export function operator(hat = 0xf2f2ee): THREE.Group {
-  if (!_opMats) _opMats = { vest: mat({ color: 0xf3e33a, rough: 0.7 }), pants: mat({ color: 0x2c3440, rough: 0.8 }), skin: mat({ color: 0xd6a882, rough: 0.6 }), boot: mat({ color: 0x3a2a1c, rough: 0.8 }) };
-  const m = _opMats, g = new THREE.Group();
-  const hatM = mat({ color: hat, rough: 0.35 });
-  for (const s of [-1, 1]) {
-    g.add(box(0.14, 0.13, 0.42, m.pants, { x: s * 0.1, y: 0.07, z: 0.17 }));             // thighs
-    g.add(box(0.12, 0.42, 0.12, m.pants, { x: s * 0.1, y: -0.13, z: 0.36 }));            // shins
-    g.add(box(0.13, 0.08, 0.22, m.boot, { x: s * 0.1, y: -0.36, z: 0.42 }));             // boots 5 mm wider than the shins (flush sides z-fight)
-    g.add(box(0.09, 0.09, 0.34, m.vest, { x: s * 0.22, y: 0.44, z: 0.12, rx: 0.55 }));   // upper arms
-    g.add(box(0.08, 0.08, 0.26, m.skin, { x: s * 0.2, y: 0.32, z: 0.36, rx: -0.15 }));   // forearms
-  }
-  g.add(box(0.38, 0.5, 0.24, m.vest, { y: 0.38, z: -0.02 }));                            // torso
-  g.add(cyl(0.05, 0.06, 0.08, m.skin, { y: 0.66, seg: 8 }));
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), m.skin); head.position.set(0, 0.79, 0.01); g.add(head);
-  const hh = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), hatM); hh.position.set(0, 0.83, 0.01); hh.scale.set(1, 0.8, 1.08); g.add(hh);
-  g.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = true; o.receiveShadow = true; } });
-  return g;
+/** The procedural cab uses the same seated worker while its GLB loads. */
+export function operator(hat = 0xf2f2ee, scale = .83) {
+  return seatedWorker({ at: [0, 0, 0], scale, grips: [[-.14, .28, .41], [.14, .28, .41]], hat }, 1);
 }
 let _glassT: THREE.Material | null = null;
 /** See-through cab glass (the operator inside is visible). */
@@ -110,7 +91,8 @@ export function cab(w: number, h: number, l: number, paint: THREE.Material, opts
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.add(box(0.1, band, 0.1, paint, { x: sx * (w / 2 - 0.05), y: sill + band / 2, z: sz * (l / 2 - 0.05) }));
   g.add(box(w * 0.9, 0.12, 0.3, mm.dark, { y: sill + 0.05, z: l / 2 - 0.25 }));          // dashboard
   g.add(box(0.5, 0.12, 0.45, mm.dark, { x: -w * 0.24, y: sill - 0.24, z: -l * 0.08 }));  // seat
-  const drv = operator(); drv.position.set(-w * 0.24, sill - 0.18, -l * 0.08); g.add(drv);
+  const driver = operator(undefined, Math.min(.83, (band + .15) / .995));
+  driver.position.set(-w * 0.24, sill - 0.18, -l * 0.08); g.add(driver);
   const gl = glassT();
   g.add(box(w - 0.12, band, 0.03, gl, { y: sill + band / 2, z: l / 2 - 0.02, shadow: false }));
   for (const s of [-1, 1]) g.add(box(0.03, band, l - 0.12, gl, { x: s * (w / 2 - 0.02), y: sill + band / 2, shadow: false }));
@@ -894,8 +876,11 @@ export function carModel(variant: number, color: number, detail: () => VehicleDe
     rig = truckRig([{ z: .74, steer: true }, { z: -.74 }], .30, 0, .145);
     rig.root.add(box(.39, .34, 1.20, paint, { y: .7, r: .08 }));
     rig.root.add(box(.32, .13, .62, mm.dark, { y: .95, z: -.29 }));
-    rig.root.add(box(.35, .46, .26, mm.dark, { y: 1.21, z: -.23, rx: .24, r: .06 }));
-    rig.root.add(box(.24, .26, .24, mm.white, { y: 1.52, z: -.16, r: .064 }));
+    rig.root.add(seatedWorker({
+      at: [0, 1.015, -.29], scale: .90, role: 'rider', lean: .80,
+      grips: [[-.27, 1.12, .43], [.27, 1.12, .43]],
+      feet: [[-.19, .59, -.19], [.19, .59, -.19]],
+    }, 2));
     rig.root.add(box(.25, .12, .08, mm.lightOn, { y: 1.03, z: .57, name: 'headlight' }));
     rig.root.add(box(.24, .07, .035, mm.tail, { y: .8, z: -.70, name: 'tail' }));
     for (const x of [-.11, .11]) rig.root.add(box(.06, .64, .07, mm.steel, { x, y: .62, z: .61, rx: -.43 }));

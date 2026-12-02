@@ -9,7 +9,7 @@ from mathutils import Vector
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vehicle_mesh import (BLACK, CHROME, DARK_YELLOW, FRAME, IVORY, LIGHT, RED, STEEL,
-                          YELLOW, Mesh, blender_point, cab, material, pivot)
+                          YELLOW, Mesh, blender_point, cab, driver_seat, material, pivot)
 from tyre_finish import TYRE_TINT, TYRE_UV, tyre_lug, tyre_material
 from vehicle_lod import export_vehicle, triangles
 
@@ -183,9 +183,7 @@ def rear_body(detail):
         for s in (-1, 1):
             for z, lean in [(cab_z - 0.73, 0.025), (cab_z + 0.73, -0.22)]:
                 body.cylinder((s * 0.72, cab_y + 0.46, z), (s * 0.72, cab_y + 1.46, z + lean), 0.048, DARK_YELLOW, 4)
-        body.box((0, cab_y + 0.72, cab_z - 0.16), (0.32, 0.42, 0.22), 0xD1C14E)
-        body.box((0, cab_y + 1.02, cab_z - 0.13), (0.18, 0.20, 0.18), 0xB38565)
-        body.box((0, cab_y + 1.14, cab_z - 0.12), (0.24, 0.11, 0.24), IVORY)
+        driver_seat(body, 0, cab_y, cab_z, 1.56, True, detail=False)
 
     # Cab front roof work lights & roof amber safety beacon
     for s in (-1, 1):

@@ -9,7 +9,7 @@ from mathutils import Matrix, Vector
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vehicle_mesh import (BLACK, CHROME, FRAME, IVORY, RED, RUBBER, STEEL, Mesh,
-                          blender_point, material, pivot, truck_wheel)
+                          blender_point, driver_seat, material, pivot, truck_wheel)
 from vehicle_lod import export_vehicle
 from road_truck import front_apron, truck_cab
 
@@ -218,8 +218,7 @@ def simplified_cab():
         cab.box((side * 1.15, 2.393, 3.06), (0.083, 0.86, 0.083), CREAM)
         cab.box((side * 1.35, 2.32, 4.56), (0.113, 0.28, 0.15), FRAME)
     cab.box((0, 1.95, 4.59), (2.08, 0.13, 0.43), FRAME)
-    cab.box((-0.58, 1.87, 3.71), (0.32, 0.42, 0.24), 0xC3B54C)
-    cab.box((-0.58, 2.17, 3.74), (0.19, 0.18, 0.19), 0xA88466)
+    driver_seat(cab, -.58, 1.15, 3.88, 1.95, True, detail=False)
     return cab
 
 
@@ -255,7 +254,6 @@ def simple_wheel():
     wheel.lathe_x([(-0.185, 0.32), (-0.184, 0.48), (-0.14, 0.55),
                    (0.14, 0.55), (0.184, 0.48), (0.185, 0.32)], RUBBER, 10)
     wheel.cylinder((-0.187, 0, 0), (0.187, 0, 0), 0.325, STEEL, 8)
-    wheel.cylinder((-0.197, 0, 0), (0.197, 0, 0), 0.123, FRAME, 6)
     return wheel
 
 

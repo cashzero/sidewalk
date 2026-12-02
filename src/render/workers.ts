@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { World } from '../sim/world.ts';
 import type { Worker } from '../sim/agents/worker.ts';
 import { mat, merge, PAL, TEX } from './kit.ts';
-import { workerBodyGeometries, workerLod, workerScreenHeight, workerVestMap, type WorkerGeometries, type WorkerLod } from './models/worker.ts';
+import { WORKER_JOINTS as J, workerBodyGeometries, workerLod, workerScreenHeight, workerVestMap, type WorkerGeometries, type WorkerLod } from './models/worker.ts';
 import { MATERIALS, type Material, type Trade } from '../sim/config.ts';
 
 const MAX = 160;
@@ -334,19 +334,19 @@ export class WorkerView {
       }
       base.makeRotationY(yaw).setPosition(x, y + 0.02 - crouch + bob, z);
       // pelvis & legs
-      this.put('pelvis', i, base, 0, 0.95, 0, 0, 0, 0, hip);
+      this.put('pelvis', i, base, 0, J.hipY, 0, 0, 0, 0, hip);
       for (const [sd, side, hp, kn] of [['L', 1, hipL, knL], ['R', -1, hipR, knR]] as const) {
-        const th = this.put('thigh' + sd, i, hip, side * 0.1, -0.05, 0, hp, 0, 0, tmp);
-        const sh = this.put('shin' + sd, i, th, 0, -0.44, 0, kn, 0, 0, tmp2);
-        this.put('boot' + sd, i, sh, 0, -0.4, 0, -hp - kn, 0, 0);
+        const th = this.put('thigh' + sd, i, hip, side * J.thighX, J.thighY, 0, hp, 0, 0, tmp);
+        const sh = this.put('shin' + sd, i, th, 0, -J.knee, 0, kn, 0, 0, tmp2);
+        this.put('boot' + sd, i, sh, 0, -J.ankle, 0, -hp - kn, 0, 0);
       }
       // torso, head, arms
-      this.put('torso', i, hip, 0, 0.05, 0, lean, 0, 0, torsoM);
-      const hd = this.put('head', i, torsoM, 0, 0.58, 0, headP, 0, 0, tmp);
+      this.put('torso', i, hip, 0, J.torsoY, 0, lean, 0, 0, torsoM);
+      const hd = this.put('head', i, torsoM, 0, J.neckY, 0, headP, 0, 0, tmp);
       this.put('hat', i, hd, 0, 0, 0, 0);
       for (const [sd, side, sv, el, out] of [['L', 1, shL, elL, armOutL], ['R', -1, shR, elR, armOutR]] as const) {
-        const uaM = this.put('uarm' + sd, i, torsoM, side * 0.22, 0.5, 0, sv, 0, side * out, tmp);
-        this.put('farm' + sd, i, uaM, 0, -0.3, 0, el, 0, 0, sd === 'R' ? faRM : undefined);
+        const uaM = this.put('uarm' + sd, i, torsoM, side * J.shoulderX, J.shoulderY, 0, sv, 0, side * out, tmp);
+        this.put('farm' + sd, i, uaM, 0, -J.elbow, 0, el, 0, 0, sd === 'R' ? faRM : undefined);
       }
       // colours
       const tr = wk.trade;

@@ -10,7 +10,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crawler_track import linked_track_shoes, simple_shoe
 from vehicle_lod import export_vehicle
-from vehicle_mesh import BLACK, CHROME, FRAME, IVORY, STEEL, Mesh, blender_point, cab, material, pivot
+from vehicle_mesh import BLACK, CHROME, FRAME, IVORY, STEEL, Mesh, blender_point, cab, driver_seat, material, pivot
 
 
 AXLE, TRACK, CENTRE_Y, GROUND, PITCH = 1.92, 1.24, .49, .043, .245
@@ -108,9 +108,7 @@ def upper(high):
         for x in (.592, 1.408):
             body.cylinder((x, 1.90, -.13), (x, 2.88, -.10), .044, FRAME, 4)
             body.cylinder((x, 1.90, 1.31), (x, 2.88, 1.08), .044, FRAME, 4)
-        body.box((1.0, 2.14, .46), (.29, .46, .19), OCHRE)
-        body.box((1.0, 2.47, .46), (.17, .19, .18), 0xB38565)
-        body.box((1.0, 2.60, .46), (.22, .095, .22), IVORY)
+        driver_seat(body, 1.0, 1.43, .59, 1.53, False, detail=False)
     body.box((1.29, 3.005, .1), (.165, .06, .17), FRAME)
     lamp.box((1.29, 3.085, .1), (.13, .095, .11), LIGHT)
     return body, glazing, lamp

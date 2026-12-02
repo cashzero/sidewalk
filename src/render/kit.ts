@@ -392,7 +392,7 @@ export function bakeGrime(root: THREE.Object3D, h = 2.5, strength = 0.35, seed =
   const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
   const v = new THREE.Vector3();
   root.traverse((o) => {
-    if (!(o instanceof THREE.Mesh)) return;
+    if (!(o instanceof THREE.Mesh) || o.userData.noGrime) return;
     const m = o.material as THREE.MeshStandardMaterial;
     if (!m || !(m as any).vertexColors) return;
     const g = o.geometry.clone();

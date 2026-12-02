@@ -68,7 +68,7 @@ def rear_tractor_wheel(detail):
     else:
         profile = [(-0.275, 0.37), (-0.275, 0.69), (-0.18, 0.72), (0.18, 0.72), (0.275, 0.69), (0.275, 0.37)]
         mesh.lathe_x(profile, TYRE_TINT, 32, TYRE_UV[0])
-        mesh.cylinder((-0.278, 0, 0), (0.278, 0, 0), 0.37, YELLOW, 8)
+        mesh.cylinder((-0.278, 0, 0), (0.278, 0, 0), 0.37, YELLOW, 6)
     return mesh
 
 
@@ -144,12 +144,14 @@ def rear_tractor(detail):
         body.section((0, 0.82, -0.92), (0.98, 0.56, 2.48), 0.06, FRAME)
     else:
         body.box((0, 0.82, -0.92), (0.98, 0.56, 2.48), FRAME)
-    body.cylinder((-0.78, REAR_WHEEL[1], REAR_WHEEL[2]),
-                  (0.78, REAR_WHEEL[1], REAR_WHEEL[2]), 0.15, FRAME, 10 if detail else 6)
+    if detail:
+        body.cylinder((-0.78, REAR_WHEEL[1], REAR_WHEEL[2]),
+                      (0.78, REAR_WHEEL[1], REAR_WHEEL[2]), 0.15, FRAME, 10)
     # Front articulation yoke ears mating with front hinge at z = HINGE_Z
     for y in (0.52, 1.24):
         body.box((0, y, 0.20), (0.44, 0.10, 0.42), FRAME)
-    body.cylinder((0, 0.46, HINGE_Z), (0, 1.30, HINGE_Z), 0.085, STEEL, 10 if detail else 6)
+    if detail:
+        body.cylinder((0, 0.46, HINGE_Z), (0, 1.30, HINGE_Z), 0.085, STEEL, 10)
 
     # Rear mudguards / upper fenders & side platform deck
     if detail:
@@ -213,7 +215,8 @@ def rear_tractor(detail):
         body.cylinder((px, 1.74, 0.24), (px, 3.24, 0.16), 0.044, FRAME, psegs)
         body.cylinder((px, 1.74, -0.78), (px, 3.24, -0.74), 0.048, FRAME, psegs)
         # Canopy front work lights
-        body.box((s * 0.56, 3.20, 0.26), (0.12, 0.09, 0.09), FRAME)
+        if detail:
+            body.box((s * 0.56, 3.20, 0.26), (0.12, 0.09, 0.09), FRAME)
         lamps_front.box((s * 0.56, 3.20, 0.31), (0.09, 0.065, 0.022), IVORY)
     if detail:
         body.section((0, 3.29, -0.29), (1.56, 0.11, 1.32), 0.045, YELLOW)
@@ -221,7 +224,8 @@ def rear_tractor(detail):
     else:
         body.box((0, 3.30, -0.29), (1.56, 0.12, 1.32), YELLOW)
     # Roof amber beacon
-    body.cylinder((0.0, 3.38, -0.28), (0.0, 3.43, -0.28), 0.065, FRAME, 8 if detail else 6)
+    if detail:
+        body.cylinder((0.0, 3.38, -0.28), (0.0, 3.43, -0.28), 0.065, FRAME, 8)
     beacon.cylinder((0.0, 3.43, -0.28), (0.0, 3.55, -0.28), 0.055, LIGHT, 10 if detail else 6)
 
     # Instrument console, steering column, throttle lever & visible seated operator
@@ -230,26 +234,15 @@ def rear_tractor(detail):
     body.cylinder((0, 2.51, -0.04), (0, 2.56, -0.06), 0.17, BLACK, 12 if detail else 8)
     # Seat
     body.box((0, 2.12, -0.44), (0.46, 0.12, 0.44), BLACK)
-    body.section((0, 2.44, -0.63), (0.44, 0.52, 0.10), 0.035, BLACK)
     if detail:
-        body.cylinder((0.36, 2.06, -0.10), (0.36, 2.40, -0.14), 0.014, STEEL, 6)
-        body.cylinder((0.36, 2.40, -0.14), (0.36, 2.45, -0.14), 0.028, RED, 6)
-        # Operator (hi-vis yellow vest, dark trousers, boots, hands on wheel & throttle, white hard hat)
-        body.section((0, 2.44, -0.45), (0.36, 0.44, 0.23), 0.045, 0xD8CC46)
-        body.section((0, 2.76, -0.42), (0.19, 0.21, 0.19), 0.04, 0xB88968)
-        body.section((0, 2.88, -0.41), (0.25, 0.13, 0.26), 0.045, IVORY)
-        body.box((0, 2.845, -0.28), (0.20, 0.025, 0.07), IVORY)
-        for s in (-1, 1):
-            body.box((s * 0.10, 2.21, -0.24), (0.13, 0.12, 0.36), 0x3A454F)
-            body.box((s * 0.10, 1.97, -0.07), (0.12, 0.40, 0.12), 0x3A454F)
-            body.box((s * 0.10, 1.79, -0.01), (0.13, 0.09, 0.22), 0x2F241C)
-        body.cylinder((-0.18, 2.55, -0.42), (-0.12, 2.52, -0.06), 0.050, 0xB88968, 6)
-        body.cylinder((0.18, 2.55, -0.42), (0.34, 2.42, -0.14), 0.050, 0xB88968, 6)
+        body.section((0, 2.44, -0.63), (0.44, 0.52, 0.10), 0.035, BLACK)
+        body.cylinder((.30, 2.06, -.10), (.285, 2.44, -.16), .014, STEEL, 6)
+        body.cylinder((.285, 2.44, -.16), (.285, 2.48, -.16), .028, RED, 6)
     else:
-        body.box((0, 2.44, -0.45), (0.36, 0.44, 0.23), 0xD8CC46)
-        body.box((0, 2.76, -0.42), (0.19, 0.21, 0.19), 0xB88968)
-        body.box((0, 2.88, -0.41), (0.25, 0.12, 0.26), IVORY)
-        body.box((0, 2.21, -0.24), (0.34, 0.12, 0.34), 0x3A454F)
+        body.box((0, 2.44, -0.63), (0.44, 0.52, 0.10), BLACK)
+        body.cylinder((.30, 2.06, -.10), (.285, 2.48, -.16), .018, RED, 4)
+    body.seat_worker((0, 2.18, -.425), .88, [(-.149, 2.55, -.09), (.285, 2.48, -.16)],
+                     feet=[(-.15, 1.87, -.05), (.15, 1.87, -.05)], lean=.13)
     return body, lamps_front, lamps_rear, beacon
 
 

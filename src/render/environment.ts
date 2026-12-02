@@ -5,6 +5,8 @@ import { LOT, MAP } from '../sim/config.ts';
 import { hash2, Rng } from '../core/rng.ts';
 import { soldierPileTop } from '../sim/pileRigGeometry.ts';
 import { LAG, forEachLaggingBox } from '../sim/lagging.ts';
+import { WORKER_JOINTS } from './models/worker.ts';
+import { gateGuard } from './models/workerCrew.ts';
 import type { World } from '../sim/world.ts';
 
 function soldierPileGeometry() {
@@ -23,7 +25,7 @@ export class Environment {
   lampLights: THREE.SpotLight[] = [];
   barriers: { arm: THREE.Object3D; gate: { i: number; j: number }; gx: number; gz: number }[] = [];
   /** Gate guards standing at the guard houses: they turn to the lane and signal with the wand while the barrier is up. */
-  guards: { root: THREE.Group; arm: THREE.Group; barrier: number; yaw: number }[] = [];
+  guards: (ReturnType<typeof gateGuard> & { barrier: number; yaw: number })[] = [];
   /** Dynamic deep-pit soldier piles, lagging planks and edge guardrails (rebuilt when Pit.wallVer changes). */
   private pitWallGroup = new THREE.Group();
   private pitWallVer = '';
@@ -283,28 +285,21 @@ export class Environment {
     const dx = b.gx - hx, dz = b.gz - hz;
     // at the house corner nearest the gate, on the side the default camera (from +x/+z) sees, 1.5 m+ clear of the lanes
     const alongX = Math.abs(dx) > Math.abs(dz);
-    const x = alongX ? hx + Math.sign(dx) * 1.0 : hx + 1.45, z = alongX ? hz + 1.45 : hz + Math.sign(dz) * 1.0;
+    const x = alongX ? hx + Math.sign(dx) * 1.0 : hx + 1.70, z = alongX ? hz + 1.70 : hz + Math.sign(dz) * 1.0;
     const yaw = Math.atan2(b.gx - x, b.gz - z);
-    const uni = mat({ color: 0x1f2f4f, rough: 0.7 }), vest = mat({ color: 0xc8e03a, rough: 0.6 }), refl = mat({ color: 0xe8e8e8, rough: 0.3, metal: 0.5 });
-    const skin = mat({ color: 0xd6a882, rough: 0.6 }), boot = mat({ color: 0x2a221c, rough: 0.8 });
-    const root = new THREE.Group(); root.position.set(x, 0, z); root.rotation.y = yaw; root.userData.dyn = true;
-    for (const s of [-1, 1]) {
-      root.add(box(0.12, 0.08, 0.24, boot, { x: s * 0.1, y: 0.04, z: 0.03 }));
-      root.add(box(0.13, 0.83, 0.14, uni, { x: s * 0.1, y: 0.485 }));
-    }
-    root.add(box(0.38, 0.56, 0.24, uni, { y: 1.17 }));               // torso
-    root.add(box(0.4, 0.42, 0.26, vest, { y: 1.2 }));                // hi-vis vest over it (1 cm proud)
-    root.add(box(0.41, 0.05, 0.27, refl, { y: 1.08 }));              // reflective band
-    root.add(cyl(0.05, 0.05, 0.1, skin, { y: 1.5, seg: 8 }));
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), skin); head.position.y = 1.62; head.castShadow = true; root.add(head);
-    root.add(cyl(0.12, 0.12, 0.07, uni, { y: 1.72, seg: 12 }), box(0.2, 0.02, 0.11, uni, { y: 1.69, z: 0.13 })); // cap + peak
-    root.add(box(0.09, 0.58, 0.09, uni, { x: -0.25, y: 1.15 }));    // left arm hanging
-    const arm = new THREE.Group(); arm.position.set(0.25, 1.42, 0); arm.userData.dyn = true; root.add(arm);
-    arm.add(box(0.09, 0.58, 0.09, uni, { y: -0.29 }));
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), skin); hand.position.y = -0.6; arm.add(hand);
-    arm.add(cyl(0.025, 0.025, 0.5, mat({ color: 0x701010, emissive: 0xff3010, ei: 0.6 }), { y: -0.85, seg: 8 })); // traffic wand
+    const guard = gateGuard();
+    const { root, elbow } = guard;
+    root.name = 'gate-guard';
+    root.position.set(x, 0, z);
+    root.rotation.y = yaw;
+    root.userData.dyn = true;
+    const grip = new THREE.Mesh(new THREE.SphereGeometry(.044, 8, 5), mat({ color: 0xd6a882, rough: .7 }));
+    grip.position.y = -WORKER_JOINTS.wrist + .025;
+    elbow.add(grip, cyl(.025, .025, .5, mat({ color: 0x701010, emissive: 0xff3010, ei: 0.6 }), {
+      y: grip.position.y - .245, seg: 8, name: 'traffic-wand',
+    }));
     this.group.add(root);
-    this.guards.push({ root, arm, barrier: bi, yaw });
+    this.guards.push({ ...guard, barrier: bi, yaw });
   }
 
   private prop(p: PropDef) {
@@ -542,8 +537,9 @@ export class Environment {
     // guards: wand raised and waving while their barrier is up, turned a little towards the lane
     for (const g of this.guards) {
       const k = Math.max(0, Math.min(1, this.barriers[g.barrier].arm.rotation.z / 1.45));
-      g.arm.rotation.x = -k * 2.5;
-      g.arm.rotation.z = k > 0.8 ? Math.sin(w.t * 3) * 0.35 : 0;
+      g.shoulder.rotation.x = -k * 2.2;
+      g.shoulder.rotation.z = .12 + Math.max(0, (k - .8) / .2) * Math.sin(w.t * 3) * .35;
+      g.elbow.rotation.x = -k * .3;
       g.root.rotation.y = g.yaw + k * 0.35;
     }
   }

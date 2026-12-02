@@ -10,7 +10,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crawler_track import linked_track_shoes, simple_shoe
 from vehicle_mesh import (BLACK, CHROME, DARK_YELLOW, FRAME, IVORY, LIGHT, STEEL, YELLOW,
-                          Mesh, blender_point, cab, material, pivot)
+                          Mesh, blender_point, cab, driver_seat, material, pivot)
 from vehicle_lod import export_vehicle
 
 
@@ -114,9 +114,7 @@ def superstructure(detail):
         for sign in (-1, 1):
             for z, lean in [(-1.55, 0.02), (-0.09, -0.218)]:
                 body.cylinder((sign * 0.805, 1.87, z), (sign * 0.805, 2.90, z + lean), 0.048, DARK_YELLOW, 4)
-        body.box((0, 2.16, -0.98), (0.32, 0.55, 0.20), 0xCFC14F)
-        body.box((0, 2.52, -0.98), (0.20, 0.19, 0.20), 0xB18465)
-        body.box((0, 2.64, -0.98), (0.26, 0.09, 0.26), IVORY)
+        driver_seat(body, 0, 1.42, -.81, 1.56, False, detail=False)
     body.box((0.63, 3.08, -1.2), (0.21, 0.055, 0.13), FRAME)
     beacon.section((0.63, 3.141, -1.2), (0.14, 0.086, 0.105), 0.023, LIGHT)
     return body, glazing, beacon

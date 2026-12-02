@@ -4,6 +4,12 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 export type WorkerLod = 0 | 1 | 2;
 export type WorkerGeometries = readonly [THREE.BufferGeometry, THREE.BufferGeometry, THREE.BufferGeometry];
 
+export const WORKER_JOINTS = {
+  hipY: .95, torsoY: .05, neckY: .58,
+  shoulderX: .22, shoulderY: .50, elbow: .30, wrist: .276,
+  thighX: .10, thighY: -.05, knee: .44, ankle: .40, sole: .081,
+} as const;
+
 /** Project a standing worker's height and depth onto the orthographic screen's vertical axis. */
 export function workerScreenHeight(pxPerMetre: number, elevation: number) {
   const height = 1.89, depth = .5;
@@ -30,7 +36,9 @@ function vest(lod: WorkerLod) {
 }
 
 /** Reflective tape on the close vest's front and back, painted into the existing surface. */
+let vestMap: THREE.DataTexture | undefined;
 export function workerVestMap() {
+  if (vestMap) return vestMap;
   const size = 64;
   const pixels = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
@@ -48,7 +56,7 @@ export function workerVestMap() {
   map.minFilter = THREE.LinearMipmapLinearFilter;
   map.generateMipmaps = true;
   map.needsUpdate = true;
-  return map;
+  return vestMap = map;
 }
 
 function vestClose() {
@@ -153,7 +161,7 @@ function boot(lod: WorkerLod) {
   return g;
 }
 
-export function workerBodyGeometries() {
+function makeWorkerBodyGeometries() {
   const tiers = (make: (lod: WorkerLod) => THREE.BufferGeometry): WorkerGeometries => [make(0), make(1), make(2)];
   return {
     torso: [vestClose(), vest(1), vest(2)] as WorkerGeometries,
@@ -161,9 +169,14 @@ export function workerBodyGeometries() {
     head: tiers(head),
     hat: tiers(hardHat),
     upperArm: tiers((lod) => limb(lod, .061, .325, .038)),
-    forearm: tiers((lod) => limb(lod, .049, .276, .032)),
+    forearm: tiers((lod) => limb(lod, .049, WORKER_JOINTS.wrist, .032)),
     thigh: tiers((lod) => limb(lod, .072, .457, .02)),
     shin: tiers((lod) => limb(lod, .062, .435, .03)),
     boot: tiers(boot),
   };
+}
+
+let bodyGeometries: ReturnType<typeof makeWorkerBodyGeometries> | undefined;
+export function workerBodyGeometries() {
+  return bodyGeometries ??= makeWorkerBodyGeometries();
 }

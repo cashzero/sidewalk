@@ -1,4 +1,5 @@
 """Shared Blender mesh builders using game-space coordinates in metres."""
+import json
 from math import cos, sin, tau
 
 import bpy
@@ -69,6 +70,10 @@ class Mesh:
         self.faces = []
         self.finish = []
         self.uvs = {}
+        self.worker_seat = None
+
+    def seat_worker(self, at, scale, grips, role='operator', **pose):
+        self.worker_seat = dict(at=at, scale=scale, grips=grips, role=role, **pose)
 
     def add(self, vertices, faces, color, smooth=False):
         offset = len(self.vertices)
@@ -166,6 +171,8 @@ class Mesh:
         obj = bpy.data.objects.new(name, data)
         collection.objects.link(obj)
         obj.parent = parent
+        if self.worker_seat:
+            obj['workerSeat'] = json.dumps(self.worker_seat)
         return obj
 
 
@@ -191,21 +198,20 @@ def cab(body, glass, x, y, z, w, length, driving, paint=YELLOW, roof_paint=LIGHT
     driver_seat(body, driver_x, y, z, length, driving)
 
 
-def driver_seat(body, driver_x, y, z, length, driving):
+def driver_seat(body, driver_x, y, z, length, driving, detail=True):
     body.box((driver_x, y + 0.39, z - length * 0.15), (0.38, 0.12, 0.40), BLACK)
-    body.section((driver_x, y + 0.70, z - length * 0.27), (0.34, 0.52, 0.11), 0.04, BLACK)
-    body.section((driver_x, y + 0.72, z - 0.16), (0.31, 0.41, 0.22), 0.045, 0xD1C14E)
-    body.section((driver_x, y + 1.015, z - 0.13), (0.18, 0.20, 0.18), 0.04, 0xB38565)
-    body.section((driver_x, y + 1.13, z - 0.12), (0.24, 0.12, 0.24), 0.04, IVORY)
-    for s in (-1, 1):
-        body.box((driver_x + s * 0.09, y + 0.46, z + 0.08), (0.12, 0.12, 0.34), 0x435052)
-        body.cylinder((driver_x + s * 0.16, y + 0.81, z - 0.13),
-                      (driver_x + s * 0.15, y + 0.65, z + 0.22), 0.052, 0xB38565, 6)
-        if not driving:
-            body.cylinder((driver_x + s * 0.20, y + 0.44, z + 0.19),
-                          (driver_x + s * 0.18, y + 0.64, z + 0.25), 0.027, BLACK, 6)
+    if detail:
+        body.section((driver_x, y + 0.70, z - length * 0.27), (0.34, 0.52, 0.11), 0.04, BLACK)
+    else:
+        body.box((driver_x, y + 0.70, z - length * 0.27), (0.34, 0.52, 0.11), BLACK)
     if driving:
-        body.cylinder((driver_x, y + 0.65, z + 0.23), (driver_x, y + 0.69, z + 0.25), 0.13, BLACK, 12)
+        body.cylinder((driver_x, y + 0.71, z + 0.20), (driver_x, y + 0.75, z + 0.22), 0.14, BLACK, 12 if detail else 8)
+        grips = [(driver_x + s * .128, y + .75, z + .175) for s in (-1, 1)]
+    else:
+        grips = [(driver_x + s * .185, y + .74, z + .18) for s in (-1, 1)]
+        for s, grip in zip((-1, 1), grips):
+            body.cylinder((driver_x + s * .20, y + .44, z + .12), grip, .027, BLACK, 6 if detail else 4)
+    body.seat_worker((driver_x, y + .45, z - .18), .80, grips, lean=.10)
 
 def truck_wheel(compact=False):
     wheel = Mesh()

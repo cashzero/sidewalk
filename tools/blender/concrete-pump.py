@@ -180,6 +180,7 @@ def carrier(collection):
     root = pivot(collection, 'carrier')
     body, windows, front, rear = Mesh(), Mesh(), Mesh(), Mesh()
     cab(body, windows, 0, 1.12, 4.08, 2.36, 1.97, True, CREAM, IVORY, driver_x=-0.56)
+    body.worker_seat['nearLod'] = 2  # The boom and rigging share the carrier's triangle budget.
     for s in (-1, 1):
         body.box((s * 0.61, 0.99, 0.0), (0.25, 0.36, 9.6), FRAME)
         body.section((s * 1.01, 1.42, -2.89), (0.40, 0.20, 3.06), 0.053, FRAME)
