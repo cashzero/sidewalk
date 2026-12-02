@@ -83,6 +83,7 @@ export class SceneRenderer {
   dispose() {
     this.ac.abort();
     this.rig.dispose();
+    for (const b of this.buildings) b.activePours.dispose();
     for (const { model } of this.views.values()) model.dispose?.();
     this.overlay.dispose();
     this.markers.dispose();

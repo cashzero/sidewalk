@@ -95,7 +95,7 @@ export function towerCraneModel(detail: () => VehicleDetail, load = towerCraneAs
   let fallback: ReturnType<typeof towerCraneFallback> | undefined, mounted: ReturnType<typeof bindTowerCraneAsset> | undefined;
   const sway = { x: 0, z: 0, vx: 0, vz: 0, px: 0, pz: 0, pvx: 0, pvz: 0, init: false, t: 0 };
   const trolleyPosition = new THREE.Vector3(), from = new THREE.Vector3(), to = new THREE.Vector3();
-  let lastKey = '';
+  let lastKey = '', lastSlingKey = '';
   return {
     root, extra: [hook, cables],
     update(e, a, t, night) {
@@ -131,23 +131,35 @@ export function towerCraneModel(detail: () => VehicleDetail, load = towerCraneAs
         sway.x = clamp(sway.x + sway.vx * dt, -.12, .12);
         sway.z = clamp(sway.z + sway.vz * dt, -.12, .12);
       }
-      hook.position.set(x + sway.x * length, hy, z + sway.z * length);
+      const code = Math.round(e.j[3] ?? 0), units = e.j[4] ?? 0;
+      const count = Math.ceil(units - 1e-6);
+      const loadYaw = lja(e, 5, a);
+      const slingT = lj(e, 6, a);
+      const sCode = Math.round(e.j[7] ?? 0), sUnits = e.j[8] ?? 0;
+      const sCount = Math.ceil(sUnits - 1e-6);
+      // Damp sway cleanly while hooking/unhooking so slings align squarely with the resting cargo
+      const damp = sCode > 0 && code === 0 ? 0.15 : 1;
+      hook.position.set(x + sway.x * length * damp, hy, z + sway.z * length * damp);
       rig.hook.rotation.y = angle;
+      cargo.rotation.y = loadYaw;
       for (const [i, rope] of ropes.entries()) {
         rig.trolleyRopes[i].getWorldPosition(from);
         rig.hookRopes[i].getWorldPosition(to);
         rope.set(from, to);
       }
-      const code = Math.round(e.j[3] ?? 0), units = e.j[4] ?? 0;
-      const count = Math.ceil(units - 1e-6);
       const key = `${code}:${count}`;
       if (key !== lastKey) {
         lastKey = key;
         buildCargo(cargo, code, units, 'hook');
         cargo.traverse(mark);
-        const m: CraneLoadMat | undefined = code === SCAFFOLD_MAT_CODE ? 'scaffold' : MATERIALS[code - 1];
-        slings.setLoad(m, count);
       }
+      const slingKey = `${sCode}:${sCount}`;
+      if (slingKey !== lastSlingKey) {
+        lastSlingKey = slingKey;
+        const m: CraneLoadMat | undefined = sCode === SCAFFOLD_MAT_CODE ? 'scaffold' : MATERIALS[sCode - 1];
+        slings.setLoad(m, sCount);
+      }
+      slings.setProgress(slingT);
       slings.update();
       rig.lamp.emissiveIntensity = (Math.sin(t * 3) > 0 ? 1 : .15) * (.3 + night * 2);
     },

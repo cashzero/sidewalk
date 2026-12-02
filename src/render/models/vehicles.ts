@@ -8,7 +8,7 @@ import type { Entity } from '../../sim/entity.ts';
 import { PUMP_L, PUMP_OUTLET_DROP, type Mixer } from '../../sim/agents/trucks.ts';
 import { MATERIALS, type Material } from '../../sim/config.ts';
 import { SCAFFOLD_MAT_CODE, type CraneLoadMat } from '../../sim/agents/cranes.ts';
-import { BED, UNIT_GEOM, bedUnit, padUnit } from '../../sim/cargo.ts';
+import { BED, UNIT_GEOM, bedUnit, padUnit, stageUnit } from '../../sim/cargo.ts';
 import { mobileCraneAsset, mobileCraneOutriggers } from './mobileCraneAsset.ts';
 import { concretePumpAsset, pumpHoseExtend, pumpSupportPose } from './concretePumpAsset.ts';
 import { flatbedAsset, flatbedGateAngle } from './flatbedAsset.ts';
@@ -522,66 +522,14 @@ export function buildCargo(g: THREE.Group, code: number, units: number, where: '
     flattenStatic(g);
     return;
   }
-  if (where !== 'stack') {
-    const m = MATERIALS[code - 1], n = Math.ceil(units - 1e-6);
-    for (let i = 0; i < n; i++) {
-      const u = cargoUnit(m, cm);
-      if (where === 'truck') { const p = bedUnit(m, i); u.rotation.y = Math.PI / 2; u.position.set(p.c, p.y, p.a); }
-      else if (where === 'pad' && pad) { const p = padUnit(m, i, pad[0], pad[1]); u.position.set(p.a, p.y, p.c); }
-      else u.position.set(0, i * UNIT_GEOM[m].h, 0);
-      g.add(u);
-    }
-    g.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = true; o.receiveShadow = true; } });
-    flattenStatic(g);
-    return;
-  }
-  const n = Math.max(1, Math.min(8, Math.round(units)));
-  const along = false as boolean; // legacy floor-staging layout (beds and pads use the shared cargo layout above)
-  for (let k = 0; k < n; k++) {
-    const slot = along ? k % 4 : k % 2, layer = along ? Math.floor(k / 4) : Math.floor(k / 2);
-    const zOff = along ? -2.4 + slot * 1.6 : (slot - 0.5) * 1.0;
-    switch (code) {
-      case 1: { // rebar bundle
-        const len = along ? 6 : 5.5;
-        const b = new THREE.Group();
-        for (let i = 0; i < 7; i++) b.add(cyl(0.05, 0.05, len, cm.rebar, { rz: Math.PI / 2, x: 0, y: (i % 3) * 0.09, z: Math.floor(i / 3) * 0.1 - 0.1, seg: 5 }));
-        b.add(box(0.06, 0.32, 0.34, cm.strap, { x: -len * 0.3, y: 0.08 }), box(0.06, 0.32, 0.34, cm.strap, { x: len * 0.3, y: 0.08 }));
-        if (along) { b.rotation.y = Math.PI / 2; b.position.set((slot - 1.5) * 0.55, 0.12 + layer * 0.3, 0); }
-        else b.position.set(0, layer * 0.3, (slot - 0.5) * 0.5);
-        g.add(b); break;
-      }
-      case 2: { // formwork panels on a pallet
-        const p = new THREE.Group();
-        p.add(box(1.25, 0.12, 2.4, cm.pallet, { y: 0.06 }));
-        for (let i = 0; i < 4; i++) p.add(box(1.2, 0.07, 2.4, i % 2 ? cm.ply : cm.form, { y: 0.16 + i * 0.075 }));
-        p.position.set(along ? (slot % 2 - 0.5) * 1.25 : 0, layer * 0.45, along ? -2 + Math.floor(slot / 2) * 2.5 : zOff);
-        g.add(p); break;
-      }
-      case 3: { // facade panel stillage
-        const p = new THREE.Group();
-        p.add(box(1.0, 0.12, 3.0, cm.pallet, { y: 0.06 }));
-        for (let i = 0; i < 2; i++) p.add(box(0.16, 1.5, 2.9, cm.facade, { x: (i - 0.5) * 0.3, y: 0.85 }));
-        p.add(box(0.08, 1.7, 0.08, cm.rebar, { y: 0.85, z: 1.4 }), box(0.08, 1.7, 0.08, cm.rebar, { y: 0.85, z: -1.4 }));
-        p.position.set(along ? (slot % 2 - 0.5) * 1.1 : 0, 0, along ? -2 + Math.floor(slot / 2) * 3.1 : zOff);
-        if (layer > 0 && along) continue;
-        g.add(p); break;
-      }
-      case 4: { // MEP crates
-        const p = new THREE.Group();
-        p.add(box(1.1, 0.12, 1.1, cm.pallet, { y: 0.06 }));
-        p.add(box(1.0, 0.78, 1.0, cm.crate, { y: 0.51, r: 0.03 }));
-        p.position.set(along ? (slot % 2 - 0.5) * 1.15 : 0, layer * 0.95, along ? -2.5 + Math.floor(slot / 2) * 1.2 + layer * 0 : zOff);
-        g.add(p); break;
-      }
-      case 5: { // block pallets
-        const p = new THREE.Group();
-        p.add(box(1.1, 0.12, 1.1, cm.pallet, { y: 0.06 }));
-        p.add(box(1.0, 0.7, 1.0, cm.block, { y: 0.47 }));
-        p.add(box(1.02, 0.05, 1.02, cm.strap, { y: 0.6 }));
-        p.position.set(along ? (slot % 2 - 0.5) * 1.15 : 0, layer * 0.85, along ? -2.5 + Math.floor(slot / 2) * 1.2 : zOff);
-        g.add(p); break;
-      }
-    }
+  const m = MATERIALS[code - 1], n = Math.ceil(units - 1e-6);
+  for (let i = 0; i < n; i++) {
+    const u = cargoUnit(m, cm);
+    if (where === 'truck') { const p = bedUnit(m, i); u.rotation.y = Math.PI / 2; u.position.set(p.c, p.y, p.a); }
+    else if (where === 'pad' && pad) { const p = padUnit(m, i, pad[0], pad[1]); u.position.set(p.a, p.y, p.c); }
+    else if (where === 'stack') { const p = stageUnit(m, i); u.position.set(p.a, p.y, p.c); }
+    else u.position.set(0, i * UNIT_GEOM[m].h, 0);
+    g.add(u);
   }
   g.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = true; o.receiveShadow = true; } });
   flattenStatic(g);
@@ -648,9 +596,9 @@ export function pumpModel(detail: () => VehicleDetail = () => 0): Model {
   hang.add(cyl(0.103, 0.098, 0.14, mm.steel, { y: -0.075, seg: 10 }));
   const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.066, 0.014, 5, 10).rotateX(Math.PI / 2), mm.rubber);
   mouth.position.y = -hoseLength + 0.018; hang.add(mouth);
-  const flow = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.080, 0.28, 8), mat({ color: 0x8e8a84, rough: 0.78 }));
+  const flow = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.082, 1, 8), mat({ color: 0x8e8a84, rough: 0.72 }));
   flow.name = 'concrete_stream';
-  flow.position.y = -hoseLength - 0.14; flow.visible = false; hang.add(flow);
+  flow.position.y = -hoseLength - 0.14; flow.scale.set(1, 0.28, 1); flow.visible = false; hang.add(flow);
   const pipeline = pumpPipeline(), pipeStart = new THREE.Vector3();
   const line = new THREE.Group(); line.name = 'line_connection'; line.visible = false; root.add(line);
   const route = new THREE.CatmullRomCurve3([
@@ -671,15 +619,24 @@ export function pumpModel(detail: () => VehicleDetail = () => 0): Model {
   const loadLod = vehicleLodInstance(concretePumpAsset, (asset) => {
     asset.root.traverse((o) => { o.userData.pickRoot = root; });
   });
-  const down = new THREE.Vector3(0, -1, 0), localDown = new THREE.Vector3();
+  const down = new THREE.Vector3(0, -1, 0), localDown = new THREE.Vector3(), tipPos = new THREE.Vector3();
   const stowed = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
   const rotation = new THREE.Quaternion(), hanging = new THREE.Quaternion();
+  let streamDrop = 0.28;
   return {
     root, extra: [pipeline.root],
     pipeline(w, e, a, time) {
       const task = e.taskId ? w.tasks.get(e.taskId) : undefined;
       const job = task && w.logistics.jobs[task.d.job];
-      const target = line.visible && job ? w.logistics.pourTarget(job) : null;
+      const pourTgt = job ? w.logistics.pourTarget(job) : null;
+      const target = line.visible ? pourTgt : null;
+      if (pourTgt && !line.visible) {
+        tip.getWorldPosition(tipPos);
+        const mouthY = tipPos.y - hoseLength;
+        streamDrop = THREE.MathUtils.clamp(mouthY - pourTgt.y + 0.04, 0.28, 2.4);
+      } else {
+        streamDrop = 0.28;
+      }
       root.localToWorld(pipeStart.set(4.45, 0.15, -4.58));
       const progress = e.phase === 'unfold' ? THREE.MathUtils.clamp((e.stateT - 0.9) / 4.7, 0, 1) : 1;
       pipeline.update(w, job?.b ?? '', pipeStart, target, progress, lj(e, 8, a), time);
@@ -720,7 +677,8 @@ export function pumpModel(detail: () => VehicleDetail = () => 0): Model {
       const rate = lj(e, 8, a);
       flow.visible = !line.visible && rate > 0.01;
       const pulse = (0.94 + 0.06 * Math.sin(t * 22)) * Math.sqrt(Math.max(0, rate));
-      flow.scale.set(pulse, 1, pulse);
+      flow.position.y = -hoseLength - streamDrop * 0.5;
+      flow.scale.set(pulse, streamDrop, pulse);
       if (lastTime !== undefined) agitation += 3.3 * rate * Math.min(t - lastTime, 0.1);
       if (active) active.agitator.rotation.x = agitation;
       lastTime = t;
@@ -780,7 +738,7 @@ export function mobileCraneModel(detail: () => VehicleDetail = () => 0): Model {
   const extra: THREE.Object3D[] = [hookG, cable.mesh, slings.group];
   bakeGrime(fallback, 2.6, 0.3, 11); freeze(fallback);
   let mounted: ReturnType<typeof mobileCraneAsset>;
-  let lastKey = '';
+  let lastKey = '', lastSlingKey = '';
   const tipW = new THREE.Vector3();
   const ramBase = new THREE.Vector3(0, -0.72, 1.47), ramEnd = new THREE.Vector3(), axle = new THREE.Vector3(1, 0, 0);
   const markPickRoot = (o: THREE.Object3D) => { o.userData.pickRoot = root; };
@@ -829,13 +787,23 @@ export function mobileCraneModel(detail: () => VehicleDetail = () => 0): Model {
       cable.set(rA.set(tipW.x, tipW.y, tipW.z), rB.set(tipW.x, Math.min(tipW.y - 0.1, hy + 0.6), tipW.z));
       const code = Math.round(e.j[7] ?? 0), units = e.j[8] ?? 0;
       const count = Math.ceil(units - 1e-6);
+      const loadYaw = lja(e, 9, a);
+      const slingT = lj(e, 10, a);
+      const sCode = Math.round(e.j[11] ?? 0), sUnits = e.j[12] ?? 0;
+      const sCount = Math.ceil(sUnits - 1e-6);
+      load.rotation.y = loadYaw;
       const key = code + ':' + count;
       if (key !== lastKey) {
         lastKey = key;
         buildCargo(load, code, units, 'hook'); load.traverse(markPickRoot);
-        const lm: CraneLoadMat | undefined = code === SCAFFOLD_MAT_CODE ? 'scaffold' : MATERIALS[code - 1];
-        slings.setLoad(lm, count);
       }
+      const slingKey = sCode + ':' + sCount;
+      if (slingKey !== lastSlingKey) {
+        lastSlingKey = slingKey;
+        const lm: CraneLoadMat | undefined = sCode === SCAFFOLD_MAT_CODE ? 'scaffold' : MATERIALS[sCode - 1];
+        slings.setLoad(lm, sCount);
+      }
+      slings.setProgress(slingT);
       slings.update();
       lights(root, night, false);
     },

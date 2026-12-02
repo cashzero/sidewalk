@@ -9,6 +9,7 @@ import { hash2 } from '../core/rng.ts';
 import { rebarLayout, forEachRebarBox, HOOP_REL, STIRRUP, type RebarKind } from '../sim/rebar.ts';
 import { formworkLayout, forEachFormBox, FORM_CLAMP_REL, type FormKind, type FormLod } from '../sim/formwork.ts';
 import { forEachScaffoldPiece, SCAF } from '../sim/scaffold.ts';
+import { ActivePourView } from './pourMesh.ts';
 
 const B3 = (w: number, h: number, d: number, x = 0, y = 0, z = 0) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
 
@@ -279,9 +280,11 @@ export class BuildingView {
   m: Record<string, IM> = {};
   stair = new THREE.Group();
   stairH = -1;
+  activePours: ActivePourView;
 
   constructor(b: Building) {
     this.b = b;
+    this.activePours = new ActivePourView(b);
     const G = _G ?? (_G = buildGeos()), BM = _BM ?? (_BM = buildMats());
     const E = b.elems;
     const cnt = (t: string) => E.filter((e) => e.t === t).length;
@@ -329,11 +332,13 @@ export class BuildingView {
     const nP = Math.max(1, cnt('pile'));
     mk('pileHead', G.cyl, BM.conc, nP, true, true);
     mk('pileSpoil', G.cone, BM.debris, nP);
-    this.group.add(this.stair);
+    this.group.add(this.stair, this.activePours.group);
   }
 
   update(w: World, cutLevel: number, night: number, pxPerMetre = 14, quality: 'high' | 'medium' | 'low' = 'high') {
     const b = this.b;
+    // Update live 3D paintbrush pour meshes independently of full static building rebuilds
+    this.activePours.update(cutLevel);
     (_BM!.light as THREE.MeshStandardMaterial).emissiveIntensity = night * 1.6;
     const nextLod = chooseFormLod(pxPerMetre, this.formLod, quality);
     const lodChanged = nextLod !== this.formLod;
@@ -442,22 +447,22 @@ export class BuildingView {
         }
         case 'gbeam': {
           const top = L(e.lv), ax = e.ax === 0, len = ax ? e.w : e.d;
-          if (e.bFill > 0) {
-            const full = ax ? len - 0.02 : Math.max(0.1, len - 0.64), l = full * e.bFill;
-            put('blind', ax ? e.x - (full - l) / 2 : e.x, ax ? top - 0.88 : top - 0.882, ax ? e.z : e.z - (full - l) / 2, ax ? l : 0.56, ax ? 0.06 : 0.056, ax ? 0.58 : l);
+          if ((e.st & F.BLIND) || e.bFill >= 1) {
+            const full = ax ? len - 0.02 : Math.max(0.1, len - 0.64);
+            put('blind', e.x, ax ? top - 0.88 : top - 0.882, e.z, ax ? full : 0.56, ax ? 0.06 : 0.056, ax ? 0.58 : full);
           }
           if ((e.st & F.CONC) === 0 && (e.st & F.REBAR || ((e.st & F.BLIND) && e.wk > 0))) drawRebar(e, 'gbeam', e.st & F.REBAR ? 1 : e.wk);
-          if (e.fill > 0) {
-            const full = ax ? len - 0.02 : Math.max(0.1, len - 0.62), l = full * e.fill;
-            put('conc', ax ? e.x - (full - l) / 2 : e.x, top - 0.671, ax ? e.z : e.z - (full - l) / 2, ax ? l : 0.56, ax ? 0.338 : 0.334, ax ? 0.58 : l, 0, concCol(e));
+          if ((e.st & F.CONC) || e.fill >= 1) {
+            const full = ax ? len - 0.02 : Math.max(0.1, len - 0.62);
+            put('conc', e.x, top - 0.671, e.z, ax ? full : 0.56, ax ? 0.338 : 0.334, ax ? 0.58 : full, 0, concCol(e));
           }
           break;
         }
         case 'raft': {
           const top = L(e.lv);
-          if (e.bFill > 0) {
+          if ((e.st & F.BLIND) || e.bFill >= 1) {
             const bw = Math.max(0.2, e.w - 0.64), bd = Math.max(0.2, e.d - 0.64);
-            put('blind', e.x - (bw * (1 - e.bFill)) / 2, top - 0.55, e.z, bw * e.bFill, 0.08, bd);
+            put('blind', e.x, top - 0.55, e.z, bw, 0.08, bd);
           }
           if ((e.st & F.CONC) === 0 && (e.st & F.REBAR || ((e.st & F.BLIND) && e.wk > 0))) drawRebar(e, 'raft', e.st & F.REBAR ? 1 : e.wk);
           const formOn = !!(e.st & F.FORM) && !(e.st & F.STRIP);
@@ -467,7 +472,7 @@ export class BuildingView {
           else if (formOn) drawForm(e, 'raft', 1, false);
           else if (formStage) drawForm(e, 'raft', e.wk, false);
           // top 3 cm above the floor level: a ground-floor raft at grade would be coplanar with the terrain
-          if (e.fill > 0) put('conc', e.x - (e.w * (1 - e.fill)) / 2, top - 0.235, e.z, e.w * e.fill, 0.53, e.d, 0, concCol(e));
+          if ((e.st & F.CONC) || e.fill >= 1) put('conc', e.x, top - 0.235, e.z, e.w, 0.53, e.d, 0, concCol(e));
           break;
         }
         case 'col': case 'wall': {
@@ -526,12 +531,8 @@ export class BuildingView {
           else if (formStage) drawForm(e, 'beam', e.wk, false);
           if ((e.st & F.REBAR || (e.st & F.FORM && e.wk > 0)) && !(e.st & F.CONC)) drawRebar(e, 'beam', e.st & F.REBAR ? 1 : e.wk);
           const lc = Math.max(0.1, len - 0.58);
-          const f = e.st & F.CONC ? 1 : e.fill;
-          if (f > 0) {
-            const l = lc * f;
-            const ox = e.ax === 0 ? -(lc - l) / 2 : 0;
-            const oz = e.ax === 0 ? 0 : -(lc - l) / 2;
-            put('conc', e.x + ox, top - 0.25, e.z + oz, e.ax === 0 ? l : 0.3, 0.5, e.ax === 0 ? 0.3 : l, 0, concCol(e));
+          if ((e.st & F.CONC) || e.fill >= 1) {
+            put('conc', e.x, top - 0.25, e.z, e.ax === 0 ? lc : 0.3, 0.5, e.ax === 0 ? 0.3 : lc, 0, concCol(e));
           }
           break;
         }
@@ -546,7 +547,7 @@ export class BuildingView {
           if ((e.st & F.REBAR || (e.st & F.FORM && e.wk > 0 && !(e.st & F.CONC))) && !(e.st & F.CONC && e.fill >= 1)) {
             drawRebar(e, 'slab', e.st & F.REBAR ? 1 : e.wk);
           }
-          if (e.fill > 0) put('conc', e.x - (e.w * (1 - e.fill)) / 2, top - 0.1, e.z, e.w * e.fill, 0.2, e.d, 0, concCol(e));
+          if ((e.st & F.CONC) || e.fill >= 1) put('conc', e.x, top - 0.1, e.z, e.w, 0.2, e.d, 0, concCol(e));
           break;
         }
         case 'scaf': {

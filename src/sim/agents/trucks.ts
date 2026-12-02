@@ -46,7 +46,7 @@ export function boomPen(a: number[], prof: Float64Array, ty: number): { sum: num
  * sections are searched on a grid; the last two close the chain analytically (two-link IK, both elbows).
  * Picks the pose with the least penetration, then the one closest to `ref`. Null when out of reach.
  */
-export function solveBoom(r: number, h: number, prof: Float64Array, ty: number, ref: number[]): { a: number[]; max: number } | null {
+export function solveBoom(r: number, h: number, prof: Float64Array, ty: number, ref: number[], localFirst = false): { a: number[]; max: number } | null {
   const [, , L3, L4] = PUMP_L;
   let best: number[] | null = null, bestC = Infinity, bestMax = 0;
   const tryPose = (a0: number, a1: number) => {
@@ -66,6 +66,21 @@ export function solveBoom(r: number, h: number, prof: Float64Array, ty: number, 
       if (c < bestC) { bestC = c; best = a; bestMax = p.max; }
     }
   };
+  if (localFirst) {
+    for (let i = -6; i <= 6; i++) for (let k = -6; k <= 6; k++) {
+      const a0 = ref[0] + i * 0.025, a1 = ref[1] + k * 0.025;
+      if (a0 >= LIM[0][0] && a0 <= LIM[0][1] && a1 >= LIM[1][0] && a1 <= LIM[1][1]) tryPose(a0, a1);
+    }
+    if (best && bestMax < 0.3) {
+      const [c0, c1] = best as number[];
+      for (let i = -3; i <= 3; i++) for (let k = -3; k <= 3; k++) {
+        const a0 = c0 + i * 0.008, a1 = c1 + k * 0.008;
+        if (a0 >= LIM[0][0] && a0 <= LIM[0][1] && a1 >= LIM[1][0] && a1 <= LIM[1][1]) tryPose(a0, a1);
+      }
+      return { a: best, max: bestMax };
+    }
+    best = null; bestC = Infinity; bestMax = 0;
+  }
   for (let a0 = LIM[0][0]; a0 <= LIM[0][1] + 1e-9; a0 += 0.05) for (let a1 = LIM[1][0]; a1 <= LIM[1][1] + 1e-9; a1 += 0.05) tryPose(a0, a1);
   if (!best) return null;
   const [c0, c1] = best as number[];
@@ -132,6 +147,15 @@ export class PumpTruck extends Vehicle {
   penetration(w: World, a = this.a, slew = this.slew): number {
     return boomPen(a, this.profile(w, this.yaw + slew), this.turret().y).sum;
   }
+  /** True when the placing boom (or stationary line) is positioned at the current pour target and ready to flow. */
+  atPourTarget(p: { x: number; y: number; z: number } | null): boolean {
+    if (this.line > 0) return true;
+    if (!p || this.boomRoute !== 0) return false;
+    if (Math.hypot(p.x - this.ikP[0], p.y - this.ikP[1], p.z - this.ikP[2]) > 0.85) return false;
+    let err = 0;
+    for (let k = 0; k < 4; k++) err = Math.max(err, Math.abs(this.ik[k] - this.a[k]));
+    return err < 0.08 && Math.abs(angleDiff(this.slew, this.ikS)) < 0.06;
+  }
   /**
    * Solve a clear working pose with the boom tip one hose-and-stream length above pour point p. With `keep`, a point that cannot be
    * reached without passing through the structure leaves the boom on its last clear pose (the crew carries on
@@ -141,7 +165,8 @@ export class PumpTruck extends Vehicle {
     const t = this.turret();
     const head = Math.atan2(p.x - t.x, p.z - t.z);
     const ref = this.ikP[1] > -1e8 ? this.ik : HIGH;
-    const s = solveBoom(Math.hypot(p.x - t.x, p.z - t.z), p.y + PUMP_OUTLET_DROP - t.y, this.profile(w, head), t.y, ref);
+    const nearMove = keep && this.ikOk && Math.hypot(p.x - this.ikP[0], p.y - this.ikP[1], p.z - this.ikP[2]) < 1.2;
+    const s = solveBoom(Math.hypot(p.x - t.x, p.z - t.z), p.y + PUMP_OUTLET_DROP - t.y, this.profile(w, head), t.y, ref, nearMove);
     const clean = !!s && s.max < 0.3;
     const oldClean = keep && this.ikOk && boomPen(this.ik, this.profile(w, this.yaw + this.ikS), t.y).max < 0.3;
     if (clean || !oldClean) {
@@ -292,11 +317,11 @@ export class PumpTruck extends Vehicle {
         if (job.state === 'done') { this.phase = 'fold'; this.flow = 0; t.state = 'completing'; return true; }
         const p = w.logistics.pourTarget(job);
         if (p && !this.line) {
-          // re-solve when the pour moves on, and now and then as the structure around it grows
-          if (Math.hypot(p.x - this.ikP[0], p.y - this.ikP[1], p.z - this.ikP[2]) > 0.3 || w.tick - this.ikT > 1200) this.solveFor(w, p, true);
+          // re-solve smoothly as the brush sweeps across the bay, and now and then as the structure grows
+          if (Math.hypot(p.x - this.ikP[0], p.y - this.ikP[1], p.z - this.ikP[2]) > 0.25 || w.tick - this.ikT > 1200) this.solveFor(w, p, true);
           this.deploy(w, dt, 0.35);
         }
-        this.setState(this.flow ? 'pumping' : 'waitMixer');
+        this.setState(this.flow ? 'pumping' : !this.atPourTarget(p) && !job.waitReason ? 'setup' : 'waitMixer');
         this.wait = this.flow ? '' : job.waitReason;
         return true;
       }
@@ -462,13 +487,47 @@ export class Forklift extends Vehicle {
       const top = topOfLastStack((i) => padUnit(m, i, pw, pd), s.stock[m], want);
       if (!top) return null;
       p = top.bottom; n = top.n;
-    } else { p = padUnit(m, Math.ceil(s.stock[m] - 1e-6), pw, pd); n = want; }
+    } else {
+      const idx = Math.ceil(s.stock[m] - 1e-6);
+      p = padUnit(m, idx, pw, pd);
+      // Only place as many units as stay in this single vertical stack (avoid side-teleporting a wrapped top unit)
+      let fit = 1;
+      const wantN = Math.max(1, Math.ceil(want - 1e-6));
+      while (fit < wantN && padUnit(m, idx + fit, pw, pd).stack === p.stack) fit++;
+      n = Math.min(want, fit);
+    }
     // pad-local (a, c) to world (three.js rotation.y convention)
     const cy = Math.cos(s.yaw), sy = Math.sin(s.yaw), side = padSide(m);
     return { x: s.x + cy * p.a + sy * p.c, z: s.z - sy * p.a + cy * p.c, y: s.y + 0.2 + p.y, dx: sy * side, dz: cy * side, n, zone: s.kind === 'laydown' ? 'laydownB' : 'yard', ignore: 0, gap: APPROACH_GAP };
   }
   /** Fork height (relative to the forklift's ground) that puts the load's bottom at world height y. */
   private forkFor(w: World, y: number) { return y - w.groundY(this.x, this.z) - FORK_LOAD_DY; }
+  /** Roll smoothly forward/backward along the current heading to within 2 cm (below Vehicle.drive's 0.45 m cutoff). */
+  private creepTo(w: World, tx: number, tz: number, dt: number, vmax = 0.6): boolean {
+    const dx = tx - this.x, dz = tz - this.z, d = Math.hypot(dx, dz);
+    if (d <= 0.02) { this.speed = 0; return true; }
+    const dir = Math.atan2(dx, dz);
+    const back = Math.cos(angleDiff(this.yaw, dir)) < 0;
+    const wantH = back ? dir + Math.PI : dir;
+    const err = angleDiff(this.yaw, wantH);
+    if (Math.abs(err) > 0.05) {
+      this.setState('forkAlign');
+      this.yaw += clamp(err, -dt * 0.8, dt * 0.8);
+      this.steer = approach(this.steer, clamp(err * 3.8, -0.6, 0.6), dt * 2.8);
+      this.j[1] = this.steer;
+      this.speed = 0;
+      return false;
+    }
+    this.steer = approach(this.steer, 0, dt * 3);
+    this.j[1] = this.steer;
+    const step = Math.min(d, vmax * dt);
+    this.x += (dx / d) * step;
+    this.z += (dz / d) * step;
+    this.y = w.groundY(this.x, this.z);
+    this.speed = vmax;
+    this.j[0] = (this.j[0] ?? 0) + (back ? -step : step) / this.wheelR;
+    return d - step <= 0.02;
+  }
   private straight(x: number, z: number, rev: boolean) {
     this.route = [{ p: [this.x, this.z, x, z], rev, vmax: 0.9, ev: [], len: Math.hypot(x - this.x, z - this.z) }];
     this.ci = 0; this.si = 0; this.arrived = false; this.destZone = this.zoneId; this.destPort = '';
@@ -512,11 +571,25 @@ export class Forklift extends Vehicle {
         // the planner stops at the nearest open ground; the last few metres onto the pad are a straight creep
         const a = this.standOff(p, p.gap);
         const off = Math.hypot(a.x - this.x, a.z - this.z);
-        if (off > 0.25) {
-          if (off > 12 || this.alignTries > 2) { this.alignTries = 0; this.phase = this.phase === 'toPick' ? 'go' : 'goDrop'; return true; }
+        if (off > 0.55) {
+          if (off > 12 || this.alignTries > 5) { this.alignTries = 0; this.phase = this.phase === 'toPick' ? 'go' : 'goDrop'; return true; }
+          const dir = Math.atan2(a.x - this.x, a.z - this.z);
+          const back = Math.cos(angleDiff(this.yaw, dir)) < -0.15;
+          const wantH = back ? dir + Math.PI : dir;
+          const hErr = angleDiff(this.yaw, wantH);
+          if (Math.abs(hErr) > 0.12) {
+            this.setState('forkAlign');
+            this.yaw += clamp(hErr, -dt * 0.8, dt * 0.8);
+            this.steer = approach(this.steer, clamp(hErr * 3.8, -0.6, 0.6), dt * 2.8);
+            this.j[1] = this.steer;
+            return true;
+          }
           this.alignTries++;
-          const back = Math.cos(angleDiff(this.yaw, Math.atan2(a.x - this.x, a.z - this.z))) < -0.3;
           this.straight(a.x, a.z, back);
+          return true;
+        }
+        if (off > 0.02) {
+          this.creepTo(w, a.x, a.z, dt, 0.65);
           return true;
         }
         this.alignTries = 0;
@@ -531,7 +604,7 @@ export class Forklift extends Vehicle {
         this.j[1] = this.steer;
         this.tilt = approach(this.tilt, tilt, dt * 0.3);
         this.fork = approach(this.fork, h, dt * 0.6);
-        if (Math.abs(angleDiff(this.yaw, yaw)) < 0.01 && Math.abs(this.fork - h) < 0.01 && this.tilt === tilt) {
+        if (Math.abs(angleDiff(this.yaw, yaw)) < 0.01 && Math.abs(this.fork - h) < 0.01 && Math.abs(this.tilt - tilt) < 0.002) {
           const f = this.standOff(p, 0);
           this.straight(f.x, f.z, false);
           this.phase = this.phase === 'toPick' ? 'insert' : 'insert2'; t.state = this.phase === 'insert' ? 'preparing' : 'executing';
@@ -539,19 +612,39 @@ export class Forklift extends Vehicle {
         return true;
       }
       case 'insert': case 'insert2': {
+        const p = target();
         if (this.phase === 'insert') {
-          const p = target();
           const remaining = (this.route[this.ci]?.len ?? 0) - this.cs;
           if (remaining < 0.95) this.tilt = approach(this.tilt, 0, dt * 0.14);
           if (p) this.fork = approach(this.fork, this.forkFor(w, p.y) - 1.53 * Math.sin(this.tilt), dt * 0.25);
+        } else {
+          this.tilt = approach(this.tilt, 0, dt * 0.25);
         }
-        if (this.drive(w, dt)) { this.phase = this.phase === 'insert' ? 'pick' : 'place'; this.stateT = 0; }
+        if (this.drive(w, dt)) {
+          if (p) {
+            const f = this.standOff(p, 0);
+            if (!this.creepTo(w, f.x, f.z, dt, 0.55)) return true;
+          }
+          this.phase = this.phase === 'insert' ? 'pick' : 'place'; this.stateT = 0;
+        }
         return true;
       }
       case 'pick': {
-        // the load leaves the truck / stack the moment the forks start lifting it
+        // Require squared-up heading before lifting so cargo never snaps onto crooked forks
         if (!this.loadUnits) {
           const p = target();
+          if (p) {
+            const yaw = Math.atan2(-p.dx, -p.dz);
+            const err = angleDiff(this.yaw, yaw);
+            if (Math.abs(err) > 0.015 || Math.abs(this.tilt) > 0.005) {
+              this.setState('forkAlign');
+              this.yaw += clamp(err, -dt * 0.8, dt * 0.8);
+              this.steer = approach(this.steer, clamp(err * 3.8, -0.6, 0.6), dt * 2.8);
+              this.j[1] = this.steer;
+              this.tilt = approach(this.tilt, 0, dt * 0.3);
+              return true;
+            }
+          }
           const n = p ? p.n : 0;
           this.loadUnits = n ? w.logistics.forkPick(t, n) : 0; this.loadMat = t.d.mat;
           if (!this.loadUnits) { this.phase = 'withdraw'; this.backOut(w, src); return true; }
@@ -572,19 +665,47 @@ export class Forklift extends Vehicle {
         }
         return true;
       case 'place': {
-        // lower until the load sits on the stack, then hand it over and come back out
+        // Must be squared up, level, and directly over the target stack slot before setting cargo down
         const p = target();
-        const down = p ? this.forkFor(w, p.y) - 0.03 : this.fork - 0.13;
+        if (p) {
+          const yaw = Math.atan2(-p.dx, -p.dz);
+          const err = angleDiff(this.yaw, yaw);
+          if (Math.abs(err) > 0.015 || Math.abs(this.tilt) > 0.005) {
+            this.setState('forkAlign');
+            this.yaw += clamp(err, -dt * 0.8, dt * 0.8);
+            this.steer = approach(this.steer, clamp(err * 3.8, -0.6, 0.6), dt * 2.8);
+            this.j[1] = this.steer;
+            this.tilt = approach(this.tilt, 0, dt * 0.3);
+            return true;
+          }
+          const fx = this.x + Math.sin(this.yaw) * FORK_REACH, fz = this.z + Math.cos(this.yaw) * FORK_REACH;
+          if (Math.hypot(fx - p.x, fz - p.z) > 0.25) {
+            // Target slot shifted while approaching: back out and re-align cleanly instead of teleporting cargo
+            this.phase = 'withdraw2'; this.backOut(w, dst); return true;
+          }
+        }
+        const down = p ? this.forkFor(w, p.y) - 0.02 : this.fork - 0.13;
         this.fork = approach(this.fork, down, dt * 0.25);
         if (this.fork <= down + 1e-3) {
-          w.logistics.forkPlace(t, this.loadUnits);
-          this.loadMat = ''; this.loadUnits = 0; this.tilt = 0;
-          this.phase = 'withdraw2'; t.state = 'completing'; this.backOut(w, dst);
+          const dropN = p ? Math.min(this.loadUnits, p.n) : this.loadUnits;
+          const rem = Math.max(0, this.loadUnits - dropN);
+          w.logistics.forkPlace(t, dropN, rem < 1e-6);
+          this.loadUnits = rem;
+          if (rem < 1e-6) { this.loadMat = ''; this.loadUnits = 0; t.state = 'completing'; }
+          this.tilt = 0;
+          this.phase = 'withdraw2'; this.backOut(w, dst);
         }
         return true;
       }
       case 'withdraw2':
-        if (this.drive(w, dt)) { this.phase = ''; this.ignoreId = 0; w.tasks.complete(w, t); }
+        if (this.drive(w, dt)) {
+          if (this.loadUnits > 1e-6) {
+            this.fork = approach(this.fork, 0.3, dt * 0.6);
+            if (Math.abs(this.fork - 0.3) < 0.01) { this.phase = 'toDrop'; this.arrived = true; }
+          } else {
+            this.phase = ''; this.ignoreId = 0; w.tasks.complete(w, t);
+          }
+        }
         return true;
     }
     return false;

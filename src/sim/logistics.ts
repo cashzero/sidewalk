@@ -13,6 +13,7 @@ import type { Entity } from './entity.ts';
 import { DumpTruck } from './agents/earthmovers.ts';
 import type { Worker } from './agents/worker.ts';
 import { craneLanding, handLanding, liftLandingsOpen } from './landing.ts';
+import { isPaintPourElem, pourCursor, pourCrewSpot } from './pour.ts';
 
 export interface PourJob {
   id: number; wp: number; b: string; station: string; mixStation: string;
@@ -37,7 +38,7 @@ const SCAF_DROPS: Record<string, [number, number][]> = {
   D: [[-4, 18.5], [-10, 18.5], [6, 26], [-16, 27]],
 };
 
-const LIFT_CAP: Record<Material, number> = { rebar: 6, formwork: 8, facade: 4, mep: 4, blocks: 4 };
+const LIFT_CAP: Record<Material, number> = { rebar: 6, formwork: 4, facade: 2, mep: 2, blocks: 2 };
 
 export class Logistics {
   jobs: Record<number, PourJob> = {};
@@ -144,12 +145,14 @@ export class Logistics {
     s.reserved[t.d.mat as Material] -= t.d.units;
     return w.inv.take(s, t.d.mat, Math.min(n, t.d.units));
   }
-  forkPlace(t: Task, units: number) {
+  forkPlace(t: Task, units: number, done = true) {
     const w = this.w!;
     const s = w.inv.stores[t.d.to];
-    s.inbound[t.d.mat as Material] = Math.max(0, s.inbound[t.d.mat as Material] - t.d.units);
+    const dec = done ? Math.max(units, t.d.units - (t.d.placed ?? 0)) : units;
+    t.d.placed = (t.d.placed ?? 0) + units;
+    s.inbound[t.d.mat as Material] = Math.max(0, s.inbound[t.d.mat as Material] - dec);
     w.inv.put(s, t.d.mat, units);
-    w.stats.count('forkMoves');
+    if (done) w.stats.count('forkMoves');
   }
   w: World | null = null;
 
@@ -486,12 +489,12 @@ export class Logistics {
     const elems = [...wp.items].filter((id) => !(b.elems[id].st & flag)).sort((a, c) => {
       const A = b.elems[a], C = b.elems[c]; return A.x - C.x || A.z - C.z;
     });
-    // pour order: beams / ground beams before slabs / raft bays (closest to pump first)
+    // pour order: beams / ground beams before slabs / raft bays, retreating from farthest to nearest the pump
     const st = zoneById.get(b.def.pumpStation)!.pose;
     elems.sort((a, c) => {
       const A = b.elems[a], C = b.elems[c];
       const ga = A.t === 'gbeam' || A.t === 'beam' ? 0 : 1, gc = C.t === 'gbeam' || C.t === 'beam' ? 0 : 1;
-      return ga - gc || Math.hypot(A.x - st.x, A.z - st.z) - Math.hypot(C.x - st.x, C.z - st.z);
+      return ga - gc || Math.hypot(C.x - st.x, C.z - st.z) - Math.hypot(A.x - st.x, A.z - st.z);
     });
     const blindVol = (e: { t: string; w: number; d: number }) => e.t === 'gbeam' ? Math.max(e.w, e.d) * 0.6 * 0.06 : e.w * e.d * 0.08;
     const need = elems.reduce((s, id) => {
@@ -516,16 +519,11 @@ export class Logistics {
     const b = w.bmap[job.b];
     const id = job.elems[Math.min(job.cur, job.elems.length - 1)];
     const e = b.elems[id]; if (!e) return null;
-    const y = e.t === 'col' || e.t === 'wall' ? b.levelY(e.lv) - 0.2
-      : job.blinding ? b.levelY(e.lv) - (e.t === 'gbeam' ? 0.85 : 0.51)
-      : e.t === 'gbeam' ? b.levelY(e.lv) - 0.5
-      : e.t === 'beam' ? b.levelY(e.lv) - 0.18
-      : b.levelY(e.lv);
-    if (e.t === 'beam') {
-      const lc = Math.max(0.1, (e.ax === 0 ? e.w : e.d) - 0.58);
-      const along = (Math.max(0, Math.min(1, e.fill)) - 0.5) * lc;
-      return { x: e.x + (e.ax === 0 ? along : 0), y, z: e.z + (e.ax === 0 ? 0 : along) };
+    if (isPaintPourElem(e.t)) {
+      const cur = pourCursor(b, e, job.blinding ? e.bFill : e.fill, !!job.blinding);
+      if (cur) return { x: cur.x, y: cur.y, z: cur.z };
     }
+    const y = e.t === 'col' || e.t === 'wall' ? b.levelY(e.lv) - 0.2 : b.levelY(e.lv);
     return { x: e.x, y, z: e.z };
   }
   crewPresent(w: World, job: PourJob): number {
@@ -567,6 +565,8 @@ export class Logistics {
       for (const m of job.mixers.map((id) => w.ent(id) as Mixer)) if (m) m.discharging = 0;
       if (crew < Math.min(2, job.crewTasks.length)) { job.waitReason = 'noCrew'; continue; }
       if (!docked.length) { job.waitReason = job.ordered < job.need ? 'noMixer' : 'noMixer'; continue; }
+      const tgt = this.pourTarget(job);
+      if (!pump.atPourTarget(tgt)) { job.waitReason = ''; continue; }
       job.waitReason = '';
       const m = docked[0];
       const b = w.bmap[job.b];
@@ -579,12 +579,15 @@ export class Logistics {
       const nextFill = fill + take / vol;
       if (job.blinding) e.bFill = nextFill; else e.fill = nextFill;
       job.poured += take;
-      b.version++;
-      if (nextFill >= 0.999 || vol * (1 - nextFill) < 0.005) {
+      const finished = nextFill >= 0.999 || vol * (1 - nextFill) < 0.005;
+      // Paint-poured elements are rendered live by ActivePourView; only rebuild static building meshes on start/finish (or vertical col/wall).
+      if (!isPaintPourElem(e.t) || fill === 0 || finished) b.version++;
+      if (finished) {
         if (job.blinding) { e.bFill = 1; e.st |= F.BLIND; e.bPourT = w.gm; }
         else { e.fill = 1; e.st |= F.CONC; e.pourT = w.gm; }
         job.cur++;
         if (job.cur >= job.elems.length) this.finishJob(w, job);
+        else if (!pump.atPourTarget(this.pourTarget(job))) pump.flow = 0;
       }
     }
   }
@@ -651,12 +654,16 @@ export class Logistics {
     return null;
   }
   /** Concrete pour: worker lookup helper. */
-  crewSpot(job: PourJob, k: number): { x: number; z: number } {
+  crewSpot(job: PourJob, k: number): { x: number; z: number; lookX: number; lookZ: number } {
     const w = this.w!;
     const b = w.bmap[job.b];
     const e = b.elems[job.elems[Math.min(job.cur, job.elems.length - 1)]];
+    if (isPaintPourElem(e.t)) {
+      const s = pourCrewSpot(b, e, job.blinding ? e.bFill : e.fill, !!job.blinding, k);
+      if (s) return s;
+    }
     const a = k * 2.1 + w.t * 0.05;
-    return { x: e.x + Math.cos(a) * 1.4, z: e.z + Math.sin(a) * 1.4 };
+    return { x: e.x + Math.cos(a) * 1.4, z: e.z + Math.sin(a) * 1.4, lookX: e.x, lookZ: e.z };
   }
   isWorker(e: Entity): e is Worker { return e.kind === 'worker'; }
 }

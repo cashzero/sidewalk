@@ -1,6 +1,7 @@
-// Where each unit of material physically sits on a truck bed or a storage pad. The simulation (forklift
-// pick / place poses) and the renderer (cargo drawn on beds, pads and forks) use the same layout, so a
-// pallet lifted off a truck is drawn exactly where the forks went in — nothing jumps.
+// Where each unit of material physically sits on a truck bed, a storage pad, or a floor staging area.
+// The simulation (forklift & crane pick / place poses, worker staging spots) and the renderer (cargo
+// drawn on beds, pads, floor stages, forks, and crane hooks) use the exact same layout and sling drop,
+// so cargo handed off between trucks, pads, stages, forks, and crane hooks never jumps or snaps.
 import type { Material } from './config.ts';
 
 /** Unit (pallet / bundle / stillage) geometry: long axis `len`, across `wid`, height per layer, max layers. */
@@ -11,6 +12,34 @@ export const UNIT_GEOM: Record<Material, { len: number; wid: number; h: number; 
   mep: { len: 1.1, wid: 1.1, h: 0.95, layers: 2 },
   blocks: { len: 1.1, wid: 1.1, h: 0.85, layers: 2 },
 };
+/** Geometry of a bundled exterior scaffold lift unit (used on crane hooks and scaffold drop stacks). */
+export const SCAF_UNIT_GEOM = { len: 1.9, wid: 0.92, h: 0.36, layers: 4 } as const;
+
+/** Sling attachment geometry (shared by crane simulation drop height and 3D basket-sling renderer). */
+export const SLING_FITTINGS: Record<Material | 'scaffold', { along: number; shoulder: number; across: number; cradle: number }> = {
+  rebar: { along: 0.30, shoulder: 0.300, across: 0.351, cradle: 0.458 },
+  formwork: { along: 0.33, shoulder: 0.423, across: 0.625, cradle: 0.641 },
+  facade: { along: 0.30, shoulder: 0.373, across: 0.618, cradle: 0.618 },
+  mep: { along: 0.32, shoulder: 0.922, across: 0.522, cradle: 0.568 },
+  blocks: { along: 0.30, shoulder: 0.822, across: 0.522, cradle: 0.568 },
+  scaffold: { along: 0.31, shoulder: 0.34, across: 0.44, cradle: 0.47 },
+};
+
+/** Crane hook eye offset (local Y relative to hook origin) and minimum sling drop below hook origin. */
+export const CRANE_HOOK = {
+  tower: { eyeY: -0.30, minDrop: 2.10 },
+  mobile: { eyeY: -0.33, minDrop: 1.60 },
+} as const;
+
+/** Exact vertical distance (m) from crane hook origin down to the bottom of a hanging load of `count` units. */
+export function craneLoadDrop(material: Material | 'scaffold', count: number, eyeY: number, minDrop: number): number {
+  const g = material === 'scaffold' ? SCAF_UNIT_GEOM : UNIT_GEOM[material];
+  const f = SLING_FITTINGS[material];
+  const n = Math.max(1, Math.ceil(count - 1e-6));
+  const top = (n - 1) * g.h + f.shoulder + 0.028;
+  return Math.max(minDrop, top - eyeY + 0.80);
+}
+
 /** Most units a forklift carries per trip (a double-stacked pair). */
 export const FORK_CAP = 2;
 
@@ -54,12 +83,38 @@ export function padUnit(m: Material, i: number, pw: number, pd: number): UnitPos
   return { a: -pw / 2 + (pw / nx) * (col + 0.5), c: far + side * pitchZ * row, y: layer * g.h, stack: row * nx + col, layer };
 }
 
-/** The units a forklift takes next from a stack of `units` (the top of the last stack, up to FORK_CAP). */
-export function topOfLastStack(pos: (i: number) => UnitPos, units: number, want: number): { n: number; bottom: UnitPos } | null {
+/**
+ * Fixed, non-overlapping floor staging slots inside the 6.0 × 3.8 m landing area (LANDING_HX = 3.0, LANDING_HZ = 1.9).
+ * Adding or removing one material never shifts any other material on the floor, and every material fits under a 3.2 m soffit.
+ */
+export const STAGE_SLOTS: Record<Material, { stacks: [number, number][]; layers: number }> = {
+  rebar: { stacks: [[0, -1.40]], layers: 8 },
+  formwork: { stacks: [[-1.60, -0.30]], layers: 6 },
+  facade: { stacks: [[1.20, -0.32], [1.20, 0.96]], layers: 6 },
+  mep: { stacks: [[-2.15, 0.98]], layers: 3 },
+  blocks: { stacks: [[-0.95, 0.98]], layers: 3 },
+};
+
+/** Unit i of material `m` on a floor staging area: `a` = local X, `c` = local Z, long axis along X (yaw = 0). */
+export function stageUnit(m: Material, i: number): UnitPos {
+  const g = UNIT_GEOM[m], cfg = STAGE_SLOTS[m];
+  let stack = Math.floor(i / cfg.layers);
+  let layer = i - stack * cfg.layers;
+  if (stack >= cfg.stacks.length) {
+    layer += (stack - cfg.stacks.length + 1) * cfg.layers;
+    stack = cfg.stacks.length - 1;
+  }
+  const [a, c] = cfg.stacks[stack];
+  return { a, c, y: layer * g.h, stack, layer };
+}
+
+/** The units taken next from the top of the last stack (contiguous within one stack, up to `maxTake`). */
+export function topOfLastStack(pos: (i: number) => UnitPos, units: number, want: number, maxTake = FORK_CAP): { n: number; bottom: UnitPos } | null {
   const total = Math.ceil(units - 1e-6);
   if (total <= 0) return null;
   const last = pos(total - 1);
   let n = 1;
-  while (n < Math.min(FORK_CAP, want) && total - 1 - n >= 0 && pos(total - 1 - n).stack === last.stack) n++;
+  const cap = Math.min(maxTake, Math.ceil(want - 1e-6));
+  while (n < cap && total - 1 - n >= 0 && pos(total - 1 - n).stack === last.stack) n++;
   return { n, bottom: pos(total - n) };
 }

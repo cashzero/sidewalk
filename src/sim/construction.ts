@@ -16,6 +16,7 @@ import { rebarKindFor, rebarLayout, rebarCursor, rebarSpot, rebarOverhead, PLACE
 import { formworkKindFor, formworkLayout, formworkCursor, formworkSpot, formworkOverhead, FORM_PLACE_F, type FormKind } from './formwork.ts';
 import { isScaffoldWork, scaffoldLayout, scaffoldCursor, scaffoldSpot, scaffoldOverhead, scaffoldRetreatSpot, SCAF, SCAF_PLACE_F } from './scaffold.ts';
 import { LAG, laggingWorkSpot, laggingStackPickSpot } from './lagging.ts';
+import { STAGE_SLOTS, UNIT_GEOM } from './cargo.ts';
 
 /** Fixers shuffle from piece to piece over the bars a little slower than they walk. */
 const MAT_WALK = 1.1;
@@ -365,22 +366,21 @@ export function runWorkerTask(w: World, wk: Worker, t: Task, dt: number) {
   }
 }
 
-const STAGE_EXT: Record<Material, [number, number]> = {
-  rebar: [2.85, 0.55], formwork: [0.70, 1.80], facade: [0.60, 2.10], mep: [0.62, 1.15], blocks: [0.62, 1.15],
-};
-
 /** Standing spot on the perimeter outside a floor staging area's actual material stacks (never inside a stack). */
 function floorStageSpot(w: World, s: Store, wk: Worker): { x: number; z: number } {
   const kinds = MATERIALS.filter((m) => s.stock[m] >= 0.25);
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-  kinds.forEach((m, i) => {
-    const cx = (i - (kinds.length - 1) / 2) * 1.6;
-    const [hx, hz] = STAGE_EXT[m];
-    if (cx - hx < x0) x0 = cx - hx;
-    if (cx + hx > x1) x1 = cx + hx;
-    if (-hz < z0) z0 = -hz;
-    if (hz > z1) z1 = hz;
-  });
+  for (const m of kinds) {
+    const g = UNIT_GEOM[m], cfg = STAGE_SLOTS[m];
+    const nStacks = Math.min(cfg.stacks.length, Math.max(1, Math.ceil(Math.ceil(s.stock[m] - 1e-6) / cfg.layers)));
+    for (let si = 0; si < nStacks; si++) {
+      const [cx, cz] = cfg.stacks[si];
+      if (cx - g.len / 2 < x0) x0 = cx - g.len / 2;
+      if (cx + g.len / 2 > x1) x1 = cx + g.len / 2;
+      if (cz - g.wid / 2 < z0) z0 = cz - g.wid / 2;
+      if (cz + g.wid / 2 > z1) z1 = cz + g.wid / 2;
+    }
+  }
   if (!Number.isFinite(x0)) { x0 = -0.8; x1 = 0.8; z0 = -0.8; z1 = 0.8; }
   const clr = 0.55;
   const px0 = s.x + x0 - clr, px1 = s.x + x1 + clr, pz0 = s.z + z0 - clr, pz1 = s.z + z1 + clr;
@@ -748,10 +748,9 @@ function crewTask(w: World, wk: Worker, t: Task, dt: number) {
     case 'pour': {
       const p = w.logistics.crewSpot(job, t.d.k);
       const dx = p.x - wk.x, dz = p.z - wk.z, dd = Math.hypot(dx, dz);
-      const e = b.elems[job.elems[Math.min(job.cur, job.elems.length - 1)]];
-      if (dd > 0.3) { const s = Math.min(dd, dt * 0.9); wk.x += (dx / dd) * s; wk.z += (dz / dd) * s; wk.anim = 'walk'; }
-      else wk.anim = job.waitReason ? 'idle' : (t.d.k % 2 ? 'vibrate' : 'screed');
-      if (e) wk.yaw = Math.atan2(e.x - wk.x, e.z - wk.z);
+      if (dd > 0.28) { const s = Math.min(dd, dt * 1.45); wk.x += (dx / dd) * s; wk.z += (dz / dd) * s; wk.anim = 'walk'; }
+      else wk.anim = job.waitReason ? 'idle' : (t.d.k === 2 ? 'screed' : 'vibrate');
+      wk.yaw = Math.atan2(p.lookX - wk.x, p.lookZ - wk.z);
       wk.updateY(w, dt);
       break;
     }

@@ -121,21 +121,35 @@ export function pumpPipeline() {
   const up = new THREE.Vector3(0, 1, 0);
   const a = new THREE.Vector3(), b = new THREE.Vector3(), axis = new THREE.Vector3(), centre = new THREE.Vector3(), scale = new THREE.Vector3();
   const q = new THREE.Quaternion(), matrix = new THREE.Matrix4(), nextAxis = new THREE.Vector3();
-  let key = '', previousProgress = -1, points: RoutePoint[] | null = null;
+  let key = '', tipKey = '', previousProgress = -1, basePoints: RoutePoint[] | null = null, points: RoutePoint[] | null = null;
   let total = 0;
   return {
     root,
     update(w: World, building: string, start: RoutePoint, target: RoutePoint | null, progress: number, rate: number, time: number) {
-      if (!target) { root.visible = false; key = ''; return; }
-      const next = [building, start.x.toFixed(2), start.z.toFixed(2), target.x, target.y, target.z, Math.floor(w.tick / 240)].join(':');
+      if (!target) { root.visible = false; key = ''; tipKey = ''; return; }
+      // Cache rigid steel pipeline (truck → ground → riser → floor header) per ~3.5 m cell;
+      // sweep only the final flexible delivery end smoothly to the live brush target.
+      const next = [building, start.x.toFixed(1), start.z.toFixed(1), Math.round(target.x / 3.5), target.y.toFixed(1), Math.round(target.z / 3.5), Math.floor(w.tick / 240)].join(':');
+      const nextTip = `${target.x.toFixed(2)}:${target.y.toFixed(2)}:${target.z.toFixed(2)}`;
       if (key !== next) {
-        points = pourPipelineRoute(w, building, start, target);
+        basePoints = pourPipelineRoute(w, building, start, target);
+        key = next; tipKey = ''; previousProgress = -1;
+      }
+      if (basePoints && tipKey !== nextTip) {
+        if (basePoints.length >= 3) {
+          const floorY = basePoints[basePoints.length - 2].y;
+          points = [...basePoints.slice(0, -2), { x: target.x, y: floorY, z: target.z }, { x: target.x, y: target.y + 0.12, z: target.z }];
+        } else {
+          points = basePoints;
+        }
         total = 0;
-        if (points) for (let i = 1; i < points.length; i++) {
+        for (let i = 1; i < points.length; i++) {
           const a = points[i - 1], b = points[i];
           total += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
         }
-        key = next; previousProgress = -1;
+        tipKey = nextTip; previousProgress = -1;
+      } else if (!basePoints) {
+        points = null;
       }
       root.visible = !!points && progress > 0;
       if (!points) return;

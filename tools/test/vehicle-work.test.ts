@@ -6,10 +6,14 @@ import { mixerWashPose } from '../../src/render/models/mixerWash.ts';
 import { pourPipelineRoute } from '../../src/render/models/pumpPipeline.ts';
 import { truckTieDowns } from '../../src/render/models/truckTieDowns.ts';
 import { poseMixerChute } from '../../src/render/models/mixerAsset.ts';
-import { BED, FORK_REACH, UNIT_GEOM } from '../../src/sim/cargo.ts';
+import { BED, CRANE_HOOK, FORK_REACH, STAGE_SLOTS, UNIT_GEOM, craneLoadDrop, padUnit } from '../../src/sim/cargo.ts';
 import { LOT, MATERIALS, SIM_DT } from '../../src/sim/config.ts';
+import { angleDiff } from '../../src/core/math.ts';
 import { EXCAVATOR, excavatorIk, excavatorTooth, excavatorToothLink } from '../../src/sim/earthmoverGeometry.ts';
 import { Flatbed, Forklift, Mixer } from '../../src/sim/agents/trucks.ts';
+import { TowerCrane, liftPoint } from '../../src/sim/agents/cranes.ts';
+import { LANDING_HX, LANDING_HZ } from '../../src/sim/landing.ts';
+import { PAD_SIZE } from '../../src/sim/layout.ts';
 import { newGame } from '../../src/sim/scenario.ts';
 import { pipeObstructed } from '../../src/sim/skyline.ts';
 import { CW, Terrain } from '../../src/sim/terrain.ts';
@@ -143,6 +147,116 @@ test('forklift turns continuously at stand-off and tips slightly before entering
   }
   assert.ok(steer >= 0.4 && tilt <= -0.015, `steer ${steer}, tilt ${tilt}`);
   assert.equal(fork.phase, 'insert');
+});
+
+test('forklift squares up and levels forks before dropping, and splits across stacks without teleporting', () => {
+  const w = newGame(), fork = new Forklift();
+  w.add(fork);
+  const pad = w.inv.pads('blocks')[0]; // blocks: 2x2 stacks of 2 layers each
+  pad.stock.blocks = 1; // 1 unit already on stack 0 -> only 1 slot left on stack 0 before stack 1
+  pad.inbound.blocks = 2;
+  const t = w.tasks.add(w, {
+    type: 'unload', kinds: ['forklift'], prio: 1, x: pad.x, z: pad.z, zone: 'yard', b: '', label: 'test',
+    d: { truck: 0, to: pad.id, mat: 'blocks', units: 2 },
+  });
+  const [pw, pd] = PAD_SIZE.blocks;
+  const slot0 = padUnit('blocks', 1, pw, pd);
+  const fx = pad.x + slot0.a, fz = pad.z + slot0.c;
+  const dx = 0, dz = -1; // blocks padSide = -1
+  const wantYaw = Math.atan2(-dx, -dz);
+  fork.taskId = t.id; fork.phase = 'place'; fork.arrived = true;
+  fork.loadMat = 'blocks'; fork.loadUnits = 2;
+  fork.x = fx + dx * FORK_REACH; fork.z = fz + dz * FORK_REACH;
+  fork.yaw = wantYaw + 0.35; // deliberately crooked!
+  fork.tilt = 0.08;          // deliberately tilted back!
+  fork.fork = 0.7;
+  let prevStock = pad.stock.blocks;
+  let droppedFirst = false;
+  for (let i = 0; i < 1200 && t.state !== 'done'; i++) {
+    fork.update(w, SIM_DT);
+    if (pad.stock.blocks > prevStock) {
+      // Every drop must occur squared-up and level!
+      assert.ok(Math.abs(angleDiff(fork.yaw, wantYaw)) <= 0.02, `forklift dropped crooked: err=${Math.abs(angleDiff(fork.yaw, wantYaw)).toFixed(3)}`);
+      assert.ok(Math.abs(fork.tilt) <= 0.006, `forklift dropped tilted: tilt=${fork.tilt.toFixed(4)}`);
+      if (!droppedFirst) {
+        assert.equal(pad.stock.blocks, 2, 'first drop places only the 1 unit that fits stack 0');
+        assert.equal(fork.loadUnits, 1, 'remaining 1 unit stays on forks for stack 1');
+        droppedFirst = true;
+      }
+      prevStock = pad.stock.blocks;
+    }
+  }
+  assert.ok(droppedFirst, 'split drop occurred on stack 0');
+  assert.equal(pad.stock.blocks, 3, 'both units placed cleanly across stack 0 and stack 1');
+  assert.equal(fork.loadUnits, 0, 'forks empty after completion');
+});
+
+test('floor staging slots stay non-overlapping inside landing bounds and crane aligns swivel & slings on pick/drop', () => {
+  // 1. All 5 material stage slots sit cleanly inside LANDING_HX x LANDING_HZ without overlap
+  const rects: { m: string; x0: number; x1: number; z0: number; z1: number }[] = [];
+  for (const m of MATERIALS) {
+    const g = UNIT_GEOM[m], cfg = STAGE_SLOTS[m];
+    assert.ok(cfg.layers * g.h <= 3.1, `${m} stage stack fits under ceiling`);
+    for (const [cx, cz] of cfg.stacks) {
+      const r = { m, x0: cx - g.len / 2, x1: cx + g.len / 2, z0: cz - g.wid / 2, z1: cz + g.wid / 2 };
+      assert.ok(r.x0 >= -LANDING_HX - 1e-6 && r.x1 <= LANDING_HX + 1e-6, `${m} within LANDING_HX`);
+      assert.ok(r.z0 >= -LANDING_HZ - 1e-6 && r.z1 <= LANDING_HZ + 1e-6, `${m} within LANDING_HZ`);
+      for (const o of rects) {
+        const sep = r.x1 <= o.x0 - 0.02 || o.x1 <= r.x0 - 0.02 || r.z1 <= o.z0 - 0.02 || o.z1 <= r.z0 - 0.02;
+        assert.ok(sep, `${m} stage slot overlaps ${o.m}`);
+      }
+      rects.push(r);
+    }
+  }
+
+  // 2. Basket slings animate smoothly from 0 -> 1 -> 0
+  const parent = new Group(), load = new Group(); parent.add(load);
+  const lines = cargoSlings(load, CRANE_HOOK.tower.eyeY, CRANE_HOOK.tower.minDrop);
+  lines.setLoad('formwork', 2);
+  lines.setProgress(0);
+  assert.equal(lines.group.visible, false, 'slings hidden at progress 0');
+  lines.setProgress(0.5); lines.update();
+  assert.equal(lines.group.visible, true, 'slings visible mid-rigging');
+  lines.setProgress(1); lines.update();
+  assert.equal(lines.group.visible, true, 'slings visible when taut');
+
+  // 3. Real TowerCrane lift: exact pick/drop coordinates, aligned loadYaw, and sling attach/detach cycle
+  const w = newGame();
+  const tc = w.list.find((e) => e.kind === 'towerCrane') as TowerCrane;
+  assert.ok(tc, 'tower crane exists');
+  let sawRigRamp = false, sawPickAligned = false, sawDropAligned = false, sawReleaseRamp = false;
+  let prevPhase = '';
+  for (let s = 0; s < 14000 && !(sawRigRamp && sawPickAligned && sawDropAligned && sawReleaseRamp); s++) {
+    const tBefore = tc.taskId ? w.tasks.get(tc.taskId) : undefined;
+    const beforePhase = tc.lift.phase;
+    const fromBefore = tBefore?.type === 'lift' ? liftPoint(w, tBefore.d.from, tBefore.d.mat, tc.loadUnits || tBefore.d.units, 'pick') : null;
+    const toBefore = tBefore?.type === 'lift' ? liftPoint(w, tBefore.d.to, tBefore.d.mat, tc.loadUnits || tBefore.d.units, 'drop') : null;
+    const dropBefore = tBefore?.type === 'lift' ? craneLoadDrop(tBefore.d.mat, tc.loadUnits || tBefore.d.units, CRANE_HOOK.tower.eyeY, CRANE_HOOK.tower.minDrop) : 0;
+    w.step();
+    const afterPhase = tc.lift.phase;
+    if (afterPhase === 'rigging' && tc.slingT > 0.1 && tc.slingT < 0.9) sawRigRamp = true;
+    if (afterPhase === 'release' && tc.slingT > 0.1 && tc.slingT < 0.9) sawReleaseRamp = true;
+    if (beforePhase === 'rigging' && afterPhase === 'hoist' && fromBefore) {
+      const h = tc.hookWorld();
+      assert.ok(Math.hypot(h.x - fromBefore.x, h.z - fromBefore.z) < 0.18, 'hook centered over pick stack');
+      assert.ok(Math.abs(h.y - (fromBefore.y + dropBefore)) < 0.12, 'hook at exact sling drop above pick stack');
+      assert.ok(Math.abs(angleDiff(tc.loadYaw, fromBefore.yaw)) < 0.025, 'loadYaw aligned to pick stack');
+      sawPickAligned = true;
+    }
+    if (beforePhase === 'lowerDrop' && afterPhase === 'release' && toBefore) {
+      const h = tc.hookWorld();
+      assert.ok(Math.hypot(h.x - toBefore.x, h.z - toBefore.z) < 0.18, 'hook centered over drop stack');
+      assert.ok(Math.abs(h.y - (toBefore.y + dropBefore)) < 0.12, 'hook at exact sling drop above drop stack');
+      assert.ok(Math.abs(angleDiff(tc.loadYaw, toBefore.yaw)) < 0.025, 'loadYaw squared up before release');
+      sawDropAligned = true;
+    }
+    prevPhase = afterPhase;
+  }
+  void prevPhase;
+  assert.ok(sawRigRamp, 'observed slings wrapping onto cargo during rigging');
+  assert.ok(sawPickAligned, 'observed aligned crane pickup at exact stack coordinates');
+  assert.ok(sawDropAligned, 'observed aligned crane dropoff at exact stack coordinates');
+  assert.ok(sawReleaseRamp, 'observed slings unwrapping off cargo during release');
 });
 
 test('tooth IK reaches a known cutting point with several bucket angles', () => {
