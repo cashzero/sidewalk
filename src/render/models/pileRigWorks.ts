@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PILE_RIG } from '../../sim/pileRigGeometry.ts';
 import { mat, merge, ScreenRope } from '../kit.ts';
 
 const { lerp, smoothstep } = THREE.MathUtils;
@@ -38,7 +39,7 @@ function buildParts(simplified: boolean) {
     pipe: new THREE.CylinderGeometry(.084, .084, 1, 10).translate(0, -.5, 0),
     bore: new THREE.CircleGeometry(.398, simplified ? 12 : 24).rotateX(-Math.PI / 2),
     hopperFill: new THREE.CircleGeometry(.207, simplified ? 8 : 16).rotateX(-Math.PI / 2),
-    grout: new THREE.CircleGeometry(.393, simplified ? 12 : 24).rotateX(-Math.PI / 2),
+    grout: new THREE.CylinderGeometry(.393, .393, .5, simplified ? 12 : 24).translate(0, -.25, 0),
     steel: mat({ color: 0x626c70, metal: .45, rough: .62 }),
     cageSteel: mat({ color: 0x6c4839, metal: .34, rough: .75 }),
     hopperSteel: mat({ color: 0x7a9181, metal: .35, rough: .63 }),
@@ -65,7 +66,7 @@ export function pileRigWorks() {
   const hopper = add(g.tremie, g.hopperSteel, 'tremie_hopper');
   const pipe = add(g.pipe, g.steel, 'tremie_pipe');
   const bore = add(g.bore, g.ground, 'bore', false);
-  const grout = add(g.grout, g.wet, 'wet_concrete', false);
+  const grout = add(g.grout, g.wet, 'wet_concrete', true);
   const mix = add(g.hopperFill, g.wet, 'wet_concrete_in_hopper', false);
   const rope = new ScreenRope(0x363436, .035);
   const sling = [-1, 1].map(() => new ScreenRope(0x363436, .019));
@@ -92,8 +93,7 @@ export function pileRigWorks() {
       bore.position.set(x, ground + .026, z);
       bore.visible = p < .82;
       grout.visible = p >= .82;
-      const fillHeight = lerp(.022, .23, smoothstep(p, .82, .94));
-      grout.position.set(x, ground + lerp(fillHeight, .026, smoothstep(p, .963, .993)), z);
+      grout.position.set(x, ground + lerp(.022, PILE_RIG.castTop, smoothstep(p, .82, .94)), z);
       // Preserve the cage's bar spacing while its full length descends into the hole.
       cage.position.set(x, ground + lerp(5.55, -.11, smoothstep(p, .52, .74)), z);
       cage.visible = p >= .52 && p < .74;

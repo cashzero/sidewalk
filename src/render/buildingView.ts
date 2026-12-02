@@ -9,6 +9,7 @@ import { hash2 } from '../core/rng.ts';
 import { rebarLayout, forEachRebarBox, HOOP_REL, STIRRUP, type RebarKind } from '../sim/rebar.ts';
 import { formworkLayout, forEachFormBox, FORM_CLAMP_REL, type FormKind, type FormLod } from '../sim/formwork.ts';
 import { forEachScaffoldPiece, SCAF } from '../sim/scaffold.ts';
+import { PILE_RIG } from '../sim/pileRigGeometry.ts';
 import { ActivePourView } from './pourMesh.ts';
 
 const B3 = (w: number, h: number, d: number, x = 0, y = 0, z = 0) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
@@ -429,14 +430,16 @@ export class BuildingView {
             }
             break;
           }
-          // cast pile: once excavation exposes the pile head, show over-pour cap shrinking during pileChip and exposed anchor dowels
-          const gy = w.groundY(e.x, e.z);
+          // cast pile: visible protruding slightly above grade right after casting, exposed deeper by excavation,
+          // then chipped down during pileChip to reveal anchor dowels until enclosed by the raft pour
           const raftCast = rafts.some((r2) => Math.abs(r2.x - e.x) <= r2.w / 2 + 0.01 && Math.abs(r2.z - e.z) <= r2.d / 2 + 0.01 && (r2.st & F.CONC));
-          if (gy < top - 0.25 && !raftCast) {
+          if (!raftCast) {
             const cutY = top - 0.52;
-            const capH = (e.st & F.DONE) ? 0.04 : Math.max(0.04, 0.58 * (1 - e.wk));
+            const fullCapH = (top + PILE_RIG.castTop) - cutY;
+            const capH = (e.st & F.DONE) ? 0.04 : Math.max(0.04, fullCapH * (1 - e.wk));
             put('pileHead', e.x, cutY - 0.45, e.z, 0.8, 0.45 + capH, 0.8, 0, concCol(e));
             if (!(e.st & F.DONE) && e.wk > 0.05) {
+              const gy = w.groundY(e.x, e.z);
               put('pileSpoil', e.x + 0.75, gy - 0.02, e.z + 0.65, 0.45 + e.wk * 0.55, 0.12 + e.wk * 0.28, 0.45 + e.wk * 0.55);
             }
             if ((e.st & F.DONE) || e.wk > 0.35) {

@@ -6,6 +6,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { bindPileRigAsset, type PileRigPose } from '../../src/render/models/pileRigAsset.ts';
 import { pileRigModel } from '../../src/render/models/pileRig.ts';
+import { BuildingView } from '../../src/render/buildingView.ts';
 import { PileRig } from '../../src/sim/agents/pileRig.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
 import { F } from '../../src/sim/building.ts';
@@ -148,6 +149,7 @@ test('a real rig step aligns with a cast pile and exposes casing, cage, tremie a
         lastTremieY = tremie.position.y;
       } else if (rig.state === 'extract' && p < .99) {
         assert.ok(casing.visible && casing.position.y > lastCasingY);
+        assert.ok(grout.visible && grout.position.y >= w.groundY(target.x, target.z) + PILE_RIG.castTop - .002);
       }
     }
     if (target.st & F.CONC) { firstCast = true; break; }
@@ -207,4 +209,73 @@ test('the hammer follows a soldier pile to grade and lifts before the rig moves 
   assert.ok(hits > 100);
   assert.ok(release > 1.75, `lifted to ${release}, carrier at ${model.root.position.y}`);
   assert.equal(rig.phase, 'pick');
+});
+
+test('cast piles in building A remain visible slightly above grade before excavation, shrink on chip, and hide under cast raft', () => {
+  const prevDoc = globalThis.document;
+  const stubCtx = {
+    createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    putImageData() {},
+    fillRect() {},
+    strokeRect() {},
+    clearRect() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    arc() {},
+    fill() {},
+    stroke() {},
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  };
+  (globalThis as unknown as { document: unknown }).document = {
+    createElement: () => ({ width: 0, height: 0, getContext: () => stubCtx }),
+  };
+  try {
+    const w = greenfield();
+    const A = w.bmap.A;
+    const view = new BuildingView(A);
+    const pile = A.elems.find((e) => e.t === 'pile')!;
+    const gy = w.groundY(pile.x, pile.z);
+
+    // Before casting: no pileHead drawn
+    view.update(w, 99, 0);
+    assert.equal(view.m.pileHead.count, 0);
+
+    // Immediately after casting (still unexcavated): visible and slightly above grade
+    pile.st |= F.CONC;
+    pile.fill = 1;
+    pile.pourT = w.gm;
+    A.version++;
+    view.update(w, 99, 0);
+    assert.equal(view.m.pileHead.count, 1);
+    const m = new Matrix4();
+    const p = new Vector3();
+    view.m.pileHead.getMatrixAt(0, m);
+    p.setFromMatrixPosition(m);
+    const sy = new Vector3().setFromMatrixColumn(m, 1).length();
+    const yTop = p.y + sy;
+    assert.ok(Math.abs(yTop - (A.levelY(A.base) + PILE_RIG.castTop)) < 1e-4, `pile top ${yTop} matches castTop`);
+    assert.ok(yTop > gy + 0.15 && yTop < gy + 0.4, `pile top ${yTop} protrudes slightly above ground ${gy}`);
+
+    // After pile-head chipping: top lowers to cutY + 0.04
+    pile.st |= F.DONE;
+    A.version++;
+    view.update(w, 99, 0);
+    assert.equal(view.m.pileHead.count, 1);
+    view.m.pileHead.getMatrixAt(0, m);
+    p.setFromMatrixPosition(m);
+    const chippedTop = p.y + new Vector3().setFromMatrixColumn(m, 1).length();
+    assert.ok(Math.abs(chippedTop - (A.levelY(A.base) - 0.48)) < 1e-4, `chipped top ${chippedTop}`);
+
+    // Once touching raft bay is cast: pileHead is enclosed and hidden
+    for (const r of A.elems) if (r.t === 'raft') r.st |= F.CONC;
+    A.version++;
+    view.update(w, 99, 0);
+    assert.equal(view.m.pileHead.count, 0);
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
+    else (globalThis as unknown as { document: unknown }).document = prevDoc;
+  }
 });
