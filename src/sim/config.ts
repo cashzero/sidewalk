@@ -81,6 +81,8 @@ export const MACHINE_DEPLOY_FEE: Partial<Record<MachineKind, number>> = {
   pump: 5000, forklift: 1200, roller: 2500, pileRig: 6500,
 };
 
+/** Clock time (game minutes after midnight) at which every scenario starts: 08:40 of its first day. */
+export const START_MIN = 8 * 60 + 40;
 export const WORK_START_MIN = 6 * 60 + 30;  // 06:30
 export const WORK_END_MIN = 21 * 60 + 30;   // 21:30
 export const LUNCH_START_MIN = 12 * 60;

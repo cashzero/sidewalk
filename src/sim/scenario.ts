@@ -83,7 +83,7 @@ function preloadedFacade(w: World, b: Building) {
 }
 
 export interface SiteOpts { roughD?: boolean; stockpile?: boolean; predig?: Partial<Record<string, number>> }
-/** Lot terrain, surfaces, storage pads, budget — no construction progress, machines or crews. */
+/** Lot terrain, surfaces, storage pads — no construction progress, machines or crews. */
 export function baseSite(seed = 20261130, o: SiteOpts = {}): World {
   const { roughD = true, stockpile = true, predig = {} } = o;
   const w = new World(seed);
@@ -123,7 +123,6 @@ export function baseSite(seed = 20261130, o: SiteOpts = {}): World {
   T.markDirty(0, 0, 128, 88);
   w.nav.recomputeAll();
 
-  w.inv.budget = 3_200_000;
   for (const p of initialPads()) w.inv.addPad(p);
   return w;
 }
@@ -300,7 +299,7 @@ function progressedSite(seed: number, o: ProgressOpts): World {
 // ------------------------------------------------------------------ empty-lot start (also the test kit's composable base)
 export interface Crew { rebar?: number; carpenter?: number; concrete?: number; laborer?: number; facade?: number; mep?: number }
 export interface Fleet { excavator?: number; dumpTruck?: number; loader?: number; bulldozer?: number; roller?: number; pileRig?: number; pump?: number; mobileCrane?: number; forklift?: number }
-export interface GreenOpts { seed?: number; crew?: Crew; fleet?: Fleet; stock?: number; budget?: number; roughD?: boolean }
+export interface GreenOpts { seed?: number; crew?: Crew; fleet?: Fleet; stock?: number; roughD?: boolean }
 export const FULL_CREW: Crew = { rebar: 7, carpenter: 7, concrete: 4, laborer: 10, facade: 4, mep: 3 };
 export const FULL_FLEET: Fleet = { excavator: 1, dumpTruck: 3, loader: 1, bulldozer: 1, roller: 1, pileRig: 1, pump: 1, mobileCrane: 1, forklift: 1 };
 
@@ -310,7 +309,6 @@ export function greenfield(o: GreenOpts = {}): World {
   addInfrastructure(w);
   const stock = o.stock ?? 1;
   fillPads(w, 'rebar', 9 * stock); fillPads(w, 'formwork', 16 * stock); fillPads(w, 'facade', 7 * stock); fillPads(w, 'mep', 7 * stock); fillPads(w, 'blocks', 5 * stock);
-  if (o.budget !== undefined) w.inv.budget = o.budget;
   const fl = { ...FULL_FLEET, ...(o.fleet ?? {}) };
   const make: Record<keyof Fleet, (k: number) => Vehicle> = {
     excavator: (k) => placeMachine(w, new Excavator(), `${MACHINE_LABEL.excavator} EX-${k + 1}`, 'pitC', 24.5 - k * 6, 12.5, Math.PI * 0.75),

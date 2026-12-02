@@ -2,7 +2,7 @@
 // element tasks for crews, computes floor staging demand and progress payments.
 import type { World } from './world.ts';
 import type { Task } from './tasks.ts';
-import { F, WPS, CURE_TIME, MACHINE_VALUE, type WP, type Elem, type Building, type WPKind } from './building.ts';
+import { F, WPS, CURE_TIME, type WP, type Elem, type Building, type WPKind } from './building.ts';
 import { CURE_SLAB_STRIP, LOT, MATERIALS, TS, type Material } from './config.ts';
 import { SURF, TW } from './terrain.ts';
 import type { Demand } from './logistics.ts';
@@ -337,14 +337,12 @@ export class Construction {
       const strip = b.wps.map((id) => w.wps[id]).find((x) => x.kind === 'slabStrip' && x.lv === wp.lv && x.zn === wp.zn);
       if (strip) strip.minT = w.gm + (CURE_SLAB_STRIP - (CURE_TIME.slabSet ?? 0));
     }
-    const value = spec.valuePerItem * wp.items.length + (MACHINE_VALUE[wp.kind] ?? 0);
-    if (value > 0) w.inv.earn(w.gm, value * w.settings.payRate, '工程款');
     b.version++;
     if (wp.kind === 'backfill' && w.earth.pits[wp.b]) w.earth.pits[wp.b].wallVer++;
     if (['slabPour', 'raftPour', 'blinding', 'facade', 'excavate', 'piling', 'retainingPile', 'roof', 'prep', 'backfill'].includes(wp.kind)) {
-      w.log(`${b.def.name} ${spec.label}${wp.kind === 'excavate' || wp.kind === 'prep' || wp.kind === 'backfill' ? '' : `（${this.levelName(b, wp.lv)}${b.def.zones > 1 && spec.cat === 'pour' ? ' 第' + (wp.zn + 1) + '區' : ''}）`}完成`, 'milestone');
+      w.log(`${b.def.name} ${spec.label}${wp.kind === 'excavate' || wp.kind === 'prep' || wp.kind === 'backfill' ? '' : `（${this.levelName(b, wp.lv)}${b.def.zones > 1 && spec.cat === 'pour' ? ' 第' + (wp.zn + 1) + '區' : ''}）`}完成`, 'milestone', { b: b.id });
     }
-    if (wp.kind === 'cleanup') { w.logistics.clearGroundScafBundles(wp.b); b.complete = true; w.log(`🏁 ${b.def.name} 竣工！`, 'milestone'); }
+    if (wp.kind === 'cleanup') { w.logistics.clearGroundScafBundles(wp.b); b.complete = true; w.log(`🏁 ${b.def.name} 竣工！`, 'milestone', { b: b.id }); }
   }
 
   /** Overall progress of a building (0..1) weighted by work package count. */

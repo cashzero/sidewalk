@@ -15,7 +15,7 @@ for (let i = 0; i < steps; i++) {
     const busy = w.workers().filter((x) => x.taskId).length;
     const onsite = w.workers().filter((x) => x.onSite).length;
     const waits = Object.entries(w.stats.cur).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => `${k}:${v.toFixed(0)}`).join(' ');
-    console.log(`D${w.clock.day} ${h}h prog ${(w.overallProgress() * 100).toFixed(2)}% $${(w.inv.budget / 1000).toFixed(0)}k tasks ${w.tasks.list().length} wk ${busy}/${onsite} ents ${w.list.length} pitC ${(w.earth.pits.C.progress(w) * 100).toFixed(1)}% stock ${w.earth.stockVolume(w).toFixed(0)} | ${waits}`);
+    console.log(`D${w.clock.day} ${h}h prog ${(w.overallProgress() * 100).toFixed(2)}% cost $${(w.inv.cost / 1000).toFixed(0)}k tasks ${w.tasks.list().length} wk ${busy}/${onsite} ents ${w.list.length} pitC ${(w.earth.pits.C.progress(w) * 100).toFixed(1)}% stock ${w.earth.stockVolume(w).toFixed(0)} | ${waits}`);
   }
 }
 const ms = performance.now() - t1;

@@ -2,7 +2,7 @@
 // Rendering reads from it; nothing here depends on rendering.
 import { Rng } from '../core/rng.ts';
 import {
-  SIM_DT, TS, WORK_START_MIN, WORK_END_MIN, LUNCH_START_MIN, LUNCH_END_MIN, WAGE_PER_DAY, NIGHT_WAGE_FACTOR, MIN_RENT_MIN, MACHINE_RENT,
+  SIM_DT, TS, START_MIN, WORK_START_MIN, WORK_END_MIN, LUNCH_START_MIN, LUNCH_END_MIN, WAGE_PER_DAY, NIGHT_WAGE_FACTOR, MIN_RENT_MIN, MACHINE_RENT,
   type Material, MATERIALS, LOT, MACHINE_DEPLOY_FEE, MACHINE_LABEL, RECRUIT_FEE, TRADE_LABEL, MATERIAL_LABEL, type Trade,
 } from './config.ts';
 import { PAD_SIZE, RETIRED_EAST_GATE } from './layout.ts';
@@ -11,7 +11,7 @@ import { GroundNav, RoadNet } from './nav.ts';
 import { Locks } from './locks.ts';
 import { Entity } from './entity.ts';
 import { TaskBoard, type Task } from './tasks.ts';
-import { Inventory, type Store } from './inventory.ts';
+import { Inventory, BIG_EXPENSE, type Store } from './inventory.ts';
 import { Building, F, type WP, type WPKind } from './building.ts';
 import { Construction, runWorkerTask } from './construction.ts';
 import { Logistics } from './logistics.ts';
@@ -26,13 +26,15 @@ import { PumpTruck, Mixer, Flatbed, Forklift, CityCar } from './agents/trucks.ts
 import { tileOf } from './layout.ts';
 import { Vehicle } from './vehicle.ts';
 
-export const START_MIN = 8 * 60 + 40;
+export { START_MIN };
 
 export interface Weather { kind: 'clear' | 'cloudy' | 'rain' | 'windy'; rain: number; wind: number; cloud: number; temp: number; timer: number; targetRain: number; targetWind: number; targetCloud: number }
-export interface LogEntry { t: number; text: string; kind: string }
+/** `e`: entity, `b`: building, `x`/`z`: a spot the event is about (the UI's event list locates it). */
+export interface LogRef { e?: number; b?: string; x?: number; z?: number }
+export interface LogEntry extends LogRef { t: number; text: string; kind: string }
 export interface Settings {
   nightShift: boolean; autoProcure: boolean; nightSkip: boolean; concreteInterval: number;
-  reorder: Record<Material, number>; payRate: number; haulOffsite: boolean;
+  reorder: Record<Material, number>; haulOffsite: boolean;
 }
 
 export class Stats {
@@ -103,7 +105,7 @@ export class World {
   events: LogEntry[] = [];
   weather: Weather = { kind: 'clear', rain: 0, wind: 3, cloud: 0.15, temp: 24, timer: 420, targetRain: 0, targetWind: 3, targetCloud: 0.15 };
   settings: Settings = {
-    nightShift: false, autoProcure: true, nightSkip: true, concreteInterval: 28, payRate: 1.0, haulOffsite: true,
+    nightShift: false, autoProcure: true, nightSkip: true, concreteInterval: 28, haulOffsite: true,
     reorder: { rebar: 0.45, formwork: 0.3, facade: 0.4, mep: 0.4, blocks: 0.4 },
   };
   clock = { day: 1, minOfDay: START_MIN, hour: 8 };
@@ -160,8 +162,8 @@ export class World {
   isNight() { const h = this.clock.minOfDay / 60; return h < 5.8 || h > 19.2; }
   isDeliveryTime() { if (this.settings.nightShift) return true; const m = this.clock.minOfDay; return m >= 6 * 60 && m < 21 * 60; }
   workFactor() { let f = 1; if (this.weather.rain > 0.4) f *= 0.82; if (this.isNight()) f *= 0.88; return f; }
-  log(text: string, kind = 'info') {
-    this.events.push({ t: this.gm, text, kind });
+  log(text: string, kind = 'info', ref: LogRef = {}) {
+    this.events.push({ t: this.gm, text, kind, ...ref });
     if (this.events.length > 200) this.events.shift();
   }
 
@@ -211,6 +213,7 @@ export class World {
       }
       if (e.active || (e as Vehicle).offsite || e.kind === 'worker') e.update(this, dt);
     }
+    for (const e of this.list) if (e.wait !== e.waitOf) { e.waitOf = e.wait; e.waitSince = this.gm; }
     this.logistics.tickPours(this, dt);
     this.traffic.updateCity(this, dt);
     this.stats.accumulate(this, dt);
@@ -284,7 +287,7 @@ export class World {
       terrain: this.terrain.toJSON(), roads: this.roads.toJSON(), locks: this.locks.m, ents,
       tasks: { tasks: this.tasks.tasks, nextId: this.tasks.nextId }, wps: this.wps,
       buildings: this.buildings.map((b) => ({ id: b.id, elems: b.elems, priority: b.priority, complete: b.complete, navBlocked: b.navBlocked })),
-      inv: { budget: this.inv.budget, stores: this.inv.stores, orders: this.inv.orders, nextOrder: this.inv.nextOrder, spent: this.inv.spent, earned: this.inv.earned, formworkOwned: this.inv.formworkOwned },
+      inv: { cost: this.inv.cost, stores: this.inv.stores, orders: this.inv.orders, nextOrder: this.inv.nextOrder, spent: this.inv.spent, daily: this.inv.daily, ledger: this.inv.ledger, formworkOwned: this.inv.formworkOwned },
       jobs: this.logistics.jobs, nextJob: this.logistics.nextJob, scafBundles: this.logistics.scafBundles, nextBundle: this.logistics.nextBundle, earth: { prep: this.earth.prepStage, roadQueue: this.earth.roadQueue, spots: Object.fromEntries(Object.entries(this.earth.pits).map(([k, p]) => [k, { spots: p.spots, loading: p.loading, done: p.done, pileDriven: p.piles.map((q) => q.driven), lagDepth: p.bays.map((b) => b.depth) }])) },
       weather: this.weather, settings: this.settings, events: this.events.slice(-60), stats: { counters: this.stats.counters, sums: this.stats.sums, util: this.stats.util, cur: this.stats.cur, buckets: this.stats.buckets, bucketT: this.stats.bucketT, flags: this.stats.flags },
       timers: { costT: this.costT, spawnT: this.traffic.spawnT, backfillT: this.earth.backfillT, gradePasses: this.earth.gradePasses, lastOrderT: this.logistics.lastOrderT, maxY: this.maxY },
@@ -323,6 +326,11 @@ export class World {
       if (bd.navBlocked) this.construction.blockBuilding(this, b);
     }
     Object.assign(this.inv, d.inv);
+    // saves from before the cost-only economy: a budget and progress-payment income, no total or daily record
+    const inv = this.inv as Inventory & { budget?: number; earned?: number };
+    delete inv.budget; delete inv.earned;
+    if (d.inv.cost === undefined) this.inv.cost = Object.values(this.inv.spent).reduce((a, v) => a + v, 0);
+    this.inv.daily ??= {}; this.inv.ledger = (this.inv.ledger ?? []).filter((x) => x.amt >= BIG_EXPENSE).map((x) => ({ ...x, what: x.what ?? '' }));
     this.logistics.jobs = d.jobs; this.logistics.nextJob = d.nextJob;
     this.logistics.scafBundles = d.scafBundles ?? []; this.logistics.nextBundle = d.nextBundle ?? 1;
     this.earth.prepStage = d.earth.prep; this.earth.roadQueue = d.earth.roadQueue;
@@ -359,10 +367,11 @@ export class World {
     const Cls = ENTITY_CLASSES[kind];
     const fee = MACHINE_DEPLOY_FEE[kind as keyof typeof MACHINE_DEPLOY_FEE] ?? 0;
     const minRent = ((MACHINE_RENT[kind as keyof typeof MACHINE_RENT] ?? 0) * MIN_RENT_MIN) / 60;
-    if (!Cls || this.inv.budget < fee + minRent) return null;
-    this.inv.pay(this.gm, fee, 'deploy');
+    if (!Cls) return null;
+    const label = MACHINE_LABEL[kind as keyof typeof MACHINE_LABEL] ?? kind;
+    this.inv.pay(this.gm, fee, 'deploy', label);
     // half a day is the shortest hire: prepaid now, hourly billing starts after it
-    if (minRent) this.inv.pay(this.gm, minRent, 'rent');
+    if (minRent) this.inv.pay(this.gm, minRent, 'rent', `${label} 預付租金`);
     const e = new Cls() as Vehicle;
     const n = this.list.filter((x) => x.kind === kind).length + 1;
     e.name = `${MACHINE_LABEL[kind as keyof typeof MACHINE_LABEL] ?? kind} #${n}`;
@@ -378,7 +387,7 @@ export class World {
     else if (kind === 'pump') this.logistics.parkPump(e);
     else if (kind === 'dumpTruck') { if (!this.logistics.parkVehicle(e, false, false)) { e.plan(this, { port: 'EN' }); (e as DumpTruck).offDest = 'EN'; } }
     if (kind === 'excavator') e.assignZone = 'C';
-    this.log(`租用並調派 ${e.name} 進場`, 'order');
+    this.log(`租用並調派 ${e.name} 進場`, 'order', { e: e.id });
     return e;
   }
   offHire(id: number): boolean {
@@ -388,7 +397,7 @@ export class World {
     if (e.taskId) { const t = this.tasks.get(e.taskId); if (t) this.tasks.release(this, t); }
     // packs up where it stands, then drives out (see Vehicle.offHireStep)
     e.leaving = true; e.dock = null; e.destPort = ''; e.departT = 0;
-    this.log(`${e.name} 退租離場`, 'order');
+    this.log(`${e.name} 退租離場`, 'order', { e: e.id });
     return true;
   }
   /** Off-hire one machine of a kind, preferring an idle one (then the most recently hired). */
@@ -399,13 +408,12 @@ export class World {
     return this.offHire(c[0].id) ? c[0] : null;
   }
   hireWorker(trade: Trade): Worker | null {
-    if (this.inv.budget < RECRUIT_FEE) return null;
-    this.inv.pay(this.gm, RECRUIT_FEE, 'recruit');
+    this.inv.pay(this.gm, RECRUIT_FEE, 'recruit', TRADE_LABEL[trade]);
     const wk = new Worker(); wk.trade = trade; wk.skill = this.rng.range(0.85, 1.1);
     const n = this.workers().filter((x) => x.trade === trade).length + 1;
     wk.name = `新進${TRADE_LABEL[trade]} #${n}`; wk.arriveOffset = 0;
     this.add(wk); wk.active = false; wk.onSite = false; wk.setState('off');
-    this.log(`招募 ${TRADE_LABEL[trade]} 1 名`, 'order');
+    this.log(`招募 ${TRADE_LABEL[trade]} 1 名`, 'order', { e: wk.id });
     return wk;
   }
   /** Dismiss one worker of a trade, preferring one without a task (then the most recently hired). */
@@ -421,21 +429,20 @@ export class World {
     if (c.taskId) { const t = this.tasks.get(c.taskId); if (t) this.tasks.release(this, t); }
     c.dismissed = true;
     if (!c.onSite) c.removed = true; // not on site today: nothing to walk out
-    this.log(`解僱 ${c.name}`, 'order');
+    this.log(`解僱 ${c.name}`, 'order', { e: c.id });
     return true;
   }
   addPad(m: Material, x: number, z: number): boolean {
     const cost = 2500;
-    if (this.inv.budget < cost) return false;
     const [pw, pd] = PAD_SIZE[m];
     const r = { x0: x - pw / 2 - 0.2, z0: z - pd / 2 - 0.2, x1: x + pw / 2 + 0.2, z1: z + pd / 2 + 0.2 };
     for (let px = r.x0; px <= r.x1; px += 0.5) for (let pz = r.z0; pz <= r.z1; pz += 0.5) if (!this.nav.passable(px, pz, 0) || this.isRoadAt(px, pz)) return false;
     if (Math.abs(this.terrain.heightAt(x, z)) > 0.4) return false;
-    this.inv.pay(this.gm, cost, 'storage');
+    this.inv.pay(this.gm, cost, 'storage', `${MATERIAL_LABEL[m]}堆置區`);
     const id = 'pad' + (Object.keys(this.inv.stores).length + 100);
     this.inv.addPad({ id, material: m, x, z, yaw: 0, cap: m === 'rebar' ? 6 : m === 'blocks' ? 8 : m === 'formwork' ? 5 : 5, kind: 'yard' });
     this.nav.addBlocker({ r, mask: 3 });
-    this.log(`新增${MATERIAL_LABEL[m]}堆置區`, 'order');
+    this.log(`新增${MATERIAL_LABEL[m]}堆置區`, 'order', { x, z });
     return true;
   }
 }

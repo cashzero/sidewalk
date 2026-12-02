@@ -13,6 +13,7 @@ import type { Worker } from '../sim/agents/worker.ts';
 import { MAP, ROAD_W, ROAD_H, LOT } from '../sim/config.ts';
 import { NAV, NW, NH, type NavClass } from '../sim/nav.ts';
 import { ZONES, zoneById, tileOf } from '../sim/layout.ts';
+import { lockLabel as lockName } from '../sim/locks.ts';
 import { VIEW } from './kit.ts';
 
 // ------------------------------------------------------------------ passability cells
@@ -63,10 +64,13 @@ export function cellKind(w: World, mode: GridMode, x: number, z: number): CellKi
 }
 
 const MW = MAP.x1 - MAP.x0, MH = MAP.z1 - MAP.z0;
-/** RGBA texels, one per 1 m cell over the whole map (row = z), for a grid mode. */
-export function fillCells(w: World, mode: GridMode, out = new Uint8Array(MW * MH * 4)): Uint8Array {
+/** RGBA texels, one per 1 m cell over the whole map (row = z), for a grid mode; `seen` collects the cell
+ *  kinds that occur (the legend lists only those). */
+export function fillCells(w: World, mode: GridMode, out = new Uint8Array(MW * MH * 4), seen?: Set<CellKind>): Uint8Array {
   for (let gz = 0; gz < MH; gz++) for (let gx = 0; gx < MW; gx++) {
-    const c = CELL[cellKind(w, mode, MAP.x0 + gx + 0.5, MAP.z0 + gz + 0.5)].rgba, o = (gz * MW + gx) * 4;
+    const kind = cellKind(w, mode, MAP.x0 + gx + 0.5, MAP.z0 + gz + 0.5);
+    seen?.add(kind);
+    const c = CELL[kind].rgba, o = (gz * MW + gx) * 4;
     out[o] = c[0]; out[o + 1] = c[1]; out[o + 2] = c[2]; out[o + 3] = c[3];
   }
   return out;
@@ -100,15 +104,21 @@ function alongChunk(P: number[], s: number): [number, number] {
   }
   return [P[0], P[1]];
 }
-/** Readable name of a lock key ('z:park1' → '停車位 1', 'slot:12' → '裝載位（挖土機名）', …). */
-export function lockLabel(w: World, key: string): string {
-  const [k, v = ''] = key.split(':');
-  if (k === 'z') return zoneById.get(v)?.label ?? key;
-  if (k === 'slot') return `裝載位（${w.ent(Number(v))?.name ?? v}）`;
-  if (k === 'lane') return `單車通道 ${v}`;
-  if (k === 'ramp') return `坡道 ${v}`;
-  if (k === 'gate') return '大門門禁';
-  return key;
+/** Readable name of a lock key in this world (entity names filled in). */
+export const lockLabel = (w: World, key: string) => lockName(key, (id) => w.ent(id)?.name);
+
+/** Footprint drawn for a parking / station bay (half length, half width), also used to pick it. */
+export const BAY_HALF = { l: 4.5, w: 1.3 };
+/** The zone under ground point (x, z): a bay's footprint first (bays are small and lie inside or beside
+ *  larger areas), else an area zone's free-navigation rectangle. */
+export function zoneAt(x: number, z: number): string | null {
+  for (const q of ZONES) {
+    if (q.inner) continue;
+    const p = q.pose, fx = Math.sin(p.yaw), fz = Math.cos(p.yaw), dx = x - p.x, dz = z - p.z;
+    if (Math.abs(dx * fx + dz * fz) <= BAY_HALF.l && Math.abs(dx * fz - dz * fx) <= BAY_HALF.w + 0.4) return q.id;
+  }
+  for (const q of ZONES) { const r = q.inner; if (r && x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1) return q.id; }
+  return null;
 }
 
 /** Where the selected vehicle or worker is still going: its legs from where it stands now, and the lock
@@ -300,6 +310,9 @@ const css = (hex: number) => `#${hex.toString(16).padStart(6, '0')}`;
 const LIFT = 0.12;
 const LEG_C = Object.fromEntries(Object.entries(LEG).map(([k, v]) => [k, lin(v.color)])) as Record<LegKind, THREE.Color>;
 const MARK_C = Object.fromEntries(Object.entries(MARK_COLOR).map(([k, v]) => [k, lin(v)])) as Record<MarkKind, THREE.Color>;
+/** Zone names are drawn only below this many metres per CSS pixel (about a 45 m half-height view at 900 px). */
+export const ZONE_TAG_M_PER_PX = 0.1;
+const SEL = lin(0x38d6ff);
 const ENTRY = lin(0x34d399), EXIT = lin(0xf472b6), HOLD = lin(0xfacc15), WHITE = lin(0xffffff), TAKEN = lin(0xf87171);
 
 export class NavOverlay {
@@ -307,6 +320,12 @@ export class NavOverlay {
   grid: GridMode = 0;
   zones = false;
   path = false;
+  /** Cell kinds present in the grid as last drawn (for the legend). */
+  present = new Set<CellKind>();
+  /** Zone to highlight (selected in the UI), '' none. */
+  selZone = '';
+  /** Whether zone names are drawn (only when zoomed in far enough to read them). */
+  zoneTagsShown = false;
   private data = new Uint8Array(MW * MH * 4);
   private tex = new THREE.DataTexture(this.data, MW, MH, THREE.RGBAFormat, THREE.UnsignedByteType);
   private gridGeo = new THREE.BufferGeometry();
@@ -314,7 +333,7 @@ export class NavOverlay {
   private gridKey = ''; private gridT = 99; private hVer = -1; private hT = 99;
   private zoneLines = new Strokes(1000, false);
   private zoneTags = new Tags();
-  private zoneT = 99; private zoneScale = 0;
+  private zoneT = 99; private zoneScale = 0; private drawnSel = '';
   private pathLines = new Strokes(1001, false);
   private pathTags = new Tags();
 
@@ -375,13 +394,13 @@ export class NavOverlay {
     if (this.grid) {
       this.gridT += dt; this.hT += dt;
       const key = `${this.grid}:${w.nav.version}:${w.roads.version}`;
-      if ((key !== this.gridKey && this.gridT > 0.25) || this.gridT > 2) { fillCells(w, this.grid, this.data); this.tex.needsUpdate = true; this.gridKey = key; this.gridT = 0; }
+      if ((key !== this.gridKey && this.gridT > 0.25) || this.gridT > 2) { this.present.clear(); fillCells(w, this.grid, this.data, this.present); this.tex.needsUpdate = true; this.gridKey = key; this.gridT = 0; }
       if (this.hVer !== w.terrain.version && this.hT > 0.5) { this.heights(w); this.hVer = w.terrain.version; this.hT = 0; }
     }
     // zones
     this.zoneT += dt;
     if (!this.zones) { this.zoneLines.begin(); this.zoneLines.end(); this.zoneTags.begin(); this.zoneTags.end(); }
-    else if (this.zoneT > 0.5 || Math.abs(mPerCss / this.zoneScale - 1) > 0.12) { this.drawZones(w, mPerCss); this.zoneT = 0; this.zoneScale = mPerCss; }
+    else if (this.zoneT > 0.5 || Math.abs(mPerCss / this.zoneScale - 1) > 0.12 || this.drawnSel !== this.selZone) { this.drawZones(w, mPerCss); this.zoneT = 0; this.zoneScale = mPerCss; this.drawnSel = this.selZone; }
     else this.zoneTags.rescale(mPerCss);
     // waypoints of the selected vehicle / worker
     this.pathLines.begin(); this.pathTags.begin();
@@ -403,6 +422,7 @@ export class NavOverlay {
 
   private drawZones(w: World, mPerCss: number) {
     const L = this.zoneLines, T = this.zoneTags, lw = Math.max(0.16, 3 * mPerCss), y = (x: number, z: number) => w.groundY(x, z) + 0.22;
+    this.zoneTagsShown = mPerCss <= ZONE_TAG_M_PER_PX;
     L.begin(); T.begin();
     const poly = (pts: { x: number; z: number }[]) => { const o: number[] = []; for (const p of pts) o.push(p.x, y(p.x, p.z), p.z); return o; };
     for (const z of ZONES) {
@@ -420,8 +440,14 @@ export class NavOverlay {
       if (z.inner) {
         const r = z.inner;
         L.line([r.x0, py, r.z0, r.x1, py, r.z0, r.x1, py, r.z1, r.x0, py, r.z1, r.x0, py, r.z0], lw * 0.6, held ? TAKEN : WHITE, 0.55, 0, false);
-      } else L.rect(p.x, py, p.z, p.yaw, 4.5, 1.3, lw * 0.8, held ? TAKEN : WHITE, 0.8, held ? 0.28 : 0.08);
-      T.add(p.x, py, p.z, `${z.label} ${held}/${z.cap}${lane ? ' · 通道使用中' : ''}`, held >= z.cap ? '#f87171' : held ? '#facc15' : '#34d399', mPerCss);
+      } else L.rect(p.x, py, p.z, p.yaw, BAY_HALF.l, BAY_HALF.w, lw * 0.8, held ? TAKEN : WHITE, 0.8, held ? 0.28 : 0.08);
+      if (z.id === this.selZone) {
+        if (z.inner) { const r = z.inner; L.line([r.x0, py, r.z0, r.x1, py, r.z0, r.x1, py, r.z1, r.x0, py, r.z1, r.x0, py, r.z0], lw * 1.6, SEL, 0.95, 0, false); }
+        else L.rect(p.x, py, p.z, p.yaw, BAY_HALF.l + 0.3, BAY_HALF.w + 0.3, lw * 1.6, SEL, 0.95);
+      }
+      // names only when they can be read (zoomed out, 22 tags pile up on each other); the outline colour
+      // still tells taken from free
+      if (this.zoneTagsShown || z.id === this.selZone) T.add(p.x, py, p.z, `${z.label} ${held}/${z.cap}${lane ? ' · 通道使用中' : ''}`, held >= z.cap ? '#f87171' : held ? '#facc15' : '#34d399', mPerCss);
     }
     L.end(); T.end();
   }

@@ -20,6 +20,9 @@ export class Entity {
   stateT = 0;
   taskId = 0;
   wait = '';
+  /** The wait reason `waitSince` refers to, and the game minute it began (set by World.step whenever
+   *  `wait` changes): how long an entity has been waiting, for the UI. Bookkeeping only. */
+  waitOf = ''; waitSince = 0;
   active = true;
   removed = false;
   halfL = 1; halfW = 0.6;

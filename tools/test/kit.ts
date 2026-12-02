@@ -109,7 +109,7 @@ function invariants(w: World, out: Set<string>) {
     if (v < -1e-6) bad(`negative stock ${m} in ${s.id}: ${v}`);
     if (s.reserved[m as keyof typeof s.reserved] < -1e-6) bad(`negative reservation ${m} in ${s.id}`);
   }
-  if (!Number.isFinite(w.inv.budget)) bad('budget not finite');
+  if (!Number.isFinite(w.inv.cost) || w.inv.cost < 0) bad('cost record not finite');
   for (const id in w.wps) {
     const wp = w.wps[id];
     if (wp.state === 'ready' || wp.state === 'active' || wp.state === 'done')

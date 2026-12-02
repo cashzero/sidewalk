@@ -1,5 +1,6 @@
 // FIFO capacity locks used for stations, ramps, gates and other shared resources.
 // Deterministic: grants follow request order.
+import { zoneById } from './layout.ts';
 
 export interface LockState { cap: number; holders: number[]; queue: number[] }
 
@@ -42,4 +43,15 @@ export class Locks {
     for (const k in this.m) this.release(k, id);
   }
   queuePos(key: string, id: number): number { const l = this.m[key]; return l ? l.queue.indexOf(id) : -1; }
+}
+
+/** Readable name of a lock key ('z:park1' → '停車位 1', 'slot:12' → '裝載位（挖土機 EX-1）', 'ramp:C' → '坡道 C'). */
+export function lockLabel(key: string, nameOf: (id: number) => string | undefined = () => undefined): string {
+  const [k, v = ''] = key.split(':');
+  if (k === 'z') return zoneById.get(v)?.label ?? key;
+  if (k === 'slot') return `裝載位（${nameOf(Number(v)) ?? v}）`;
+  if (k === 'lane') return `單車通道 ${v}`;
+  if (k === 'ramp') return `坡道 ${v}`;
+  if (k === 'gate') return '大門門禁';
+  return key;
 }

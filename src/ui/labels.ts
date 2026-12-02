@@ -1,0 +1,43 @@
+// Labels and formatters shared by the UI (Traditional Chinese).
+import type { TaskState } from '../sim/tasks.ts';
+
+export const WAIT_LABEL: Record<string, string> = {
+  noTruck: '等待砂石車', noPump: '等待泵浦車', noMixer: '等待預拌車', noCrew: '人力不足', noMaterial: '工作面缺料', yardEmpty: '材料場缺料', yardFull: '材料場已滿',
+  craneBusy: '等待吊車', noRigger: '等待吊掛手', hoist: '等待施工電梯', traffic: '交通壅塞', queue: '排隊等候', weather: '天候停工', night: '夜間停工', curing: '混凝土養護',
+  loading: '裝載中', unloading: '卸貨中', route: '路線受阻', gate: '門禁檢查', waitPump: '等待泵送', formwork: '模板不足', excavator: '等待挖土機', landing: '等待吊料口吊運完成',
+};
+export const STATE_LABEL: Record<string, string> = {
+  idle: '待命', travel: '移動中', task: '作業中', digging: '開挖中', loading: '裝載中', hauling: '運土中', dumping: '傾卸中', offsite: '場外運輸', fetching: '出場購土', enRoute: '前往工地', docking: '就位中',
+  waitPour: '等待澆置', discharging: '卸料中', washout: '清洗中', leaving: '離場', packing: '收機準備離場', unloading: '卸貨中', setup: '架設中', pumping: '泵送中', waitMixer: '等待預拌車', fold: '收臂',
+  forkAlign: '對正貨叉', ripping: '鬆土中', pushing: '推土中', compacting: '壓實中', toPile: '前往土堆', scooping: '鏟裝中', carrying: '搬運中', reposition: '移位中', waitTruck: '等待砂石車', toLoad: '前往裝載點', waitSlot: '等候裝載位',
+  ready: '已架設待命', stow: '收車', windHold: '強風停機', toPick: '移往吊點', lowerPick: '下降吊鉤', rigWait: '等待掛鉤', rigging: '掛鉤中', hoist: '起吊', toDrop: '吊運中', lowerDrop: '落鉤',
+  release: '卸鉤', clear: '收鉤', arrive: '進場', lunch: '午休', leave: '下班', off: '離場', move: '運行中', doors: '開門上下', climb: '上下樓',
+};
+export const LIFECYCLE: TaskState[] = ['pending', 'assigned', 'travelling', 'preparing', 'executing', 'completing'];
+/** Names of the task lifecycle stages, in LIFECYCLE order. */
+export const LIFECYCLE_LABEL = ['待指派', '指派', '前往', '準備', '執行', '收尾'];
+/** Machines the sandbox can add and remove. */
+export const RENTABLE = ['excavator', 'dumpTruck', 'bulldozer', 'loader', 'roller', 'pileRig', 'pump', 'mobileCrane', 'forklift'] as const;
+/** Cost record categories (Inventory.spent keys). */
+export const COST_LABEL: Record<string, string> = {
+  wage: '工資', rent: '機具租金', deploy: '機具進場', recruit: '招募', material: '材料', concrete: '混凝土',
+  dump: '土方棄置', soil: '回填購土', road: '施工道路', storage: '堆置區',
+};
+export const COST_COLOR: Record<string, string> = {
+  wage: '#38d6ff', rent: '#f2b11d', deploy: '#fb923c', recruit: '#7dd3fc', material: '#a78bfa', concrete: '#94a3b8',
+  dump: '#c99467', soil: '#e7b98a', road: '#4ade80', storage: '#f472b6',
+};
+export const EVENT_KIND: Record<string, string> = { milestone: '里程碑', order: '操作與訂購', weather: '天候', info: '一般' };
+
+export const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+export const money = (v: number) => (Math.abs(v) >= 1e6 ? `$${(v / 1e6).toFixed(2)}M` : Math.abs(v) >= 1e3 ? `$${(v / 1e3).toFixed(1)}k` : `$${v.toFixed(0)}`);
+export const pct = (v: number, d = 1) => `${(v * 100).toFixed(d)}%`;
+/** Clock time "hh:mm" of a minute-of-day. */
+export const hm = (min: number) => `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(Math.floor(min % 60)).padStart(2, '0')}`;
+/** A span of game minutes: "12 分", "1 時 20 分", "2 天 3 時". */
+export function dur(min: number): string {
+  const m = Math.max(0, Math.floor(min));
+  if (m < 60) return `${m} 分`;
+  if (m < 24 * 60) return `${Math.floor(m / 60)} 時${m % 60 ? ` ${m % 60} 分` : ''}`;
+  return `${Math.floor(m / 1440)} 天${Math.floor((m % 1440) / 60) ? ` ${Math.floor((m % 1440) / 60)} 時` : ''}`;
+}

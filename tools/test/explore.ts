@@ -14,7 +14,7 @@ for (let d = 1; d <= Number(days); d++) {
   }).join(' | ');
   const pits = Object.values(w.earth.pits).map((p) => `${p.b}:${(p.progress(w) * 100).toFixed(0)}%`).join(' ');
   const waits = Object.entries(w.stats.recentWaits()).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${k} ${v.toFixed(0)}`).join(', ');
-  console.log(`day ${String(d).padStart(2)}  ${line}  | pits ${pits} | $${(w.inv.budget / 1e6).toFixed(2)}M | waits: ${waits}`);
+  console.log(`day ${String(d).padStart(2)}  ${line}  | pits ${pits} | cost $${(w.inv.cost / 1e6).toFixed(2)}M | waits: ${waits}`);
   const f = fmt(r); if (f) console.log(f.split('\n').map((x) => '        ' + x).join('\n'));
 }
 console.log(`(${((performance.now() - t0) / 1000).toFixed(0)} s)`);

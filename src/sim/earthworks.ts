@@ -404,7 +404,7 @@ export class Earthworks {
       const rem = b.elems.filter((e) => e.t === 'pile' && !(e.st & F.CONC)).length;
       if (rem === 0) {
         w.construction.finishWP(w, wp);
-        w.log(`${b.def.name} 基樁鑽掘完成`, 'milestone');
+        w.log(`${b.def.name} 基樁鑽掘完成`, 'milestone', { b: b.id });
         for (const t of w.tasks.list()) if (t.type === 'pile' && t.b === b.id) w.tasks.complete(w, t);
       } else if (!w.tasks.countBy((t) => t.type === 'pile' && t.b === b.id)) {
         const br = bRect(b.def);
@@ -420,7 +420,7 @@ export class Earthworks {
       const rem = pit.piles.filter((p) => p.driven < 0.999).length;
       if (rem === 0) {
         w.construction.finishWP(w, wp);
-        w.log(`${w.bmap[id].def.name} 擋土樁打設完成`, 'milestone');
+        w.log(`${w.bmap[id].def.name} 擋土樁打設完成`, 'milestone', { b: id });
         for (const t of w.tasks.list()) if (t.type === 'drivePile' && t.b === id) w.tasks.complete(w, t);
       } else if (!w.tasks.countBy((t) => t.type === 'drivePile' && t.b === id)) {
         w.tasks.add(w, { type: 'drivePile', prio: 5.5 + w.bmap[id].priority, kinds: ['pileRig'], x: pit.entry.x, z: pit.entry.z, zone: id, b: id, label: `${id}棟擋土樁打設`, d: { pit: id } });
@@ -458,7 +458,7 @@ export class Earthworks {
         w.terrain.markDirty(0, 0, TW - 1, TH - 1);
         pit.done = true;
         w.construction.finishWP(w, wp);
-        w.log(`${w.bmap[id].def.name} 開挖完成`, 'milestone');
+        w.log(`${w.bmap[id].def.name} 開挖完成`, 'milestone', { b: id });
         for (const t of w.tasks.list()) if ((t.type === 'dig' && t.d.pit === id)) w.tasks.complete(w, t);
         continue;
       }
@@ -514,7 +514,7 @@ export class Earthworks {
         if (this.areaCompacted(w, area) > 0.85) {
           w.terrain.setSurfRect(br.x0, br.z0, br.x1, br.z1, SURF.compacted);
           w.construction.finishWP(w, wp);
-          w.log(`${b.def.name} 坑底壓實完成`, 'milestone');
+          w.log(`${b.def.name} 坑底壓實完成`, 'milestone', { b: b.id });
         } else {
           w.tasks.add(w, { type: 'compact', prio: 4 + b.priority, kinds: ['roller'], x: pit.anchor.x, z: pit.anchor.z, zone: b.id, b: b.id, label: `${b.id}棟坑底壓實`, d: { rect: area, zone: pit.zone, passes: 2, exitAfter: true } });
         }
@@ -531,7 +531,7 @@ export class Earthworks {
         const md = w.terrain.meanDeviation(area.x0 + 1, area.z0 + 1, area.x1 - 1, area.z1 - 1, 0);
         if (md < 0.1 || (this.gradePasses[b.id] ?? 0) >= 6) {
           this.prepStage[b.id] = 'compact';
-          w.log(`${b.def.name} 整地完成，開始壓實`, 'info');
+          w.log(`${b.def.name} 整地完成，開始壓實`, 'info', { b: b.id });
         } else if (!w.tasks.countBy((t) => t.type === 'grade' && t.b === b.id)) {
           this.gradePasses[b.id] = (this.gradePasses[b.id] ?? 0) + 1;
           w.tasks.add(w, { type: 'grade', prio: 3, kinds: ['bulldozer'], x: area.x0, z: area.z1, zone: b.id, b: b.id, label: `${b.id}棟整地`, d: { rect: area, target: 0, zone: 'plotD' } });
@@ -542,7 +542,7 @@ export class Earthworks {
             w.terrain.setSurfRect(area.x0, area.z0, area.x1, area.z1, SURF.compacted);
             this.prepStage[b.id] = 'done';
             w.construction.finishWP(w, wp);
-            w.log(`${b.def.name} 基地整備完成`, 'milestone');
+            w.log(`${b.def.name} 基地整備完成`, 'milestone', { b: b.id });
           } else w.tasks.add(w, { type: 'compact', prio: 3, kinds: ['roller'], x: area.x0, z: area.z1, zone: b.id, b: b.id, label: `${b.id}棟壓實`, d: { rect: area, zone: 'plotD', passes: 2 } });
         }
       }
@@ -569,7 +569,7 @@ export class Earthworks {
           w.terrain.setSurfRect(pit.rect.x0, pit.rect.z0, pit.rect.x1, pit.rect.z1, SURF.compacted);
         }
         w.construction.finishWP(w, wp);
-        w.log(`${b.def.name} ${pit.shallow ? '基礎餘寬' : '地下室'}回填完成`, 'milestone');
+        w.log(`${b.def.name} ${pit.shallow ? '基礎餘寬' : '地下室'}回填完成`, 'milestone', { b: b.id });
         for (const t of w.tasks.list()) if (t.type === 'backfill' && t.b === b.id) w.tasks.complete(w, t);
       } else {
         if (!w.tasks.countBy((t) => t.type === 'backfill' && t.b === b.id) && this.stockVolume(w) > (pit.shallow ? 4 : 10)) {

@@ -1,5 +1,5 @@
-// Resources: budget, storage locations with real positions and quantities, orders.
-import { MATERIALS, type Material, MATERIAL_LABEL } from './config.ts';
+// Resources: the cost record (no budget), storage locations with real positions and quantities, orders.
+import { MATERIALS, type Material, MATERIAL_LABEL, START_MIN } from './config.ts';
 import type { PadDef } from './layout.ts';
 
 export type StoreKind = 'pad' | 'stage' | 'laydown';
@@ -18,15 +18,25 @@ export interface Order {
   id: number; material: Material; units: number; eta: number; truck: number; state: 'scheduled' | 'enroute' | 'unloading' | 'done'; auto: boolean;
 }
 
+/** Day of a game minute `t` counted from the scenario's first day (0 = the first day). */
+export const costDay = (t: number) => Math.floor((START_MIN + t) / (24 * 60));
+/** Payments of at least this much are listed one by one in the cost record (smaller ones only add up). */
+export const BIG_EXPENSE = 1000;
+export interface Expense { t: number; amt: number; cat: string; what: string }
+
 export class Inventory {
-  budget = 0;
+  /** Everything spent since the scenario started. There is no budget: nothing is ever refused for money
+   *  (docs/UI.md §6); spending is only recorded, by category and by day. */
+  cost = 0;
   stores: Record<string, Store> = {};
   formworkOwned = 0;
   orders: Order[] = [];
   nextOrder = 1;
   spent: Record<string, number> = {};
-  earned = 0;
-  ledger: { t: number; amt: number; cat: string }[] = [];
+  /** Spending per day (key: days since the scenario's first day, as a string) and category. */
+  daily: Record<string, Record<string, number>> = {};
+  /** The latest big payments (≥ BIG_EXPENSE), oldest first. */
+  ledger: Expense[] = [];
 
   addPad(p: PadDef): Store {
     const s: Store = { id: p.id, kind: p.kind === 'laydown' ? 'laydown' : 'pad', material: p.material, x: p.x, z: p.z, y: 0, yaw: p.yaw, cap: p.cap, stock: zeroMat(), reserved: zeroMat(), inbound: zeroMat(), b: '', level: 0, version: 0 };
@@ -61,14 +71,14 @@ export class Inventory {
   put(s: Store, m: Material, u: number) { s.stock[m] += u; s.version++; }
   take(s: Store, m: Material, u: number): number { const t = Math.min(u, s.stock[m]); s.stock[m] -= t; s.version++; return t; }
 
-  pay(t: number, amt: number, cat: string) {
-    this.budget -= amt;
+  /** Record a payment at game minute `t` (`what`: what it bought, for the list of big payments). */
+  pay(t: number, amt: number, cat: string, what = '') {
+    this.cost += amt;
     this.spent[cat] = (this.spent[cat] ?? 0) + amt;
-    if (amt > 50) { this.ledger.push({ t, amt: -amt, cat }); if (this.ledger.length > 120) this.ledger.shift(); }
-  }
-  earn(t: number, amt: number, cat: string) {
-    this.budget += amt; this.earned += amt;
-    this.ledger.push({ t, amt, cat }); if (this.ledger.length > 120) this.ledger.shift();
+    const d = String(costDay(t));
+    const day = this.daily[d] ?? (this.daily[d] = {});
+    day[cat] = (day[cat] ?? 0) + amt;
+    if (amt >= BIG_EXPENSE) { this.ledger.push({ t, amt, cat, what }); if (this.ledger.length > 200) this.ledger.shift(); }
   }
   describe(m: Material) { return MATERIAL_LABEL[m]; }
 }

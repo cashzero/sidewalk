@@ -3,7 +3,7 @@
 import type { World } from './world.ts';
 import type { Task } from './tasks.ts';
 import type { Store } from './inventory.ts';
-import { MATERIALS, type Material, DELIVERY_SIZE, MATERIAL_COST, MIXER_CAPACITY, PUMP_RATE, CONCRETE_COST_M3, MATERIAL_LABEL } from './config.ts';
+import { MATERIALS, type Material, DELIVERY_SIZE, MATERIAL_COST, MIXER_CAPACITY, PUMP_RATE, CONCRETE_COST_M3, MATERIAL_LABEL, MATERIAL_UNIT } from './config.ts';
 import { PAD_SIZE, zoneById } from './layout.ts';
 import { F, WPS, type WP, type Building, type Elem } from './building.ts';
 import { scaffoldBundleSpot } from './scaffold.ts';
@@ -78,8 +78,7 @@ export class Logistics {
   }
   order(w: World, m: Material, units: number, auto: boolean): boolean {
     const cost = MATERIAL_COST[m] * units;
-    if (w.inv.budget < cost) { if (auto) w.stats.flag('budget'); return false; }
-    w.inv.pay(w.gm, cost, 'material');
+    w.inv.pay(w.gm, cost, 'material', `${MATERIAL_LABEL[m]} ${units}${MATERIAL_UNIT[m]}`);
     const lead = 35 + w.rng.range(0, 40);
     w.inv.orders.push({ id: w.inv.nextOrder++, material: m, units, eta: w.gm + lead, truck: 0, state: 'scheduled', auto });
     this.lastOrderT[m] = w.gm;
@@ -509,7 +508,7 @@ export class Logistics {
       const ct = w.tasks.add(w, { type: 'pourCrew', prio: 7 + b.priority, kinds: ['worker'], trade: 'concrete', x: b.def.staging.x, z: b.def.staging.z, zone: wp.b, b: wp.b, label: '混凝土澆置作業', d: { job: job.id, k } });
       job.crewTasks.push(ct.id);
     }
-    w.log(`${b.def.name} ${WPS[wp.kind].label}（${wp.lv}F/${wp.zn + 1}區）開始調度 ${need.toFixed(1)} m³`, 'info');
+    w.log(`${b.def.name} ${WPS[wp.kind].label}（${wp.lv}F/${wp.zn + 1}區）開始調度 ${need.toFixed(1)} m³`, 'info', { b: b.id });
     return job;
   }
   pourTarget(job: PourJob): { x: number; y: number; z: number } | null {
@@ -546,8 +545,7 @@ export class Logistics {
       if (job.ordered < job.need - 0.01 && live < 3 && w.gm - job.lastDispatch >= w.settings.concreteInterval && w.isDeliveryTime()) {
         const vol = Math.min(MIXER_CAPACITY, job.need - job.ordered);
         const cost = vol * CONCRETE_COST_M3;
-        if (w.inv.budget < cost) { job.waitReason = 'budget'; continue; }
-        w.inv.pay(w.gm, cost, 'concrete');
+        w.inv.pay(w.gm, cost, 'concrete', `混凝土 ${vol.toFixed(1)} m³`);
         const m = new Mixer();
         m.load = vol; m.job = job.id; m.name = `預拌車 #${w.stats.n('mixers') + 1}`;
         w.add(m); m.spawnAt(w, w.rng.chance(0.5) ? 'NE' : 'EN');

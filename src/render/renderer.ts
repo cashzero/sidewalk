@@ -22,6 +22,7 @@ import { StoreView } from './storeView.ts';
 import { WorkerView } from './workers.ts';
 import { Effects } from './effects.ts';
 import { NavOverlay } from './navOverlay.ts';
+import { StatusMarkers } from './statusMarkers.ts';
 import { type Model, dumpTruckModel, mixerModel, flatbedModel, pumpModel, mobileCraneModel, carModel } from './models/vehicles.ts';
 import { pileRigModel } from './models/pileRig.ts';
 import { excavatorModel, bulldozerModel, loaderModel, rollerModel, forkliftModel } from './models/machines.ts';
@@ -57,7 +58,7 @@ const TiltShift = {
   }`,
 };
 
-export type Selection = { type: 'entity'; id: number } | { type: 'building'; id: string } | { type: 'store'; id: string } | null;
+export type Selection = { type: 'entity'; id: number } | { type: 'building'; id: string } | { type: 'store'; id: string } | { type: 'zone'; id: string } | null;
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -84,6 +85,7 @@ export class SceneRenderer {
     this.rig.dispose();
     for (const { model } of this.views.values()) model.dispose?.();
     this.overlay.dispose();
+    this.markers.dispose();
     this.composer.dispose();
     this.scene.clear();
     this.renderer.dispose();
@@ -100,6 +102,8 @@ export class SceneRenderer {
   effects = new Effects();
   /** Passability grid, zones and the selected entity's waypoints (display only; set from the top bar). */
   overlay = new NavOverlay();
+  /** Wait markers over machines and workers (display option 標示). */
+  markers = new StatusMarkers();
   views = new Map<number, { model: Model; kind: string; key: string }>();
   /** Last rendered bucket fill per excavator (render-side, to see soil leaving or entering the bucket). */
   private prevFill = new Map<number, number>();
@@ -148,7 +152,7 @@ export class SceneRenderer {
     this.scene.add(this.sun, this.sun.target, this.hemi);
     // content
     this.env.build(world);
-    this.scene.add(this.env.group, this.terrain.mesh, this.stores.group, this.workers.group, this.effects.group, this.dynamic, this.overlay.group);
+    this.scene.add(this.env.group, this.terrain.mesh, this.stores.group, this.workers.group, this.effects.group, this.dynamic, this.overlay.group, this.markers.group);
     for (const b of world.buildings) { const v = new BuildingView(b); this.buildings.push(v); this.scene.add(v.group); }
     // post
     const size = r.getDrawingBufferSize(new THREE.Vector2());
@@ -387,7 +391,9 @@ export class SceneRenderer {
     this.workers.setDetail(screenPxPerM, this.rig.el, this.quality);
     this.workers.update(w, a, this.time, this.cutLevel); lap('workers');
     if (!this.paused) for (const p of this.workers.sparkPoints) if (Math.random() < 0.6) this.effects.spark(p.x, p.y, p.z);
-    this.overlay.update(w, this.selected?.type === 'entity' ? this.selected.id : 0, dt, this.renderer.getPixelRatio()); lap('overlay');
+    this.overlay.selZone = this.selected?.type === 'zone' ? this.selected.id : '';
+    this.overlay.update(w, this.selected?.type === 'entity' ? this.selected.id : 0, dt, this.renderer.getPixelRatio());
+    this.markers.update(w, a, VIEW.mPerPx * this.renderer.getPixelRatio(), this.cutLevel); lap('overlay');
     this.env.update(w, this.night);
     const pxPerUnit = this.renderer.domElement.height / (2 * this.rig.zoom);
     this.effects.setScale(pxPerUnit);
