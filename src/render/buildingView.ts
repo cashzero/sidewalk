@@ -8,6 +8,7 @@ import { mat, PAL, TEX, merge, M, box } from './kit.ts';
 import { hash2 } from '../core/rng.ts';
 import { rebarLayout, forEachRebarBox, HOOP_REL, STIRRUP, type RebarKind } from '../sim/rebar.ts';
 import { formworkLayout, forEachFormBox, FORM_CLAMP_REL, type FormKind, type FormLod } from '../sim/formwork.ts';
+import { forEachScaffoldPiece, SCAF } from '../sim/scaffold.ts';
 
 const B3 = (w: number, h: number, d: number, x = 0, y = 0, z = 0) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
 
@@ -107,27 +108,87 @@ function starterGeo() {
   for (const y of [0.12, 0.32]) g.push(B3(0.9, 0.03, 0.04, 0, y, -0.43), B3(0.9, 0.03, 0.04, 0, y, 0.43), B3(0.04, 0.03, 0.9, -0.43, y, 0), B3(0.04, 0.03, 0.9, 0.43, y, 0));
   return merge(g);
 }
-function scafGeo() { // unit bay: x [-0.5,0.5], y [0,1], z [0, 1] (outward = +z)
+/** Modular exterior scaffold H-frame bay (normalized x ∈ [-0.5,0.5], y ∈ [0,1], z in real metres outward from wall). */
+function scafFrameGeo(lod: FormLod) {
   const g: THREE.BufferGeometry[] = [];
-  const t = 0.045;
-  // A vertex faces up on each horizontal tube. Its sides cannot share the deck's plane as the bay scales.
-  const tube = (r: number, length: number, angle = 0) => new THREE.CylinderGeometry(r, r, length, 6, 1, true, angle);
-  const ledger = (r: number) => tube(r, 1, Math.PI / 2).rotateZ(Math.PI / 2).scale(1, .8, 1);
-  for (const x of [-0.5, 0.5]) for (const z of [0.15, 0.95]) g.push(tube(t / 2, 1).translate(x, 0.5, z));
-  for (const y of [0.02, 0.5, 0.98]) for (const z of [0.15, 0.95]) g.push(ledger(t / 2).translate(0, y, z));
-  for (const x of [-0.5, 0.5]) for (const y of [0.02, 0.98]) g.push(tube(t / 2, .8).rotateX(Math.PI / 2).scale(1, .8, 1).translate(x, y, .55));
-  // guard rails on the outside at mid height
-  for (const y of [0.32, 0.7]) g.push(ledger(.015).translate(0, y, .95));
+  const seg = lod === 2 ? 4 : 6;
+  const rZ = 0.022, rX = rZ / SCAF.bayTarget;
+  const vTube = (r: number, len: number) => new THREE.CylinderGeometry(r, r, len, seg, 1, true).scale(1 / SCAF.bayTarget, 1, 1);
+  const hLedger = (r: number, len: number) => new THREE.CylinderGeometry(r, r, len, seg, 1, true, Math.PI / 2).rotateZ(Math.PI / 2).scale(1, 0.85, 1);
+  const hTransom = (r: number, len: number) => new THREE.CylinderGeometry(r, r, len, seg, 1, true, Math.PI / 2).rotateX(Math.PI / 2).scale(1 / SCAF.bayTarget, 0.85, 1);
+  // 4 vertical standards inset slightly from bay ends & tier caps (zero coplanar overlap between adjacent bays/tiers)
+  for (const x of [-0.48, 0.48]) for (const z of [SCAF.offIn, SCAF.offOut]) {
+    g.push(vTube(rZ, 0.985).translate(x, 0.5, z));
+    if (lod === 0) {
+      // Steel spigot / coupler collars at bottom & top joints
+      for (const y of [0.032, 0.968]) g.push(vTube(0.029, 0.036).translate(x, y, z));
+    }
+  }
+  // Horizontal inner & outer ledgers trimmed short of standard centers
+  for (const y of [0.032, 0.968]) for (const z of [SCAF.offIn, SCAF.offOut]) {
+    g.push(hLedger(0.016, 0.90).translate(0, y, z));
+  }
+  // Transoms connecting inner & outer standards
+  const spanZ = SCAF.offOut - SCAF.offIn - 0.06;
+  const midZ = (SCAF.offIn + SCAF.offOut) / 2;
+  const tYs = lod === 0 ? [0.032, 0.50, 0.968] : [0.032, 0.968];
+  for (const x of [-0.48, 0.48]) for (const y of tYs) {
+    g.push(hTransom(0.016, spanZ).translate(x, y, midZ));
+  }
+  void rX;
   return merge(g);
 }
-function scafDiagGeo() {
-  const d = new THREE.Vector3(1 / 3, 1, 0);
-  const L = d.length();
-  const g = new THREE.BoxGeometry(0.04, L, 0.04).translate(0, L / 2, 0);
-  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()));
-  return merge([g.clone().translate(-0.5, 0, 0.99)]); // outside the toe board / guard rail faces (coplanar faces flicker)
+/** 1F screw-jack base plates and timber sole boards under each standard (LOD0 only). */
+function scafJackGeo() {
+  const g: THREE.BufferGeometry[] = [];
+  for (const x of [-0.48, 0.48]) for (const z of [SCAF.offIn, SCAF.offOut]) {
+    g.push(B3(0.14 / SCAF.bayTarget, 0.024, 0.18, x, 0.015, z));
+    g.push(B3(0.10 / SCAF.bayTarget, 0.012, 0.12, x, 0.035, z));
+    g.push(new THREE.CylinderGeometry(0.032, 0.032, 0.032, 6).scale(1 / SCAF.bayTarget, 1, 1).translate(x, 0.058, z));
+  }
+  return merge(g);
 }
-function plankGeo() { return merge([B3(0.996, 0.04, 0.78, 0, 0.0, 0.55), B3(0.996, 0.12, 0.02, 0, 0.06, 0.95)]); } // ends 1 cm short of the bay: not coplanar with the ledger ends
+/** Outer scissor X-brace (LOD0/1: twin depth-staggered crossing tubes; LOD2: single diagonal). */
+function scafBraceGeo(lod: FormLod) {
+  const g: THREE.BufferGeometry[] = [];
+  const seg = lod === 2 ? 4 : 6;
+  const addBar = (x0: number, x1: number, z: number) => {
+    const a = new THREE.Vector3(x0, 0.06, z), b = new THREE.Vector3(x1, 0.94, z);
+    const dir = b.clone().sub(a), len = dir.length();
+    const bar = new THREE.CylinderGeometry(0.011, 0.011, len, seg, 1, true);
+    bar.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
+    bar.translate((x0 + x1) / 2, 0.5, z);
+    g.push(bar);
+  };
+  addBar(-0.45, 0.45, SCAF.offBraceA);
+  if (lod <= 1) addBar(0.45, -0.45, SCAF.offBraceB);
+  return merge(g);
+}
+/** Perforated steel scaffold catwalk plank (z ∈ [0.58, 1.40], y ∈ [0.030, 0.070], clear of balconies & standards). */
+function scafPlankGeo() {
+  return B3(0.984, SCAF.plankThick, SCAF.plankD, 0, SCAF.plankTop - SCAF.plankThick / 2, SCAF.offMid);
+}
+/** Yellow safety toe board along the outer edge of a scaffold plank. */
+function scafToeGeo() {
+  return B3(0.94, 0.14, 0.020, 0, SCAF.plankTop + 0.072, SCAF.offToe);
+}
+/** Double outer safety guardrails at mid & upper heights. */
+function scafRailGeo() {
+  const g: THREE.BufferGeometry[] = [];
+  for (const y of [0.34, 0.64]) {
+    g.push(new THREE.CylinderGeometry(0.014, 0.014, 0.90, 6, 1, true, Math.PI / 2).rotateZ(Math.PI / 2).scale(1, 0.85, 1).translate(0, y, SCAF.offOut));
+  }
+  return merge(g);
+}
+/** Wall-tie anchor struts tying inner standards back to the building edge (LOD0 only). */
+function scafTieGeo() {
+  const g: THREE.BufferGeometry[] = [];
+  for (const x of [-0.48, 0.48]) {
+    g.push(new THREE.CylinderGeometry(0.015, 0.015, SCAF.tieLen, 6, 1, true).rotateX(Math.PI / 2).scale(1 / SCAF.bayTarget, 1, 1).translate(x, 0, SCAF.offTieMid));
+    g.push(B3(0.08 / SCAF.bayTarget, 0.08, 0.014, x, 0, SCAF.offTieMid - SCAF.tieLen / 2 + 0.008));
+  }
+  return merge(g);
+}
 function facadeGeos(style: string) {
   const wall: THREE.BufferGeometry[] = [], glass: THREE.BufferGeometry[] = [], frame: THREE.BufferGeometry[] = [];
   const D = 0.22;
@@ -164,7 +225,14 @@ let _G: ReturnType<typeof buildGeos> | null = null;
 function buildGeos() {
   const unit = new THREE.BoxGeometry(1, 1, 1);
   return {
-    unit, hoop: hoopGeo(), stirrup: stirrupGeo(), starter: starterGeo(), scaf: scafGeo(), diag: scafDiagGeo(), plank: plankGeo(), debris: debrisGeo(), rooftop: rooftopGeo(),
+    unit, hoop: hoopGeo(), stirrup: stirrupGeo(), starter: starterGeo(), debris: debrisGeo(), rooftop: rooftopGeo(),
+    scafFrame: [scafFrameGeo(0), scafFrameGeo(1), scafFrameGeo(2)] as [THREE.BufferGeometry, THREE.BufferGeometry, THREE.BufferGeometry],
+    scafJack: scafJackGeo(),
+    scafBrace: [scafBraceGeo(0), scafBraceGeo(1), scafBraceGeo(2)] as [THREE.BufferGeometry, THREE.BufferGeometry, THREE.BufferGeometry],
+    scafPlank: scafPlankGeo(),
+    scafToe: scafToeGeo(),
+    scafRail: scafRailGeo(),
+    scafTie: scafTieGeo(),
     clamp: [clampGeoLod0(), clampGeoLod1(), clampGeoLod2()] as [THREE.BufferGeometry, THREE.BufferGeometry, THREE.BufferGeometry],
     prop: [propGeoLod0(), propGeoLod1(), propGeoLod2()] as [THREE.BufferGeometry, THREE.BufferGeometry, THREE.BufferGeometry],
     tie: tieGeo(),
@@ -183,7 +251,10 @@ function buildMats() {
     waler: mat({ color: 0x8f6b47, rough: 0.85, map: TEX.plywood() }),
     clamp: mat({ color: 0x4b5560, rough: 0.45, metal: 0.65 }),
     prop: mat({ color: 0x6f8fb0, rough: 0.45, metal: 0.6 }),
-    scaf: mat({ color: PAL.scaffold, rough: 0.5, metal: 0.3 }), plank: mat({ color: PAL.plank, rough: 0.9 }),
+    scaf: mat({ color: PAL.scaffold, rough: 0.46, metal: 0.52 }),
+    scafJack: mat({ color: 0xb6894b, rough: 0.72, metal: 0.25 }),
+    plank: mat({ color: 0xadb4ba, rough: 0.58, metal: 0.48, map: TEX.scafPlank() }),
+    scafToe: mat({ color: 0xe3a82b, rough: 0.65 }),
     facWall: mat({ color: 0xebe7e0, rough: 0.7, map: TEX.concrete() }), facGlass: new THREE.MeshStandardMaterial({ color: 0x6f8ea3, roughness: 0.18, metalness: 0.35, envMapIntensity: 1.1 }),
     facFrame: mat({ color: 0x4a4f56, rough: 0.5, metal: 0.4 }),
     blinding: mat({ color: 0xa9a49b, rough: 0.95, map: TEX.concrete() }),
@@ -199,7 +270,7 @@ function buildMats() {
 
 type IM = THREE.InstancedMesh;
 /** Instanced meshes that grow on demand (rebar & formwork pieces: how many are out at once depends on the work). */
-const GROW = new Set(['bar', 'spacer', 'hoop', 'stirrup', 'form', 'deck', 'waler', 'clamp', 'prop', 'tie']);
+const GROW = new Set(['bar', 'spacer', 'hoop', 'stirrup', 'form', 'deck', 'waler', 'clamp', 'prop', 'tie', 'scafFrame', 'scafJack', 'scafBrace', 'scafPlank', 'scafToe', 'scafRail', 'scafTie']);
 export class BuildingView {
   group = new THREE.Group();
   b: Building;
@@ -238,7 +309,14 @@ export class BuildingView {
     mk('clamp', G.clamp[1], BM.clamp, Math.max(128, nC * 6));
     mk('prop', G.prop[1], BM.prop, Math.max(256, nS * 12 + nB * 4 + nC * 2));
     mk('tie', G.tie, BM.clamp, Math.max(128, nC * 8), false);
-    mk('scaf', G.scaf, BM.scaf, nSc + portal); mk('diag', G.diag, BM.scaf, nSc + portal); mk('plank', G.plank, BM.plank, nSc + portal);
+    const scCap = Math.max(64, (nSc + portal) * 6);
+    mk('scafFrame', G.scafFrame[1], BM.scaf, scCap);
+    mk('scafJack', G.scafJack, BM.scafJack, Math.max(32, nSc), false);
+    mk('scafBrace', G.scafBrace[1], BM.scaf, scCap, false);
+    mk('scafPlank', G.scafPlank, BM.plank, scCap);
+    mk('scafToe', G.scafToe, BM.scafToe, scCap, false);
+    mk('scafRail', G.scafRail, BM.scaf, scCap, false);
+    mk('scafTie', G.scafTie, BM.clamp, scCap, false);
     const fs = G.fac[b.def.facadeStyle] ?? G.fac.office;
     mk('facWall', fs.wall, BM.facWall, nF + portal); mk('facGlass', fs.glass, BM.facGlass, nF + portal, false); mk('facFrame', fs.frame, BM.facFrame, nF + portal);
     mk('blind', G.unit, BM.blinding, nS + cnt('gbeam'));
@@ -264,6 +342,8 @@ export class BuildingView {
       const G = _G!;
       this.m.prop.geometry = G.prop[nextLod];
       this.m.clamp.geometry = G.clamp[nextLod];
+      this.m.scafFrame.geometry = G.scafFrame[nextLod];
+      this.m.scafBrace.geometry = G.scafBrace[nextLod];
     }
     const wetRefresh = w.t - this.lastT > 4;
     if (b.version === this.ver && cutLevel === this.cut && !wetRefresh && !lodChanged) return;
@@ -464,16 +544,15 @@ export class BuildingView {
           break;
         }
         case 'scaf': {
-          if (!(e.st & F.DONE) && e.wk < 0.05) break;
           if (e.st & F.STRIP) break;
-          // erected bottom-up with the work; dismantled top-down (wk restarts at 0 for the strip work)
-          const y0 = L(e.lv - 1), h = b.storeyH(e.lv) * (e.st & F.DONE ? 1 - e.wk : e.wk);
-          if (h < 0.05) break;
-          const off = 0.35;
-          const [px, pz, ry] = e.ax === 0 ? [e.x, e.z - off, Math.PI] : e.ax === 1 ? [e.x, e.z + off, 0] : e.ax === 2 ? [e.x - off, e.z, -Math.PI / 2] : [e.x + off, e.z, Math.PI / 2];
-          for (const [z, width] of wallSpans(e, pz)) for (const nm of ['scaf', 'diag', 'plank']) {
-            put(nm, px, y0, z, width, nm === 'plank' ? 1 : h, 1.2, ry);
-          }
+          const done = !!(e.st & F.DONE);
+          if (!done && e.wk <= 0) break;
+          const strip = done && e.wk > 0;
+          const wk = done ? (strip ? e.wk : 1) : e.wk;
+          forEachScaffoldPiece(b, e, wk, strip, this.formLod, (p) => {
+            const nm = p.kind === 'frame' ? 'scafFrame' : p.kind === 'jack' ? 'scafJack' : p.kind === 'brace' ? 'scafBrace' : p.kind === 'plank' ? 'scafPlank' : p.kind === 'toe' ? 'scafToe' : p.kind === 'rail' ? 'scafRail' : 'scafTie';
+            put(nm, p.x, p.y, p.z, p.sx, p.sy, p.sz, p.ry);
+          });
           break;
         }
         case 'facade': {

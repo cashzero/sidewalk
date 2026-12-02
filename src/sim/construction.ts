@@ -14,6 +14,7 @@ import { hash2 } from '../core/rng.ts';
 import { approach } from '../core/math.ts';
 import { rebarKindFor, rebarLayout, rebarCursor, rebarSpot, rebarOverhead, PLACE_F } from './rebar.ts';
 import { formworkKindFor, formworkLayout, formworkCursor, formworkSpot, formworkOverhead, FORM_PLACE_F, type FormKind } from './formwork.ts';
+import { isScaffoldWork, scaffoldLayout, scaffoldCursor, scaffoldSpot, scaffoldOverhead, scaffoldRetreatSpot, SCAF, SCAF_PLACE_F } from './scaffold.ts';
 
 /** Fixers shuffle from piece to piece over the bars a little slower than they walk. */
 const MAT_WALK = 1.1;
@@ -94,7 +95,7 @@ export class Construction {
         p = e.ax === 0 ? { x: e.x + j(1) * 2, z: e.z + 0.9 } : e.ax === 1 ? { x: e.x + j(1) * 2, z: e.z - 0.9 } : e.ax === 2 ? { x: e.x + 0.9, z: e.z + j(1) * 2 } : { x: e.x - 0.9, z: e.z + j(1) * 2 };
         break;
       case 'facade': case 'scaf': {
-        const o = 0.75;
+        const o = SCAF.offMid;
         p = e.ax === 0 ? { x: e.x + j(1) * 2, z: e.z - o } : e.ax === 1 ? { x: e.x + j(1) * 2, z: e.z + o } : e.ax === 2 ? { x: e.x - o, z: e.z + j(1) * 2 } : { x: e.x + o, z: e.z + j(1) * 2 };
         break;
       }
@@ -211,6 +212,7 @@ export class Construction {
     const spec = WPS[wp.kind];
     if (wp.state === 'ready') { wp.state = 'active'; wp.t0 = w.gm; }
     if (wp.kind === 'slabStrip' && w.gm < wp.minT) { wp.block = 'curing'; return; }
+    if (wp.kind === 'scaffoldDown' && w.logistics.hasWaitingScafBundle(b.id, wp.lv)) { wp.block = 'crane'; return; }
     this.demandFor(w, b, wp, demands, 1);
     let active = 0;
     for (const c of wp.claim) if (c > 0) active++;
@@ -248,11 +250,12 @@ export class Construction {
         if (w.inv.available(st, spec.mat) < amt - 1e-6) { wp.block = wp.kind.endsWith('Form') && w.inv.yardStock('formwork') < 1 ? 'formwork' : 'noMaterial'; break; }
         st.reserved[spec.mat] += amt;
       }
-      // rebar and formwork go in / come off piece by piece with the worker moving along (rebar.ts / formwork.ts):
-      // they start at the first piece, and walking / climbing comes out of the item's time
+      // rebar, formwork, and exterior scaffolding go in / come off piece by piece with the worker moving along
+      // (rebar.ts / formwork.ts / scaffold.ts): they start at the first piece, and walking / climbing comes out of dur
       const mk = rebarKindFor(wp.kind, e);
       const fk = mk ? null : formworkKindFor(wp.kind, e);
-      const strip = wp.kind.endsWith('Strip');
+      const sk = !mk && !fk && isScaffoldWork(wp.kind, e);
+      const strip = wp.kind.endsWith('Strip') || wp.kind === 'scaffoldDown';
       let pos: { x: number; z: number; yaw: number }, dur = spec.dur(e);
       if (mk) {
         const L = rebarLayout(b, e, mk), s = rebarSpot(L, e, 0, 0);
@@ -265,11 +268,18 @@ export class Construction {
         const s = formworkSpot(L, e, firstStep?.si ?? 0, fi, strip);
         pos = { x: s.x, z: s.z, yaw: s.yaw };
         dur = Math.max(dur * 0.45, dur - formworkOverhead(L, e, strip, MAT_WALK, CLIMB_V, LADDER_T) / TS);
+      } else if (sk) {
+        const L = scaffoldLayout(b, e);
+        const firstSi = strip ? L.stages.length - 1 : 0;
+        const fi = L.stages.length ? (strip ? L.stages[firstSi].n - 1 : 0) : 0;
+        const s = scaffoldSpot(L, firstSi, fi, strip);
+        pos = { x: s.x, z: s.z, yaw: s.yaw };
+        dur = Math.max(dur * 0.45, dur - scaffoldOverhead(L, strip, MAT_WALK, CLIMB_V) / TS);
       } else pos = this.freeSpot(w, b, lv, ground, this.workPos(b, e, wp.kind));
       const t = w.tasks.add(w, {
         type: 'elem', prio: (KIND_PRIO[wp.kind] ?? 1) + b.priority * 2, kinds: ['worker'], trade: spec.trade,
         x: e.x, z: e.z, y: ground ? 0 : b.levelY(lv), zone: b.id, b: b.id, label: `${b.id}棟 ${this.levelName(b, lv)} ${spec.label}`,
-        d: { wp: wp.id, el: e.id, k, stage: st ? st.id : '', mat: spec.mat ?? '', amt, ret: spec.returns ?? '', lv, ground, wx: pos.x, wz: pos.z, wyaw: pos.yaw, dur, anim: spec.anim, mk: mk ?? '', fk: fk ?? '', strip: strip ? 1 : 0 },
+        d: { wp: wp.id, el: e.id, k, stage: st ? st.id : '', mat: spec.mat ?? '', amt, ret: spec.returns ?? '', lv, ground, wx: pos.x, wz: pos.z, wyaw: pos.yaw, dur, anim: spec.anim, mk: mk ?? '', fk: fk ?? '', sk: sk ? 1 : 0, strip: strip ? 1 : 0 },
       });
       wp.claim[k] = t.id;
       active++;
@@ -289,6 +299,18 @@ export class Construction {
     e.wk = 0;
     wp.claim[k] = -1; wp.done++;
     b.version++;
+    if (wp.kind === 'scaffoldDown' && e.lv >= 2) {
+      const half = Math.ceil(wp.items.length / 2);
+      if (wp.done === half || wp.done === wp.items.length) {
+        // Avoid spawning a crane pickup right next to Building A's east hoist mast if another stripped bay is available
+        let pick = e;
+        if (b.def.access.kind === 'hoist' && e.ax === 3) {
+          const alt = wp.items.find((id, idx) => wp.claim[idx] === -1 && b.elems[id].ax !== 3);
+          if (alt !== undefined) pick = b.elems[alt];
+        }
+        w.logistics.spawnScafBundle(w, b, pick);
+      }
+    }
     if (wp.done >= wp.items.length) this.finishWP(w, wp);
   }
   releaseItem(w: World, t: Task) {
@@ -321,7 +343,7 @@ export class Construction {
     if (['slabPour', 'raftPour', 'blinding', 'facade', 'excavate', 'piling', 'retainingPile', 'roof', 'prep', 'backfill'].includes(wp.kind)) {
       w.log(`${b.def.name} ${spec.label}${wp.kind === 'excavate' || wp.kind === 'prep' || wp.kind === 'backfill' ? '' : `（${this.levelName(b, wp.lv)}${b.def.zones > 1 && spec.cat === 'pour' ? ' 第' + (wp.zn + 1) + '區' : ''}）`}完成`, 'milestone');
     }
-    if (wp.kind === 'cleanup') { b.complete = true; w.log(`🏁 ${b.def.name} 竣工！`, 'milestone'); }
+    if (wp.kind === 'cleanup') { w.logistics.clearGroundScafBundles(wp.b); b.complete = true; w.log(`🏁 ${b.def.name} 竣工！`, 'milestone'); }
   }
 
   /** Overall progress of a building (0..1) weighted by work package count. */
@@ -402,7 +424,7 @@ function elemTask(w: World, wk: Worker, t: Task, dt: number) {
   switch (wk.phase) {
     case 'start': {
       t.state = 'travelling';
-      if (d.mat) { const p = stagePos(w, t, wk); if (!wk.goTo(w, { mode: 'b', b: t.b, level: d.lv, x: p.x, z: p.z })) { w.tasks.release(w, t); wk.finishTask(w); return; } wk.phase = 'toStage'; }
+      if (d.mat || (d.sk && !d.strip && d.stage)) { const p = stagePos(w, t, wk); if (!wk.goTo(w, { mode: 'b', b: t.b, level: d.lv, x: p.x, z: p.z })) { w.tasks.release(w, t); wk.finishTask(w); return; } wk.phase = 'toStage'; }
       else { if (!wk.goTo(w, workLoc)) { w.tasks.release(w, t); wk.finishTask(w); return; } wk.phase = 'toWork'; }
       break;
     }
@@ -414,6 +436,12 @@ function elemTask(w: World, wk: Worker, t: Task, dt: number) {
       wk.yaw = Math.atan2(s.x - wk.x, s.z - wk.z);
       wk.anim = 'pick'; wk.workT += dt;
       if (wk.workT < 1.5) break;
+      if (d.sk && !d.strip) {
+        t.wait = ''; wk.wait = '';
+        wk.carry = 'scaffold'; wk.carryAmt = 1;
+        wk.goTo(w, workLoc); wk.phase = 'toWork'; t.state = 'travelling';
+        break;
+      }
       if (s.stock[d.mat as Material] + 1e-6 < d.amt) { t.wait = 'noMaterial'; wk.wait = 'noMaterial'; wk.anim = 'idle'; break; }
       w.inv.take(s, d.mat, d.amt); s.reserved[d.mat as Material] = Math.max(0, s.reserved[d.mat as Material] - d.amt);
       d.picked = true; t.wait = ''; wk.wait = '';
@@ -428,7 +456,9 @@ function elemTask(w: World, wk: Worker, t: Task, dt: number) {
       const e = b.elems[d.el];
       if (d.mk) { rebarWork(w, wk, b, e, d, dt); if (e.wk >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; } break; }
       if (d.fk) { formWork(w, wk, b, e, d, dt); if (e.wk >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; } break; }
+      if (d.sk) { scafWork(w, wk, b, e, d, dt); if (e.wk >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; } break; }
       if (d.anim === 'compact') { compactWork(w, wk, b, e, d, dt); if (e.wk >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; } break; }
+      if (e.t === 'facade' && e.lv >= 2) wk.y = approach(wk.y, b.levelY(d.lv) + SCAF.plankTop, STEP_V * dt);
       wk.anim = d.anim; wk.yaw = d.wyaw;
       const p = wk.workProgress(dt, d.dur, w);
       e.wk = p;
@@ -436,8 +466,9 @@ function elemTask(w: World, wk: Worker, t: Task, dt: number) {
       if (p >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; }
       break;
     }
-    case 'complete':
+    case 'complete': {
       wk.workT += dt; wk.anim = 'idle';
+      const el = b.elems[d.el];
       // a worker up a ladder climbs down and folds it; step smoothly back to the walkable floor level
       if (d.mk || d.fk) {
         if (wk.lad && !ladderDown(wk, dt)) break;
@@ -447,21 +478,40 @@ function elemTask(w: World, wk: Worker, t: Task, dt: number) {
           : b.floorYAt(d.lv, wk.x, wk.z, w.groundY(wk.x, wk.z));
         wk.y = approach(wk.y, ty, STEP_V * dt); if (wk.y !== ty) break;
       }
+      // exterior scaffold / facade workers climb to floor elevation and step smoothly inside bRect before going idle
+      if (d.sk || el.t === 'facade') {
+        const ty = b.floorYAt(d.lv, wk.x, wk.z, w.groundY(wk.x, wk.z));
+        if (wk.y !== ty) { wk.y = approach(wk.y, ty, CLIMB_V * dt); wk.anim = 'climb'; wk.speed = 0; break; }
+        const ret = scaffoldRetreatSpot(b, el);
+        const dx = ret.x - wk.x, dz = ret.z - wk.z, dd = Math.hypot(dx, dz);
+        if (dd > 0.05) {
+          if (d.sk && d.strip) wk.carry = 'scaffold';
+          const sp = MAT_WALK * w.workFactor(), st = Math.min(dd, sp * dt);
+          wk.x += (dx / dd) * st; wk.z += (dz / dd) * st;
+          wk.yaw = Math.atan2(dx, dz); wk.speed = sp; wk.anim = 'walk';
+          break;
+        }
+        wk.speed = 0;
+      }
       if (wk.workT > 0.8) {
         w.construction.itemDone(w, d.wp, d.el, d.k);
         w.stats.count('items');
-        if (d.ret && !d.ground) {
-          wk.carry = d.ret; wk.carryAmt = d.amt;
+        if ((d.ret || (d.sk && d.strip)) && !d.ground && d.stage) {
+          wk.carry = d.ret || 'scaffold'; wk.carryAmt = d.amt || 1;
           const p = stagePos(w, t, wk);
           wk.goTo(w, { mode: 'b', b: t.b, level: d.lv, x: p.x, z: p.z });
           wk.phase = 'return';
-        } else { w.tasks.complete(w, t); wk.finishTask(w); }
+        } else { wk.carry = ''; w.tasks.complete(w, t); wk.finishTask(w); }
       }
       break;
+    }
     case 'return':
       if (wk.move(w, dt)) {
-        const s = w.inv.stores[d.stage];
-        w.inv.put(s, d.ret, d.amt);
+        if (d.ret) {
+          const s = w.inv.stores[d.stage];
+          w.inv.put(s, d.ret, d.amt);
+        }
+        wk.carry = '';
         w.tasks.complete(w, t); wk.finishTask(w);
       }
       break;
@@ -501,6 +551,40 @@ function formWork(w: World, wk: Worker, b: Building, e: Elem, d: Task['d'], dt: 
   e.wk = wk.workProgress(dt, d.dur, w);
   const after = formworkCursor(L, e.wk, strip);
   const thresh = strip ? 1 - FORM_PLACE_F : FORM_PLACE_F;
+  if (after.step !== before.step || after.i !== before.i || (before.f < thresh) !== (after.f < thresh) || ((w.tick + wk.id) & 15) === 0) b.version++;
+}
+
+/**
+ * Erecting or dismantling exterior scaffolding piece by piece (src/sim/scaffold.ts): walks bay-by-bay along
+ * existing planks (or ground on 1F) and climbs smoothly between lower and mid tiers.
+ */
+function scafWork(w: World, wk: Worker, b: Building, e: Elem, d: Task['d'], dt: number) {
+  const strip = !!d.strip;
+  const L = scaffoldLayout(b, e);
+  if (!L.stages.length) { e.wk = 1; b.version++; return; }
+  const c = scaffoldCursor(L, e.wk, strip), s = scaffoldSpot(L, c.si, c.i, strip);
+  const dx = s.x - wk.x, dz = s.z - wk.z, dd = Math.hypot(dx, dz);
+  if (dd > 0.005) {
+    const sp = MAT_WALK * w.workFactor(), st = Math.min(dd, sp * dt);
+    wk.x += (dx / dd) * st; wk.z += (dz / dd) * st;
+    wk.yaw = dd > 0.6 ? Math.atan2(dx, dz) : s.yaw;
+    wk.speed = sp; wk.anim = 'walk';
+    // step vertically alongside small horizontal transitions (e.g. stepping onto/off a 7 cm plank), defer large climbs until at bay
+    if (Math.abs(s.y - wk.y) <= 0.25) wk.y = approach(wk.y, s.y, STEP_V * dt);
+    return;
+  }
+  wk.speed = 0; wk.yaw = s.yaw;
+  if (wk.y !== s.y) {
+    const dy = Math.abs(s.y - wk.y);
+    wk.y = approach(wk.y, s.y, (dy > 0.25 ? CLIMB_V : STEP_V) * dt);
+    wk.anim = dy > 0.25 ? 'climb' : 'idle';
+    return;
+  }
+  wk.anim = s.anim;
+  const before = c;
+  e.wk = wk.workProgress(dt, d.dur, w);
+  const after = scaffoldCursor(L, e.wk, strip);
+  const thresh = strip ? 1 - SCAF_PLACE_F : SCAF_PLACE_F;
   if (after.step !== before.step || after.i !== before.i || (before.f < thresh) !== (after.f < thresh) || ((w.tick + wk.id) & 15) === 0) b.version++;
 }
 
@@ -599,7 +683,29 @@ function ladderDown(wk: Worker, dt: number): boolean {
 function rigTask(w: World, wk: Worker, t: Task, dt: number) {
   const d = t.d;
   const lift = w.tasks.get(d.lift);
-  if (!lift || d.released) { if (wk.phase === 'hold' || wk.phase === 'start' || wk.phase === 'go' || d.released || !lift) { w.tasks.complete(w, t); wk.finishTask(w); } return; }
+  if (!lift || d.released) {
+    // If the rigger was standing outside the building on an exterior scaffold platform, retreat smoothly inside bRect first
+    if (wk.mode === 'b' && wk.bId) {
+      const b = w.bmap[wk.bId];
+      if (b) {
+        const r = bRect(b.def);
+        if (wk.x < r.x0 + 0.1 || wk.x > r.x1 - 0.1 || wk.z < r.z0 + 0.1 || wk.z > r.z1 - 0.1) {
+          const tx = Math.max(r.x0 + 0.55, Math.min(r.x1 - 0.55, wk.x));
+          const tz = Math.max(r.z0 + 0.55, Math.min(r.z1 - 0.55, wk.z));
+          const dx = tx - wk.x, dz = tz - wk.z, dd = Math.hypot(dx, dz);
+          if (dd > 0.05) {
+            const sp = MAT_WALK * w.workFactor(), st = Math.min(dd, sp * dt);
+            wk.x += (dx / dd) * st; wk.z += (dz / dd) * st;
+            wk.yaw = Math.atan2(dx, dz); wk.speed = sp; wk.anim = 'walk';
+            wk.updateY(w, dt);
+            return;
+          }
+        }
+      }
+    }
+    if (wk.phase === 'hold' || wk.phase === 'start' || wk.phase === 'go' || d.released || !lift) { w.tasks.complete(w, t); wk.finishTask(w); }
+    return;
+  }
   switch (wk.phase) {
     case 'start': {
       const loc = d.mode === 'b' ? { mode: 'b' as const, b: d.b, level: d.level, x: d.x, z: d.z } : { mode: 'g' as const, x: d.x, z: d.z };
@@ -613,6 +719,13 @@ function rigTask(w: World, wk: Worker, t: Task, dt: number) {
     case 'hold': {
       const crane = w.ent(lift.agent) as any;
       if (crane && crane.hookWorld) { const h = crane.hookWorld(); wk.yaw = Math.atan2(h.x - wk.x, h.z - wk.z); }
+      if (wk.mode === 'b' && wk.bId && wk.level >= 1) {
+        const b = w.bmap[wk.bId];
+        if (b) {
+          const r = bRect(b.def);
+          if (wk.x < r.x0 || wk.x > r.x1 || wk.z < r.z0 || wk.z > r.z1) wk.y = approach(wk.y, b.levelY(wk.level) + SCAF.plankTop, STEP_V * dt);
+        }
+      }
       wk.anim = lift.state === 'preparing' ? 'rig' : 'signal';
       break;
     }

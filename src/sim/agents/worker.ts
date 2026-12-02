@@ -29,7 +29,7 @@ export class Worker extends Entity {
   pi = 0;
   anim = 'idle';
   animT = 0;
-  carry: Material | '' = '';
+  carry: Material | 'scaffold' | '' = '';
   carryAmt = 0;
   phase = '';
   workT = 0;
@@ -231,6 +231,19 @@ export class Worker extends Entity {
         if (!work || this.dismissed) { this.startLeave(w); break; }
         if (w.isLunch()) { this.startLunch(w); break; }
         if (this.moving) { this.move(w, dt); break; }
+        // Safety net: never linger idle outside a building's slab footprint (e.g. after task interrupt)
+        if (this.mode === 'b' && this.bId) {
+          const b = w.bmap[this.bId];
+          if (b) {
+            const r = b.rect;
+            if (this.x < r.x0 || this.x > r.x1 || this.z < r.z0 || this.z > r.z1) {
+              const ix = Math.max(r.x0 + 0.6, Math.min(r.x1 - 0.6, this.x));
+              const iz = Math.max(r.z0 + 0.6, Math.min(r.z1 - 0.6, this.z));
+              this.goTo(w, { mode: 'b', b: this.bId, level: this.level, x: ix, z: iz });
+              break;
+            }
+          }
+        }
         this.anim = 'idle'; this.speed = 0;
         // never stand inside another person: on becoming idle (and every few seconds) step aside if someone is here
         if (this.idleT < dt * 1.5 || this.idleT % 3 < dt) this.stepAside(w);

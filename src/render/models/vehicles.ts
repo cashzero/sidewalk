@@ -7,6 +7,7 @@ import { pumpPipeline } from './pumpPipeline.ts';
 import type { Entity } from '../../sim/entity.ts';
 import { PUMP_L, PUMP_OUTLET_DROP, type Mixer } from '../../sim/agents/trucks.ts';
 import { MATERIALS, type Material } from '../../sim/config.ts';
+import { SCAFFOLD_MAT_CODE, type CraneLoadMat } from '../../sim/agents/cranes.ts';
 import { BED, UNIT_GEOM, bedUnit, padUnit } from '../../sim/cargo.ts';
 import { mobileCraneAsset, mobileCraneOutriggers } from './mobileCraneAsset.ts';
 import { concretePumpAsset, pumpHoseExtend, pumpSupportPose } from './concretePumpAsset.ts';
@@ -456,6 +457,7 @@ const cargoMats = () => ({
   block: mat({ color: 0xb9b5ae, rough: 0.9 }),
   pallet: mat({ color: PAL.wood, rough: 0.9 }),
   strap: mat({ color: 0xf0d04a, rough: 0.6 }),
+  steel: mat({ color: PAL.scaffold, rough: 0.48, metal: 0.52 }),
 });
 let _cm: ReturnType<typeof cargoMats> | null = null;
 export function CM() { if (!_cm) _cm = cargoMats(); return _cm; }
@@ -503,6 +505,21 @@ function cargoUnit(m: Material, cm: ReturnType<typeof cargoMats>): THREE.Group {
   }
   return g;
 }
+/** Tied steel scaffold frame + catwalk plank bundle (long axis along local x, sitting on y = 0). */
+function scaffoldBundleUnit(cm: ReturnType<typeof cargoMats>): THREE.Group {
+  const g = new THREE.Group();
+  const len = 1.9, wid = 0.90;
+  for (const x of [-0.62, 0.62]) {
+    g.add(box(0.10, 0.072, wid, cm.pallet, { x, y: 0.036 }));
+    g.add(box(0.05, 0.022, 0.84, cm.strap, { x, y: 0.342 }));
+    for (const side of [-1, 1]) g.add(box(0.05, 0.258, 0.018, cm.strap, { x, y: 0.205, z: side * 0.422 }));
+  }
+  for (let row = 0; row < 2; row++) for (const z of [-0.34, -0.17, 0, 0.17, 0.34]) {
+    g.add(cyl(0.028, 0.028, len, cm.steel, { rz: Math.PI / 2, y: 0.106 + row * 0.068, z, seg: 6 }));
+  }
+  for (const z of [-0.21, 0.21]) g.add(box(len - 0.08, 0.042, 0.36, cm.steel, { y: 0.252, z }));
+  return g;
+}
 /**
  * Build the cargo of `units` of material `code` into g. 'truck': on a flatbed bed (bedUnit layout), 'pad': on a
  * storage pad of size `pad` (padUnit layout), 'fork' / 'hook': one stack at the origin, 'stack': floor staging.
@@ -512,6 +529,17 @@ export function buildCargo(g: THREE.Group, code: number, units: number, where: '
   while (g.children.length) g.remove(g.children[0]);
   if (!code || units <= 0) return;
   const cm = CM();
+  if (code === SCAFFOLD_MAT_CODE) {
+    const n = Math.max(1, Math.ceil(units - 1e-6));
+    for (let i = 0; i < n; i++) {
+      const u = scaffoldBundleUnit(cm);
+      u.position.set(0, i * 0.36, 0);
+      g.add(u);
+    }
+    g.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = true; o.receiveShadow = true; } });
+    flattenStatic(g);
+    return;
+  }
   if (where !== 'stack') {
     const m = MATERIALS[code - 1], n = Math.ceil(units - 1e-6);
     for (let i = 0; i < n; i++) {
@@ -559,7 +587,7 @@ export function buildCargo(g: THREE.Group, code: number, units: number, where: '
       case 4: { // MEP crates
         const p = new THREE.Group();
         p.add(box(1.1, 0.12, 1.1, cm.pallet, { y: 0.06 }));
-        p.add(box(1.0, 0.8, 1.0, cm.crate, { y: 0.52, r: 0.03 }));
+        p.add(box(1.0, 0.78, 1.0, cm.crate, { y: 0.51, r: 0.03 }));
         p.position.set(along ? (slot % 2 - 0.5) * 1.15 : 0, layer * 0.95, along ? -2.5 + Math.floor(slot / 2) * 1.2 + layer * 0 : zOff);
         g.add(p); break;
       }
@@ -823,7 +851,8 @@ export function mobileCraneModel(detail: () => VehicleDetail = () => 0): Model {
       if (key !== lastKey) {
         lastKey = key;
         buildCargo(load, code, units, 'hook'); load.traverse(markPickRoot);
-        slings.setLoad(MATERIALS[code - 1], count);
+        const lm: CraneLoadMat | undefined = code === SCAFFOLD_MAT_CODE ? 'scaffold' : MATERIALS[code - 1];
+        slings.setLoad(lm, count);
       }
       slings.update();
       lights(root, night, false);

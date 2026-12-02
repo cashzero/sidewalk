@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { World } from '../sim/world.ts';
 import { MATERIALS, type Material } from '../sim/config.ts';
+import { SCAFFOLD_MAT_CODE } from '../sim/agents/cranes.ts';
 import { PAD_SIZE } from '../sim/layout.ts';
 import { buildCargo } from './models/vehicles.ts';
 import { mat, flattenStatic } from './kit.ts';
@@ -36,6 +37,9 @@ export class StoreView {
       const key = `${s.y.toFixed(2)}:` + kinds.map((m) => m + Math.ceil(s.stock[m] - 0.01)).join(',');
       if (this.keys.get(id) !== key) { this.keys.set(id, key); changed = true; }
     }
+    const sbKey = w.logistics.scafBundles.filter((sb) => sb.state !== 'lifting')
+      .map((sb) => `${sb.id}:${sb.state}:${sb.x.toFixed(1)},${sb.y.toFixed(2)},${sb.z.toFixed(1)}`).join(';');
+    if (this.keys.get('__scafBundles') !== sbKey) { this.keys.set('__scafBundles', sbKey); changed = true; }
     if (newPads) flattenStatic(this.padGroup);
     // rebuilding merges every stack; throttle to keep frames smooth
     if (cutChanged) changed = true;
@@ -55,6 +59,15 @@ export class StoreView {
         sub.position.x = s.kind === 'stage' ? (i - (kinds.length - 1) / 2) * 1.6 : 0;
         g.add(sub);
       });
+      fresh.add(g);
+    }
+    for (const sb of w.logistics.scafBundles) {
+      if (sb.state === 'lifting') continue;
+      if (sb.state === 'wait' && sb.lv - 1 > this.cut) continue;
+      const g = new THREE.Group();
+      g.position.set(sb.x, sb.y, sb.z);
+      g.rotation.y = sb.yaw;
+      buildCargo(g, SCAFFOLD_MAT_CODE, 1, 'hook');
       fresh.add(g);
     }
     flattenStatic(fresh);

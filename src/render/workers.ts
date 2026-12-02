@@ -78,6 +78,17 @@ function prybarGeo() {
   return merge(g);
 }
 /** Material-specific geometry carried by a worker (zero internal coplanar faces). */
+function carryScaffoldGeo(): THREE.BufferGeometry {
+  const g: THREE.BufferGeometry[] = [];
+  // Lightweight steel scaffold H-frame / tube pair carried on shoulder (long axis along local Z)
+  for (const oy of [-0.14, 0.14]) {
+    g.push(new THREE.CylinderGeometry(0.022, 0.022, 1.75, 6).rotateX(Math.PI / 2).translate(0, oy, 0));
+  }
+  for (const oz of [-0.62, 0, 0.62]) {
+    g.push(new THREE.CylinderGeometry(0.016, 0.016, 0.24, 6).translate(0, 0, oz));
+  }
+  return merge(g);
+}
 function carryGeo(m: Material): THREE.BufferGeometry {
   const g: THREE.BufferGeometry[] = [];
   if (m === 'rebar') {
@@ -114,6 +125,7 @@ export class WorkerView {
   ids: number[] = [];
   private m = new THREE.Matrix4(); private t = new THREE.Matrix4(); private q = new THREE.Quaternion(); private e = new THREE.Euler(); private v = new THREE.Vector3(); private s = new THREE.Vector3(1, 1, 1);
   carryMeshes: Record<Material, THREE.InstancedMesh>;
+  carryScaffoldMesh: THREE.InstancedMesh;
   /** Step ladders set up by fixers / carpenters for high work (Worker.lad). */
   ladderMesh: THREE.InstancedMesh;
   /** Hand plate compactors pushed by laborers during shallow pit-bottom compaction. */
@@ -166,6 +178,9 @@ export class WorkerView {
       this.carryMeshes[m] = cm;
       this.group.add(cm);
     }
+    this.carryScaffoldMesh = new THREE.InstancedMesh(carryScaffoldGeo(), mat({ color: PAL.scaffold, rough: 0.46, metal: 0.52 }), MAX);
+    this.carryScaffoldMesh.castShadow = true; this.carryScaffoldMesh.receiveShadow = true; this.carryScaffoldMesh.count = 0; this.carryScaffoldMesh.frustumCulled = false; this.carryScaffoldMesh.name = 'worker:carry:scaffold';
+    this.group.add(this.carryScaffoldMesh);
     this.ladderMesh = new THREE.InstancedMesh(ladderGeo(), mat({ color: 0xb9c0c6, rough: 0.45, metal: 0.6 }), 64);
     this.ladderMesh.castShadow = true; this.ladderMesh.receiveShadow = true; this.ladderMesh.count = 0; this.ladderMesh.frustumCulled = false;
     this.group.add(this.ladderMesh);
@@ -231,7 +246,7 @@ export class WorkerView {
     this.sparkPoints.length = 0;
     this.hoverRing.visible = this.hoverMark.visible = false;
     const base = new THREE.Matrix4(), torsoM = new THREE.Matrix4(), hip = new THREE.Matrix4(), tmp = new THREE.Matrix4(), tmp2 = new THREE.Matrix4(), faRM = new THREE.Matrix4(), toolOff = new THREE.Matrix4(), carryOff = new THREE.Matrix4();
-    let n = 0, nl = 0, np = 0, nb = 0, nh = 0, npr = 0;
+    let n = 0, nl = 0, np = 0, nb = 0, nh = 0, npr = 0, nsc = 0;
     const nc: Record<Material, number> = { rebar: 0, formwork: 0, facade: 0, mep: 0, blocks: 0 };
     const col = new THREE.Color();
     for (const wk of ws) {
@@ -337,15 +352,23 @@ export class WorkerView {
         this.parts['boot' + sd].mesh.setColorAt(i, col.setHex(0x3a2a1c));
       }
       if (wk.carry) {
-        const cm = wk.carry as Material;
-        const mesh = this.carryMeshes[cm];
-        if (mesh && nc[cm] < MAX) {
-          if (cm === 'rebar') carryOff.makeRotationX(0.06).setPosition(0.24, 0.61, 0.12);
-          else if (cm === 'formwork') carryOff.makeRotationX(0.05).setPosition(0.30, 0.42, 0.10);
-          else if (cm === 'facade') carryOff.makeRotationX(0.04).setPosition(0.31, 0.44, 0.08);
-          else carryOff.makeRotationY(0).setPosition(0, 0.28, 0.38);
-          tmp.multiplyMatrices(torsoM, carryOff);
-          mesh.setMatrixAt(nc[cm]++, tmp);
+        if (wk.carry === 'scaffold') {
+          if (nsc < MAX) {
+            carryOff.makeRotationX(0.06).setPosition(0.26, 0.56, 0.12);
+            tmp.multiplyMatrices(torsoM, carryOff);
+            this.carryScaffoldMesh.setMatrixAt(nsc++, tmp);
+          }
+        } else {
+          const cm = wk.carry as Material;
+          const mesh = this.carryMeshes[cm];
+          if (mesh && nc[cm] < MAX) {
+            if (cm === 'rebar') carryOff.makeRotationX(0.06).setPosition(0.24, 0.61, 0.12);
+            else if (cm === 'formwork') carryOff.makeRotationX(0.05).setPosition(0.30, 0.42, 0.10);
+            else if (cm === 'facade') carryOff.makeRotationX(0.04).setPosition(0.31, 0.44, 0.08);
+            else carryOff.makeRotationY(0).setPosition(0, 0.28, 0.38);
+            tmp.multiplyMatrices(torsoM, carryOff);
+            mesh.setMatrixAt(nc[cm]++, tmp);
+          }
         }
       }
       if (wk.lad && nl < this.ladderMesh.instanceMatrix.count) this.ladderMesh.setMatrixAt(nl++, new THREE.Matrix4().makeRotationY(wk.ladYaw).setPosition(wk.ladX, wk.ladY, wk.ladZ));
@@ -376,6 +399,7 @@ export class WorkerView {
     this.hammerMesh.count = nh; this.hammerMesh.instanceMatrix.needsUpdate = true;
     this.prybarMesh.count = npr; this.prybarMesh.instanceMatrix.needsUpdate = true;
     for (const m of MATERIALS) { this.carryMeshes[m].count = nc[m]; this.carryMeshes[m].instanceMatrix.needsUpdate = true; }
+    this.carryScaffoldMesh.count = nsc; this.carryScaffoldMesh.instanceMatrix.needsUpdate = true;
     if (!ws.some((x) => x.id === this.selected)) this.ring.visible = false;
   }
   pick(instanceId: number): number { return this.ids[instanceId] ?? 0; }

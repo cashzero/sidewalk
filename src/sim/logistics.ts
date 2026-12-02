@@ -5,7 +5,8 @@ import type { Task } from './tasks.ts';
 import type { Store } from './inventory.ts';
 import { MATERIALS, type Material, DELIVERY_SIZE, MATERIAL_COST, MIXER_CAPACITY, PUMP_RATE, CONCRETE_COST_M3, MATERIAL_LABEL } from './config.ts';
 import { PAD_SIZE, zoneById } from './layout.ts';
-import { F, WPS, type WP } from './building.ts';
+import { F, WPS, type WP, type Building, type Elem } from './building.ts';
+import { scaffoldBundleSpot } from './scaffold.ts';
 import { Flatbed, Mixer, PumpTruck, Forklift } from './agents/trucks.ts';
 import type { Vehicle } from './vehicle.ts';
 import type { Entity } from './entity.ts';
@@ -21,6 +22,20 @@ export interface PourJob {
   blinding?: boolean;
 }
 export interface Demand { store: string; mat: Material; units: number; prio: number }
+/** Tied steel scaffold bundle awaiting crane hoist-down from an intact lower scaffold deck, or stacked on ground. */
+export interface ScafBundle {
+  id: number; b: string; lv: number;
+  x: number; y: number; z: number; yaw: number;
+  state: 'wait' | 'lifting' | 'ground';
+  taskId: number; bornT: number;
+}
+
+const SCAF_DROPS: Record<string, [number, number][]> = {
+  A: [[-10, -10], [-10, 12], [-26, -12], [-42, -10]],
+  B: [[-39, 13.5], [-47, 13.5], [-33, 14], [-40, 32]],
+  C: [[15, 2], [15, 10], [28, 1], [15, 16]],
+  D: [[-4, 18.5], [-10, 18.5], [6, 26], [-16, 27]],
+};
 
 const LIFT_CAP: Record<Material, number> = { rebar: 6, formwork: 8, facade: 4, mep: 4, blocks: 4 };
 
@@ -29,6 +44,8 @@ export class Logistics {
   nextJob = 1;
   demands: Demand[] = [];
   lastOrderT: Record<string, number> = {};
+  scafBundles: ScafBundle[] = [];
+  nextBundle = 1;
 
   // ------------------------------------------------------------------ helpers
   zonePose(id: string) { const z = zoneById.get(id); return z ? { ...z.pose } : null; }
@@ -271,6 +288,67 @@ export class Logistics {
       w.tasks.add(w, { type: 'lift', prio: 1, kinds: ['towerCrane', 'mobileCrane'], x: s.x, z: s.z, zone: s.b, b: s.b, label: `模板回收 → 材料場`, d: { from: { type: 'store', id: s.id }, to: { type: 'store', id: pad.id }, mat: 'formwork', units: u } });
       returned = true;
     }
+    this.planScaffoldLifts(w);
+  }
+  /** Spawn a tied steel scaffold bundle on the intact (e.lv - 1) scaffold deck after dismantling an upper bay. */
+  spawnScafBundle(w: World, b: Building, e: Elem) {
+    if (e.lv < 2) return;
+    const p = scaffoldBundleSpot(b, e);
+    this.scafBundles.push({
+      id: this.nextBundle++, b: b.id, lv: e.lv,
+      x: p.x, y: p.y, z: p.z, yaw: p.yaw,
+      state: 'wait', taskId: 0, bornT: w.gm,
+    });
+  }
+  /** True while a dismantled scaffold bundle from storey (lowerLv + 1) is still waiting on lowerLv's scaffold deck. */
+  hasWaitingScafBundle(bId: string, lowerLv: number): boolean {
+    return this.scafBundles.some((sb) => sb.b === bId && sb.lv === lowerLv + 1 && sb.state === 'wait');
+  }
+  /** Clear ground-stacked scaffold bundles for a building once site cleanup finishes. */
+  clearGroundScafBundles(bId: string) {
+    this.scafBundles = this.scafBundles.filter((sb) => !(sb.b === bId && sb.state === 'ground'));
+  }
+  private scafDropSpot(w: World, bId: string, from: { x: number; z: number }): { x: number; y: number; z: number } | null {
+    const cands = SCAF_DROPS[bId] ?? [];
+    const grounded = this.scafBundles.filter((sb) => sb.b === bId && sb.state === 'ground').length;
+    const layer = grounded % 4;
+    const shift = Math.floor(grounded / 4) * 1.4;
+    for (const [cx, cz] of cands) {
+      const gx = cx + shift, gz = cz;
+      if (w.isRoadAt(gx, gz) || !w.nav.passable(gx, gz, 0)) continue;
+      if (!this.craneCanReach(w, from, { x: gx, z: gz })) continue;
+      return { x: gx, y: w.groundY(gx, gz) + layer * 0.36, z: gz };
+    }
+    return null;
+  }
+  private planScaffoldLifts(w: World) {
+    for (const sb of this.scafBundles) {
+      if (sb.state !== 'wait') continue;
+      if (sb.taskId && w.tasks.get(sb.taskId)) continue;
+      sb.taskId = 0;
+      const drop = this.scafDropSpot(w, sb.b, sb);
+      if (drop) {
+        const t = w.tasks.add(w, {
+          type: 'lift', prio: 2.5, kinds: ['towerCrane', 'mobileCrane'],
+          x: sb.x, z: sb.z, zone: sb.b, b: sb.b,
+          label: `吊卸外架束（${sb.b}棟 ${sb.lv}F）→ 地面`,
+          d: {
+            from: { type: 'point', x: sb.x, y: sb.y + 0.08, z: sb.z, b: sb.b, lv: sb.lv - 1, bundleId: sb.id, yaw: sb.yaw },
+            to: { type: 'point', x: drop.x, y: drop.y, z: drop.z },
+            mat: 'scaffold', units: 1, bundleId: sb.id,
+          },
+        });
+        sb.taskId = t.id;
+      } else if (w.gm - sb.bornT > 25) {
+        // Fallback when no crane can reach this building: move bundle down by hand so scaffoldDown never deadlocks
+        const fallback = SCAF_DROPS[sb.b]?.[0];
+        if (fallback) {
+          const grounded = this.scafBundles.filter((x) => x.b === sb.b && x.state === 'ground').length;
+          sb.x = fallback[0]; sb.z = fallback[1]; sb.y = w.groundY(sb.x, sb.z) + (grounded % 4) * 0.36;
+        }
+        sb.state = 'ground'; sb.taskId = 0;
+      }
+    }
   }
   /**
    * Hand deliveries — a laborer per unit, through the hoist / stairs — from `srcs` (in order) into `st`, with at most
@@ -318,6 +396,12 @@ export class Logistics {
     w.tasks.add(w, { type: 'rig', prio: 9, kinds: ['worker'], trade: 'laborer', x: p.x, z: p.z, zone: '', b: p.b ?? '', label: '吊掛作業', d: { lift: t.id, ...p } });
   }
   liftPickLoc(w: World, t: Task): { mode: 'g' | 'b'; x: number; z: number; b?: string; level?: number } {
+    if (t.d.from.type === 'point') {
+      const f = t.d.from;
+      const ry = f.yaw ?? 0;
+      const rx = f.x + Math.cos(ry) * 0.95, rz = f.z - Math.sin(ry) * 0.95;
+      return f.b !== undefined ? { mode: 'b', b: f.b, level: f.lv ?? 0, x: rx, z: rz } : { mode: 'g', x: rx, z: rz };
+    }
     if (t.d.from.type === 'truck') {
       const f = w.ent(t.d.from.id) as Vehicle; const rx = -Math.cos(f.yaw), rz = Math.sin(f.yaw);
       return { mode: 'g', x: f.x + rx * 2.4, z: f.z + rz * 2.4 };
@@ -340,6 +424,11 @@ export class Logistics {
   }
   pickLoad(t: Task): number {
     const w = this.w!;
+    if (t.d.from.type === 'point') {
+      const sb = this.scafBundles.find((x) => x.id === t.d.bundleId);
+      if (sb) sb.state = 'lifting';
+      return t.d.units;
+    }
     if (t.d.from.type === 'truck') {
       const f = w.ent(t.d.from.id) as Flatbed | undefined;
       const u = f ? Math.min(f.units, t.d.units) : 0;
@@ -352,6 +441,15 @@ export class Logistics {
   }
   dropLoad(t: Task, units: number) {
     const w = this.w!;
+    if (t.d.to.type === 'point') {
+      const sb = this.scafBundles.find((x) => x.id === t.d.bundleId);
+      if (sb) {
+        sb.state = 'ground'; sb.taskId = 0;
+        sb.x = t.d.to.x; sb.y = t.d.to.y; sb.z = t.d.to.z;
+      }
+      w.stats.count('lifts');
+      return;
+    }
     const s = w.inv.stores[t.d.to.id];
     s.inbound[t.d.mat as Material] = Math.max(0, s.inbound[t.d.mat as Material] - t.d.units);
     w.inv.put(s, t.d.mat, units);
@@ -365,9 +463,13 @@ export class Logistics {
   unreserve(w: World, t: Task) {
     if (t.d.unreserved) return;
     t.d.unreserved = true;
+    if (t.type === 'lift' && t.d.bundleId) {
+      const sb = this.scafBundles.find((x) => x.id === t.d.bundleId);
+      if (sb) { sb.taskId = 0; if (sb.state !== 'ground') sb.state = 'wait'; }
+    }
     if (t.type === 'lift' || t.type === 'transfer') {
       const from = t.type === 'lift' ? (t.d.from.type === 'store' ? w.inv.stores[t.d.from.id] : null) : w.inv.stores[t.d.from];
-      const to = t.type === 'lift' ? w.inv.stores[t.d.to.id] : w.inv.stores[t.d.to];
+      const to = t.type === 'lift' ? (t.d.to.type === 'store' ? w.inv.stores[t.d.to.id] : null) : w.inv.stores[t.d.to];
       const m = t.d.mat as Material;
       if (from && t.state !== 'executing' && t.state !== 'completing') from.reserved[m] = Math.max(0, from.reserved[m] - t.d.units);
       if (to) to.inbound[m] = Math.max(0, to.inbound[m] - t.d.units);

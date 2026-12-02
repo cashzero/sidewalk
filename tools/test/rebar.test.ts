@@ -81,7 +81,7 @@ function watch(w: World, hours: number) {
 
 test('fixers walk with the raft mat, column cages, beam cages and slab mats they put in, and never stand inside each other', () => {
   const w = newGame();
-  const r = watch(w, 11);
+  const r = watch(w, 12);
   assert.ok(r.worked > 1000);
   for (const k of ['raft', 'col', 'beam', 'slab']) assert.ok(r.seen.has(k), `${k} rebar was put in during the run`);
   const done = (kind: string, b: string) => Object.values(w.wps).filter((p) => p.b === b && p.kind === kind && p.state === 'done').length;

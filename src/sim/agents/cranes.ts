@@ -11,11 +11,19 @@ import { liftLandingsOpen } from '../landing.ts';
 /** Longest telescopic boom extension (m). */
 const MC_BOOM_MAX = 38;
 
-export const MAT_CODE = (m: Material | ''): number => (m ? MATERIALS.indexOf(m as Material) + 1 : 0);
+export type CraneLoadMat = Material | 'scaffold';
+export const SCAFFOLD_MAT_CODE = MATERIALS.length + 1;
+export const MAT_CODE = (m: CraneLoadMat | ''): number => (m === 'scaffold' ? SCAFFOLD_MAT_CODE : m ? MATERIALS.indexOf(m) + 1 : 0);
 
-/** Point helpers for lift endpoints (stores, trucks). */
-export interface LiftEnd { type: 'store' | 'truck'; id: string | number }
+/** Point helpers for lift endpoints (stores, trucks, or exterior world points such as scaffold bundles). */
+export interface LiftEnd {
+  type: 'store' | 'truck' | 'point';
+  id?: string | number;
+  x?: number; y?: number; z?: number;
+  b?: string; lv?: number; bundleId?: number; yaw?: number;
+}
 export function liftPoint(w: World, end: LiftEnd): { x: number; y: number; z: number } | null {
+  if (end.type === 'point') return end.x !== undefined && end.y !== undefined && end.z !== undefined ? { x: end.x, y: end.y, z: end.z } : null;
   if (end.type === 'store') {
     const s = w.inv.stores[end.id as string]; if (!s) return null;
     return { x: s.x, y: s.y + Math.min(2.2, w.inv.total(s) * 0.18) + 0.2, z: s.z };
@@ -40,7 +48,7 @@ export class TowerCrane extends Entity {
   slew = -1.2; trolley = 26; hookY = 30;
   slewV = 0; trolV = 0; hookV = 0;
   lift: LiftState = { phase: '', t: 0 };
-  loadMat: Material | '' = '';
+  loadMat: CraneLoadMat | '' = '';
   loadUnits = 0;
   constructor() {
     super();
@@ -151,7 +159,7 @@ export class MobileCrane extends Vehicle {
   out = 0; slew = 0; luff = 0.15; boom = 11; hookY = 3;
   slewV = 0; boomV = 0; luffV = 0; hookV = 0;
   lift: LiftState = { phase: '', t: 0 };
-  loadMat: Material | '' = ''; loadUnits = 0;
+  loadMat: CraneLoadMat | '' = ''; loadUnits = 0;
   home = 'mcYard';
   idleFor = 0;
   reachMax = 30;

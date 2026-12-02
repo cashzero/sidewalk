@@ -171,7 +171,7 @@ export interface ScenarioDef { id: string; name: string; desc: string; make: (se
 export const SCENARIOS: ScenarioDef[] = [
   { id: 'active', name: 'Demo 場景：進行中工地', desc: 'A 棟結構第 6 層施工中、B 棟筏基鋼筋綁紮、C 棟地下室開挖約一半、D 棟基地整地。', make: (s) => newGame(s) },
   { id: 'greenfield', name: '空地開工', desc: '四棟全部從零開始：開挖、整地、筏基到各層結構。機具與班組已進場。', make: (s) => greenfield({ seed: s }) },
-  { id: 'late', name: '主結構後期', desc: 'A 棟結構升到第 11 層，外牆、機電與裝修逐層跟進、外架由下往上拆除；B 棟結構完成進入外牆；C、D 開挖整地中。', make: (s) => lateGame(s) },
+  { id: 'late', name: '主結構後期', desc: 'A 棟結構升到第 11 層，外牆、機電與裝修逐層跟進、外架待頂層完工後由上往下拆除；B 棟結構完成進入外牆；C、D 開挖整地中。', make: (s) => lateGame(s) },
 ];
 export const scenarioById = (id: string) => SCENARIOS.find((s) => s.id === id) ?? SCENARIOS[0];
 
@@ -200,7 +200,6 @@ function progressedSite(seed: number, o: ProgressOpts): World {
       }
     } else if (wp.kind === 'scaffold' && s <= top + 1) completeWP(w, wp, 1, 3000);
     else if (wp.kind === 'facade') { if (s <= top - 2) completeWP(w, wp, 1, 1500); else if (s === top - 1) completeWP(w, wp, 0.4); }
-    else if (wp.kind === 'scaffoldDown' && s <= top - 3) completeWP(w, wp, 1, 1200);
     else if (wp.kind === 'mep') { if (s <= top - 4) completeWP(w, wp, 1, 800); else if (s === top - 3) completeWP(w, wp, 0.35); }
     else if (wp.kind === 'finish') { if (s <= top - 5) completeWP(w, wp, 1, 600); else if (s === top - 4) completeWP(w, wp, 0.3); }
   }

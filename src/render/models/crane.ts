@@ -3,6 +3,7 @@ import { mat, box, cyl, boxBetween, merge, PAL, freeze, ScreenRope } from '../ki
 import { lj, lja, buildCargo, type Model } from './vehicles.ts';
 import { cargoSlings } from './cargoSling.ts';
 import { MATERIALS } from '../../sim/config.ts';
+import { SCAFFOLD_MAT_CODE, type CraneLoadMat } from '../../sim/agents/cranes.ts';
 import { TOWER_CRANE } from '../../sim/layout.ts';
 import { TOWER_CONTACTS, TOWER_MAST, bindTowerCraneAsset, towerCraneAsset } from './towerCraneAsset.ts';
 import { vehicleLodInstance, type VehicleDetail } from './vehicleAsset.ts';
@@ -144,7 +145,8 @@ export function towerCraneModel(detail: () => VehicleDetail, load = towerCraneAs
         lastKey = key;
         buildCargo(cargo, code, units, 'hook');
         cargo.traverse(mark);
-        slings.setLoad(MATERIALS[code - 1], count);
+        const m: CraneLoadMat | undefined = code === SCAFFOLD_MAT_CODE ? 'scaffold' : MATERIALS[code - 1];
+        slings.setLoad(m, count);
       }
       slings.update();
       rig.lamp.emissiveIntensity = (Math.sin(t * 3) > 0 ? 1 : .15) * (.3 + night * 2);

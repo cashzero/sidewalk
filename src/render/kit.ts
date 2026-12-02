@@ -131,6 +131,30 @@ export const TEX = {
       g.beginPath(); g.arc(s * fx, (s * k) / 8, 2.5, 0, Math.PI * 2); g.fill();
     }
   }),
+  /** Galvanized perforated anti-slip steel scaffold catwalk plank (fill-only 2D calls for headless compatibility). */
+  scafPlank: () => canvasTex('scafPlank', 512, (g, s) => {
+    noiseFill(g, s, 0.84, 0.10, 3, 61);
+    // 3 side-by-side steel plank strips separated by dark seam gaps
+    g.fillStyle = 'rgba(28,32,36,0.62)';
+    for (const fy of [0.33, 0.67]) g.fillRect(0, Math.round(s * fy) - 4, s, 8);
+    // Bright galvanized highlight edges beside seams
+    g.fillStyle = 'rgba(245,248,252,0.28)';
+    for (const fy of [0.02, 0.35, 0.69]) g.fillRect(0, Math.round(s * fy), s, 5);
+    // Staggered anti-slip dimple perforations along each plank strip
+    for (let row = 0; row < 9; row++) {
+      const y = s * ((row + 0.5) / 9);
+      const off = (row % 2) * 16;
+      for (let x = 14 + off; x < s - 10; x += 32) {
+        g.fillStyle = 'rgba(240,245,250,0.34)';
+        g.beginPath(); g.arc(x - 1, y - 1, 5.2, 0, Math.PI * 2); g.fill();
+        g.fillStyle = 'rgba(32,36,42,0.68)';
+        g.beginPath(); g.arc(x, y, 4.0, 0, Math.PI * 2); g.fill();
+      }
+    }
+    // End hook clamp bars
+    g.fillStyle = 'rgba(55,62,68,0.45)';
+    g.fillRect(0, 0, 14, s); g.fillRect(s - 14, 0, 14, s);
+  }),
   concrete: () => canvasTex('concrete', 256, (g, s) => {
     noiseFill(g, s, 0.93, 0.14, 5, 51);
     for (let k = 0; k < 140; k++) { g.fillStyle = `rgba(80,80,80,${0.06 + hash2(k, 1) * 0.08})`; g.beginPath(); g.arc(hash2(k, 2) * s, hash2(k, 3) * s, 0.6 + hash2(k, 4) * 1.4, 0, 6.3); g.fill(); }

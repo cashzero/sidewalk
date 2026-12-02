@@ -3,6 +3,7 @@
 // concrete pump and the mobile crane.
 import type { World } from './world.ts';
 import { type Building, type Elem, F } from './building.ts';
+import { scaffoldElemTop } from './scaffold.ts';
 
 const PAD = 2;           // index margin around the footprint (scaffold sits ~1 m outside)
 const NONE = -Infinity;
@@ -18,8 +19,8 @@ function footprint(b: Building, e: Elem): [number, number, number, number] | nul
     case 'slab': case 'raft': case 'beam': return box(e.x, e.z, e.w, e.d);
     case 'wall': return e.ax <= 1 ? box(e.x, e.z, e.w, 0.3) : box(e.x, e.z, 0.3, e.w);
     case 'scaf': case 'facade': {
-      // perimeter strips; scaffold stands 0.35 m outside the edge and is 1.2 m deep
-      const off = e.t === 'scaf' ? 0.35 : 0.12, dep = e.t === 'scaf' ? 1.2 : 0.25;
+      // perimeter strips; scaffold stands 0.35..1.55 m outside the edge (center 0.95 m, depth 1.2 m)
+      const off = e.t === 'scaf' ? 0.95 : 0.12, dep = e.t === 'scaf' ? 1.2 : 0.25;
       return e.ax === 0 ? box(e.x, e.z - off, e.w, dep) : e.ax === 1 ? box(e.x, e.z + off, e.w, dep)
         : e.ax === 2 ? box(e.x - off, e.z, dep, e.w) : box(e.x + off, e.z, dep, e.w);
     }
@@ -39,8 +40,7 @@ export function elemTop(b: Building, e: Elem): number {
     case 'col': case 'wall': return started ? b.levelY(e.lv) + (e.t === 'col' && e.st & F.CONC ? 0.9 : 0.2) : NONE;
     case 'slab': case 'beam': case 'raft': return started ? b.levelY(e.lv) : NONE;
     case 'scaf':
-      if (e.st & F.STRIP || (!(e.st & F.DONE) && e.wk < 0.05)) return NONE;
-      return b.levelY(e.lv - 1) + b.storeyH(e.lv) * (e.st & F.DONE ? 1 - e.wk : e.wk);
+      return scaffoldElemTop(b, e);
     case 'facade': return e.st & F.DONE || e.wk >= 0.5 ? b.levelY(e.lv) : NONE;
     case 'roof': return started ? b.levelY(b.top) + 1.2 : NONE;
     default: return NONE;

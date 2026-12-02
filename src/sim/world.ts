@@ -285,7 +285,7 @@ export class World {
       tasks: { tasks: this.tasks.tasks, nextId: this.tasks.nextId }, wps: this.wps,
       buildings: this.buildings.map((b) => ({ id: b.id, elems: b.elems, priority: b.priority, complete: b.complete, navBlocked: b.navBlocked })),
       inv: { budget: this.inv.budget, stores: this.inv.stores, orders: this.inv.orders, nextOrder: this.inv.nextOrder, spent: this.inv.spent, earned: this.inv.earned, formworkOwned: this.inv.formworkOwned },
-      jobs: this.logistics.jobs, nextJob: this.logistics.nextJob, earth: { prep: this.earth.prepStage, roadQueue: this.earth.roadQueue, spots: Object.fromEntries(Object.entries(this.earth.pits).map(([k, p]) => [k, { spots: p.spots, loading: p.loading, done: p.done, pileDriven: p.piles.map((q) => q.driven), lagDepth: p.bays.map((b) => b.depth) }])) },
+      jobs: this.logistics.jobs, nextJob: this.logistics.nextJob, scafBundles: this.logistics.scafBundles, nextBundle: this.logistics.nextBundle, earth: { prep: this.earth.prepStage, roadQueue: this.earth.roadQueue, spots: Object.fromEntries(Object.entries(this.earth.pits).map(([k, p]) => [k, { spots: p.spots, loading: p.loading, done: p.done, pileDriven: p.piles.map((q) => q.driven), lagDepth: p.bays.map((b) => b.depth) }])) },
       weather: this.weather, settings: this.settings, events: this.events.slice(-60), stats: { counters: this.stats.counters, sums: this.stats.sums, util: this.stats.util, cur: this.stats.cur, buckets: this.stats.buckets, bucketT: this.stats.bucketT, flags: this.stats.flags },
       timers: { costT: this.costT, spawnT: this.traffic.spawnT, backfillT: this.earth.backfillT, gradePasses: this.earth.gradePasses, lastOrderT: this.logistics.lastOrderT, maxY: this.maxY },
     };
@@ -324,6 +324,7 @@ export class World {
     }
     Object.assign(this.inv, d.inv);
     this.logistics.jobs = d.jobs; this.logistics.nextJob = d.nextJob;
+    this.logistics.scafBundles = d.scafBundles ?? []; this.logistics.nextBundle = d.nextBundle ?? 1;
     this.earth.prepStage = d.earth.prep; this.earth.roadQueue = d.earth.roadQueue;
     for (const k in d.earth.spots) {
       const p = this.earth.pits[k], sd = d.earth.spots[k];

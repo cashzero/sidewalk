@@ -303,6 +303,7 @@ export class Building {
       if (s >= 1) {
         const scDeps = [...prevSet];
         if (s === 1 && shallowBackfill >= 0) scDeps.push(shallowBackfill);
+        if (s > 1) scDeps.push(scafByLevel[s - 1]);
         const sc = mk('scaffold', s, 0, sel((e) => e.t === 'scaf' && e.lv === s), scDeps);
         scafByLevel[s] = sc; scafIds.push(sc);
       }
@@ -323,13 +324,13 @@ export class Building {
     }
     const roof = mk('roof', top, 0, sel((e) => e.t === 'roof' && e.lv === top + 1), slabStripTop);
     const bf = shallowBackfill >= 0 ? shallowBackfill : (this.def.basements > 0 ? mk('backfill', 0, 0, [], backfillDep) : -1);
-    // scaffolding is dismantled storey by storey once that storey's facade is closed
+    // scaffolding is dismantled strictly top-down once the storey above is down and this storey's facade is closed
     const sds: number[] = [];
-    let fi = 0;
-    for (let s = 1; s <= top; s++) {
-      const fac = facades[fi++];
+    for (let s = top; s >= 1; s--) {
+      const fac = facades[s - 1];
       const deps = [fac];
       if (s === top) deps.push(roof);
+      else deps.push(sds[sds.length - 1]);
       sds.push(mk('scaffoldDown', s, 0, sel((e) => e.t === 'scaf' && e.lv === s), deps));
     }
     mk('cleanup', 0, 0, sel((e) => e.lv === -99), [...finishes, ...sds, roof, ...raftStrip, ...(bf >= 0 ? [bf] : [])]);

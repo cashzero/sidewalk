@@ -1,19 +1,22 @@
 import { Group, Vector3 } from 'three';
 import { UNIT_GEOM } from '../../sim/cargo.ts';
 import type { Material } from '../../sim/config.ts';
+import type { CraneLoadMat } from '../../sim/agents/cranes.ts';
 import { ScreenRope } from '../kit.ts';
 
-const fittings: Record<Material, { along: number; shoulder: number; across: number; cradle: number }> = {
+const SCAF_GEOM = { len: 1.9, wid: 0.92, h: 0.36 };
+const fittings: Record<CraneLoadMat, { along: number; shoulder: number; across: number; cradle: number }> = {
   rebar: { along: 0.30, shoulder: 0.300, across: 0.351, cradle: 0.458 },
   formwork: { along: 0.33, shoulder: 0.423, across: 0.625, cradle: 0.641 },
   facade: { along: 0.30, shoulder: 0.373, across: 0.618, cradle: 0.618 },
   mep: { along: 0.32, shoulder: 0.922, across: 0.522, cradle: 0.568 },
   blocks: { along: 0.30, shoulder: 0.822, across: 0.522, cradle: 0.568 },
+  scaffold: { along: 0.31, shoulder: 0.34, across: 0.44, cradle: 0.47 },
 };
 
 /** Two basket slings, each passing over the shoulder and under the lowest pallet or bundle. */
-export function cargoSlingPoints(material: Material, count: number) {
-  const g = UNIT_GEOM[material], f = fittings[material];
+export function cargoSlingPoints(material: CraneLoadMat, count: number) {
+  const g = material === 'scaffold' ? SCAF_GEOM : UNIT_GEOM[material], f = fittings[material];
   return [-1, 1].flatMap((side) => {
     const x = side * f.along * g.len;
     const top = (count - 1) * g.h + f.shoulder + 0.028;
@@ -38,7 +41,7 @@ export function cargoSlings(load: Group, hookY: number, minimumDrop: number) {
   ]);
   return {
     group,
-    setLoad(material: Material | undefined, count: number) {
+    setLoad(material: CraneLoadMat | undefined, count: number) {
       group.visible = !!material && count > 0;
       if (!material || count <= 0) return;
       points = cargoSlingPoints(material, count);
