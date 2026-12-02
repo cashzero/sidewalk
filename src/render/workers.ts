@@ -77,6 +77,31 @@ function prybarGeo() {
   g.push(new THREE.BoxGeometry(0.038, 0.09, 0.024).translate(0, 0.04, 0.59));
   return merge(g);
 }
+/** Four-wheel steel platform hand cart pushed ahead of workers transporting heavy materials (zero coplanar faces). */
+function cartGeo(): THREE.BufferGeometry {
+  const g: THREE.BufferGeometry[] = [];
+  const tint = (geo: THREE.BufferGeometry, hex: number) => {
+    const c = new THREE.Color(hex);
+    const n = geo.attributes.position.count;
+    const cols = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { cols[i * 3] = c.r; cols[i * 3 + 1] = c.g; cols[i * 3 + 2] = c.b; }
+    geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    g.push(geo);
+  };
+  // Steel platform deck (y: 0.190..0.238) + low front stop lip (y: 0.2405..0.2955)
+  tint(new THREE.BoxGeometry(0.62, 0.048, 0.96).translate(0, 0.214, 0), 0x2f68a6);
+  tint(new THREE.BoxGeometry(0.58, 0.055, 0.024).translate(0, 0.268, 0.466), 0x26568a);
+  // 4 rubber caster wheels (bottom at y = 0.010, top at 0.180) + steel caster forks
+  for (const sx of [-0.24, 0.24]) for (const sz of [-0.35, 0.35]) {
+    tint(new THREE.CylinderGeometry(0.085, 0.085, 0.044, 10).rotateZ(Math.PI / 2).translate(sx, 0.095, sz), 0x23272d);
+    tint(new THREE.BoxGeometry(0.022, 0.095, 0.055).translate(sx, 0.141, sz), 0x8e98a4);
+  }
+  // Tubular steel U-handle at rear (z = -0.45, top grip at y = 0.968)
+  for (const sx of [-0.27, 0.27]) tint(new THREE.CylinderGeometry(0.018, 0.018, 0.72, 8).translate(sx, 0.60, -0.45), 0xb4bec8);
+  tint(new THREE.CylinderGeometry(0.020, 0.020, 0.58, 8).rotateZ(Math.PI / 2).translate(0, 0.968, -0.45), 0x23272d);
+  tint(new THREE.CylinderGeometry(0.013, 0.013, 0.50, 6).rotateZ(Math.PI / 2).translate(0, 0.60, -0.45), 0x9aa4ae);
+  return merge(g);
+}
 /** Material-specific geometry carried by a worker (zero internal coplanar faces). */
 function carryScaffoldGeo(): THREE.BufferGeometry {
   const g: THREE.BufferGeometry[] = [];
@@ -135,6 +160,8 @@ export class WorkerView {
   carryMeshes: Record<Material, THREE.InstancedMesh>;
   carryScaffoldMesh: THREE.InstancedMesh;
   carryLaggingMesh: THREE.InstancedMesh;
+  /** Four-wheel platform hand carts pushed by workers hauling materials across the site / floors. */
+  cartMesh: THREE.InstancedMesh;
   /** Step ladders set up by fixers / carpenters for high work (Worker.lad). */
   ladderMesh: THREE.InstancedMesh;
   /** Hand plate compactors pushed by laborers during shallow pit-bottom compaction. */
@@ -193,6 +220,9 @@ export class WorkerView {
     this.carryLaggingMesh = new THREE.InstancedMesh(carryLaggingGeo(), mat({ color: 0x98744e, rough: 0.88, map: TEX.timberLagging() }), MAX);
     this.carryLaggingMesh.castShadow = true; this.carryLaggingMesh.receiveShadow = true; this.carryLaggingMesh.count = 0; this.carryLaggingMesh.frustumCulled = false; this.carryLaggingMesh.name = 'worker:carry:lagging';
     this.group.add(this.carryLaggingMesh);
+    this.cartMesh = new THREE.InstancedMesh(cartGeo(), mat({ color: 0xffffff, rough: 0.52, metal: 0.35, vc: true }), MAX);
+    this.cartMesh.castShadow = true; this.cartMesh.receiveShadow = true; this.cartMesh.count = 0; this.cartMesh.frustumCulled = false; this.cartMesh.name = 'worker:cart';
+    this.group.add(this.cartMesh);
     this.ladderMesh = new THREE.InstancedMesh(ladderGeo(), mat({ color: 0xb9c0c6, rough: 0.45, metal: 0.6 }), 64);
     this.ladderMesh.castShadow = true; this.ladderMesh.receiveShadow = true; this.ladderMesh.count = 0; this.ladderMesh.frustumCulled = false;
     this.group.add(this.ladderMesh);
@@ -257,8 +287,8 @@ export class WorkerView {
     this.ids.length = 0; this.pos.length = 0;
     this.sparkPoints.length = 0;
     this.hoverRing.visible = this.hoverMark.visible = false;
-    const base = new THREE.Matrix4(), torsoM = new THREE.Matrix4(), hip = new THREE.Matrix4(), tmp = new THREE.Matrix4(), tmp2 = new THREE.Matrix4(), faRM = new THREE.Matrix4(), toolOff = new THREE.Matrix4(), carryOff = new THREE.Matrix4();
-    let n = 0, nl = 0, np = 0, nb = 0, nh = 0, npr = 0, nsc = 0, nlg = 0;
+    const base = new THREE.Matrix4(), torsoM = new THREE.Matrix4(), hip = new THREE.Matrix4(), tmp = new THREE.Matrix4(), tmp2 = new THREE.Matrix4(), faRM = new THREE.Matrix4(), toolOff = new THREE.Matrix4(), carryOff = new THREE.Matrix4(), cartM = new THREE.Matrix4();
+    let n = 0, nl = 0, np = 0, nb = 0, nh = 0, npr = 0, nsc = 0, nlg = 0, ncart = 0;
     const nc: Record<Material, number> = { rebar: 0, formwork: 0, facade: 0, mep: 0, blocks: 0 };
     const col = new THREE.Color();
     for (const wk of ws) {
@@ -288,6 +318,7 @@ export class WorkerView {
       g.amp += ((walking ? Math.min(1, spd / 0.9) : 0) - g.amp) * Math.min(1, fdt * 8);
       if (walking) g.ph += Math.min(step / STRIDE, 0.22) * Math.PI * 2;
       this.gait.set(wk.id, g);
+      const useCart = !!wk.carry && !wk.inHoist && !wk.hoistReq && anim !== 'climb';
       // pose parameters
       let lean = 0, crouch = 0, shL = 0, shR = 0, elL = -0.2, elR = -0.2, hipL = 0, hipR = 0, knL = 0, knR = 0, armOutL = 0.12, armOutR = 0.12, bob = 0, headP = 0;
       if (g.amp > 0.05 && anim !== 'climb') {
@@ -298,13 +329,19 @@ export class WorkerView {
         knL = (Math.max(0, cs) * 0.95 + 0.08) * k; knR = (Math.max(0, -cs) * 0.95 + 0.08) * k;
         shL = -sn * 0.38 * k; shR = sn * 0.38 * k; elL = elR = -0.35;
         bob = (Math.cos(2 * g.ph) * 0.5 + 0.5) * 0.035 * k; lean = 0.06 * k;
-        if (anim === 'carry' || wk.carry) {
+        if (useCart) {
+          shL = shR = -0.92; elL = elR = -0.38; lean = 0.14;
+        } else if (anim === 'carry' || wk.carry) {
           if (wk.carry === 'mep' || wk.carry === 'blocks') { shL = shR = -1.1; elL = elR = -0.85; lean = -0.04; }
           else { shL = -2.35; shR = -0.25 + sn * 0.15 * k; elL = -1.45; elR = -0.3; lean = 0.02; }
         }
         else if (anim === 'compact') { shL = shR = -1.05; elL = elR = -0.35; lean = 0.16; bob += Math.sin(ph * 10) * 0.004; }
+        else if (anim === 'hose') { shL = shR = -1.2; elL = elR = -0.55; lean = 0.16; }
+        else if (anim === 'hoseHigh') { shL = shR = -2.25; elL = elR = -0.35; lean = -0.04; headP = -0.3; }
       } else switch (anim) {
         case 'compact': shL = shR = -1.05; elL = elR = -0.35; lean = 0.16; bob = Math.sin(ph * 10) * 0.006; break;
+        case 'hose': shL = shR = -1.2; elL = elR = -0.55; lean = 0.18; bob = Math.sin(ph * 4) * 0.005; break;
+        case 'hoseHigh': shL = shR = -2.25; elL = elR = -0.35; lean = -0.04; headP = -0.3; bob = Math.sin(ph * 4) * 0.004; break;
         case 'chip': shL = shR = -1.2; elL = elR = -0.5; lean = 0.25; hipL = hipR = -0.2; knL = knR = 0.3; bob = Math.sin(ph * 16) * 0.012; break;
         case 'tie': case 'weld': crouch = 0.42; lean = 0.55; hipL = hipR = -1.4; knL = knR = 2.0; shL = shR = -1.1; elL = -0.6 + Math.sin(ph * 2) * 0.35; elR = -0.6 - Math.sin(ph * 2.3) * 0.35; headP = 0.4;
           if (anim === 'weld' && Math.sin(ph * 0.7) > -0.2) this.sparkPoints.push({ x: x + Math.sin(yaw) * 0.55, y: y + 0.35, z: z + Math.cos(yaw) * 0.55 });
@@ -327,7 +364,8 @@ export class WorkerView {
         case 'sweep': lean = 0.25; shL = shR = -0.9 + Math.sin(ph * 1.1) * 0.5; elL = elR = -0.4; break;
         case 'climb': { const s = Math.sin(ph * 1.3); hipL = -0.6 + s * 0.5; hipR = -0.6 - s * 0.5; knL = 0.9 - s * 0.4; knR = 0.9 + s * 0.4; shL = -0.5 + s * 0.3; shR = -0.5 - s * 0.3; break; }
         case 'carry':
-          if (wk.carry === 'mep' || wk.carry === 'blocks') { shL = shR = -1.1; elL = elR = -0.85; lean = -0.04; }
+          if (useCart) { shL = shR = -0.92; elL = elR = -0.38; lean = 0.14; }
+          else if (wk.carry === 'mep' || wk.carry === 'blocks') { shL = shR = -1.1; elL = elR = -0.85; lean = -0.04; }
           else { shL = -2.35; shR = -0.25; elL = -1.45; elR = -0.3; lean = 0.02; }
           break;
         default: { const s = Math.sin(time * 0.6 + wk.id); shL = 0.05 + s * 0.04; shR = -0.05 - s * 0.04; headP = Math.sin(time * 0.3 + wk.id * 3) * 0.15; }
@@ -364,7 +402,34 @@ export class WorkerView {
         this.parts['boot' + sd].mesh.setColorAt(i, col.setHex(0x3a2a1c));
       }
       if (wk.carry) {
-        if (wk.carry === 'scaffold') {
+        if (useCart && ncart < MAX) {
+          cartM.makeRotationY(yaw).setPosition(x + Math.sin(yaw) * 0.84, y, z + Math.cos(yaw) * 0.84);
+          this.cartMesh.setMatrixAt(ncart++, cartM);
+          if (wk.carry === 'scaffold') {
+            if (nsc < MAX) {
+              carryOff.makeRotationZ(Math.PI / 2).setPosition(0, 0.275, 0.34);
+              tmp.multiplyMatrices(cartM, carryOff);
+              this.carryScaffoldMesh.setMatrixAt(nsc++, tmp);
+            }
+          } else if (wk.carry === 'lagging') {
+            if (nlg < MAX) {
+              carryOff.makeRotationY(0).setPosition(0, 0.37, 0.42);
+              tmp.multiplyMatrices(cartM, carryOff);
+              this.carryLaggingMesh.setMatrixAt(nlg++, tmp);
+            }
+          } else {
+            const cm = wk.carry as Material;
+            const mesh = this.carryMeshes[cm];
+            if (mesh && nc[cm] < MAX) {
+              if (cm === 'rebar') carryOff.makeRotationY(0).setPosition(0, 0.275, 0.56);
+              else if (cm === 'formwork') carryOff.makeRotationZ(Math.PI / 2).setPosition(0, 0.285, 0.24);
+              else if (cm === 'facade') carryOff.makeRotationZ(0.12).setPosition(0, 0.67, 0.24);
+              else carryOff.makeRotationY(0).setPosition(0, 0.39, 0.04);
+              tmp.multiplyMatrices(cartM, carryOff);
+              mesh.setMatrixAt(nc[cm]++, tmp);
+            }
+          }
+        } else if (wk.carry === 'scaffold') {
           if (nsc < MAX) {
             carryOff.makeRotationX(0.06).setPosition(0.26, 0.56, 0.12);
             tmp.multiplyMatrices(torsoM, carryOff);
@@ -419,6 +484,7 @@ export class WorkerView {
     for (const m of MATERIALS) { this.carryMeshes[m].count = nc[m]; this.carryMeshes[m].instanceMatrix.needsUpdate = true; }
     this.carryScaffoldMesh.count = nsc; this.carryScaffoldMesh.instanceMatrix.needsUpdate = true;
     this.carryLaggingMesh.count = nlg; this.carryLaggingMesh.instanceMatrix.needsUpdate = true;
+    this.cartMesh.count = ncart; this.cartMesh.instanceMatrix.needsUpdate = true;
     if (!ws.some((x) => x.id === this.selected)) this.ring.visible = false;
   }
   pick(instanceId: number): number { return this.ids[instanceId] ?? 0; }

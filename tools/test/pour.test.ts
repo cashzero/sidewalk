@@ -6,6 +6,7 @@ import { F } from '../../src/sim/building.ts';
 import { activeStrokePoints, evalPourHeight, pourCrewSpot, pourCursor, pourSpec } from '../../src/sim/pour.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
 import { PumpTruck } from '../../src/sim/agents/trucks.ts';
+import { Worker } from '../../src/sim/agents/worker.ts';
 import { pourPipelineRoute } from '../../src/render/models/pumpPipeline.ts';
 
 test('planar pours sweep continuously in 2D serpentine, raft pours in 2 continuous layers, and all close to 100% at fill=1', () => {
@@ -160,7 +161,7 @@ test('live pour pauses flow while boom transitions, sweeps across bays, and pour
   assert.ok(crewChecks > 20, `verified pour crew tracking cursor (${crewChecks} samples)`);
 });
 
-test('stationary pipeline pauses flow and moves continuously between columns with a fixed riser', () => {
+test('stationary pipeline only moves when operated by a pour worker, stays continuous, and keeps a fixed riser', () => {
   const w = newGame(20261202);
   const b = w.bmap['A'];
   const cols = b.elems.filter((e) => e.t === 'col' && e.lv === 6).slice(0, 3);
@@ -172,7 +173,7 @@ test('stationary pipeline pauses flow and moves continuously between columns wit
   const job = {
     id: 998, wp: 0, b: 'A', station: b.def.pumpStation, mixStation: b.def.mixerStation,
     elems: cols.map((c) => c.id), cur: 0, need: 10, ordered: 10, poured: 0,
-    pump: pump.id, pumpReady: true, mixers: [], crewTasks: [],
+    pump: pump.id, pumpReady: true, mixers: [], crewTasks: [] as number[],
     state: 'active' as 'active' | 'done', lastDispatch: 0, waitReason: '', lvl: 5,
   };
   w.logistics.jobs[job.id] = job;
@@ -185,26 +186,49 @@ test('stationary pipeline pauses flow and moves continuously between columns wit
   assert.ok(pump.atPourTarget(p0), 'nozzle starts positioned on column 0');
   assert.ok(Math.hypot(pump.lx - p0.x, pump.ly - p0.y, pump.lz - p0.z) < 0.01);
 
-  // Advance to column 1 (several meters away): flow must pause and nozzle must glide continuously without jumping
+  // Advance to column 1 with NO worker operating the pipe: nozzle must NOT move on its own
   job.cur = 1;
   const p1 = w.logistics.pourTarget(job)!;
   const sep = Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
   assert.ok(sep > 2, `columns are separated (d=${sep.toFixed(2)})`);
   assert.equal(pump.atPourTarget(p1), false, 'atPourTarget is false immediately after advancing to next column');
+  for (let i = 0; i < 20; i++) pump.update(w, SIM_DT);
+  assert.ok(Math.hypot(pump.lx - p0.x, pump.ly - p0.y, pump.lz - p0.z) < 1e-6, 'pipe does not move without an operator');
+
+  // Place a pour-crew worker on the floor 3 m away: worker walks to grab the pipe, then carries it to column 1
+  const op = new Worker('concrete');
+  w.add(op);
+  op.onSite = true; op.mode = 'b'; op.bId = 'A'; op.level = 5;
+  op.x = Math.min(b.rect.x1 - 1, Math.max(b.rect.x0 + 1, p0.x + 2.5));
+  op.z = Math.min(b.rect.z1 - 1, Math.max(b.rect.z0 + 1, p0.z - 2.5));
+  op.updateY(w);
+  const ct = w.tasks.add(w, { type: 'pourCrew', prio: 9, kinds: ['worker'], trade: 'concrete', x: op.x, z: op.z, zone: 'A', b: 'A', label: '混凝土澆置作業', d: { job: job.id, k: 0 } });
+  ct.agent = op.id; ct.state = 'executing'; op.taskId = ct.id; op.state = 'task'; op.phase = 'pour';
+  job.crewTasks.push(ct.id);
 
   let prev = { x: pump.lx, y: pump.ly, z: pump.lz };
   let steps = 0;
+  let movedSteps = 0;
   let maxStep = 0;
+  let sawHosePose = false;
   while (!pump.atPourTarget(p1) && steps < 400) {
+    op.update(w, SIM_DT);
     pump.update(w, SIM_DT);
     const step = Math.hypot(pump.lx - prev.x, pump.ly - prev.y, pump.lz - prev.z);
+    if (step > 1e-5) {
+      movedSteps++;
+      const dOp = Math.hypot(op.x - pump.lx, op.z - pump.lz);
+      assert.ok(dOp <= 1.45, `operator stays beside moving pipe (d=${dOp.toFixed(2)})`);
+      if (op.anim === 'hose' || op.anim === 'hoseHigh') sawHosePose = true;
+    }
     if (step > maxStep) maxStep = step;
     prev = { x: pump.lx, y: pump.ly, z: pump.lz };
     steps++;
   }
-  assert.ok(pump.atPourTarget(p1), 'nozzle arrived at column 1');
-  assert.ok(steps > 10, `relocation took multiple ticks instead of teleporting (steps=${steps})`);
-  assert.ok(maxStep <= 2.4 * SIM_DT + 1e-4, `nozzle moved continuously without jumping (maxStep=${maxStep.toFixed(4)})`);
+  assert.ok(pump.atPourTarget(p1), 'nozzle arrived at column 1 with operator');
+  assert.ok(movedSteps > 15, `relocation took multiple ticks instead of teleporting (movedSteps=${movedSteps})`);
+  assert.ok(maxStep <= 1.50 * SIM_DT + 1e-4, `nozzle moved continuously without jumping (maxStep=${maxStep.toFixed(4)})`);
+  assert.ok(sawHosePose, 'operator displayed hose-handling pose while moving the pipe');
 
   // Vertical riser anchor stays fixed across different columns on the same floor
   const start = {

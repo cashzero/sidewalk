@@ -746,9 +746,26 @@ function crewTask(w: World, wk: Worker, t: Task, dt: number) {
       if (wk.move(w, dt)) { wk.phase = 'pour'; t.state = 'executing'; }
       break;
     case 'pour': {
+      const pump = job.pump ? (w.ent(job.pump) as { line?: number; lx?: number; ly?: number; lz?: number; atPourTarget?: (p: { x: number; y: number; z: number } | null) => boolean } | undefined) : undefined;
+      const isLine = !!pump && (pump.line ?? 0) > 0 && (pump.ly ?? -1e9) > -1e8;
+      const isOp = isLine && w.logistics.hoseOperator(w, job) === wk;
+      const tgt = isOp ? w.logistics.pourTarget(job) : null;
+      const relocating = isOp && !!tgt && !pump!.atPourTarget!(tgt);
+      if (relocating) {
+        const lx = pump!.lx!, ly = pump!.ly!, lz = pump!.lz!;
+        const hold = w.logistics.hoseHoldSpot(job, lx, lz);
+        const dx = hold.x - wk.x, dz = hold.z - wk.z, dd = Math.hypot(dx, dz);
+        if (dd > 0.01) { const s = Math.min(dd, dt * 1.55); wk.x += (dx / dd) * s; wk.z += (dz / dd) * s; }
+        const atPipe = Math.hypot(lx - wk.x, lz - wk.z) <= 1.35;
+        wk.anim = atPipe ? (ly - wk.y > 1.6 ? 'hoseHigh' : 'hose') : 'walk';
+        wk.yaw = Math.atan2(lx - wk.x, lz - wk.z);
+        wk.updateY(w, dt);
+        break;
+      }
       const p = w.logistics.crewSpot(job, t.d.k);
       const dx = p.x - wk.x, dz = p.z - wk.z, dd = Math.hypot(dx, dz);
       if (dd > 0.28) { const s = Math.min(dd, dt * 1.45); wk.x += (dx / dd) * s; wk.z += (dz / dd) * s; wk.anim = 'walk'; }
+      else if (isOp) wk.anim = job.waitReason ? 'idle' : (pump!.ly! - wk.y > 1.6 ? 'hoseHigh' : 'hose');
       else wk.anim = job.waitReason ? 'idle' : (t.d.k === 2 ? 'screed' : 'vibrate');
       wk.yaw = Math.atan2(p.lookX - wk.x, p.lookZ - wk.z);
       wk.updateY(w, dt);

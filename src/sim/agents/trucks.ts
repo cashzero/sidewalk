@@ -168,13 +168,13 @@ export class PumpTruck extends Vehicle {
     this.j[10] = p.x; this.j[11] = p.y; this.j[12] = p.z;
     this.pj[10] = p.x; this.pj[11] = p.y; this.pj[12] = p.z;
   }
-  /** Move the stationary pipeline nozzle smoothly toward the active pour target (carried by the pour crew). */
+  /** Move the stationary pipeline nozzle smoothly toward the active pour target (carried by the hose operator). */
   private moveLineToward(p: { x: number; y: number; z: number }, dt: number) {
     if (this.ly < -1e8) { this.setLinePos(p); return; }
     const dx = p.x - this.lx, dy = p.y - this.ly, dz = p.z - this.lz;
     const d = Math.hypot(dx, dy, dz);
     if (d < 1e-4) { this.lx = p.x; this.ly = p.y; this.lz = p.z; return; }
-    const step = Math.min(d, dt * 2.4);
+    const step = Math.min(d, dt * 1.50);
     this.lx += (dx / d) * step;
     this.ly += (dy / d) * step;
     this.lz += (dz / d) * step;
@@ -350,7 +350,14 @@ export class PumpTruck extends Vehicle {
           if (Math.hypot(p.x - this.ikP[0], p.y - this.ikP[1], p.z - this.ikP[2]) > 0.25 || w.tick - this.ikT > 1200) this.solveFor(w, p, true);
           this.deploy(w, dt, 0.35);
         } else if (p && this.line) {
-          this.moveLineToward(p, dt);
+          if (this.ly < -1e8) this.setLinePos(p);
+          else if (Math.hypot(p.x - this.lx, p.y - this.ly, p.z - this.lz) > 1e-4) {
+            // Stationary pipe only moves while a pour-crew worker is physically at the nozzle operating it.
+            const op = w.logistics.hoseOperator(w, job);
+            if (op && Math.hypot(op.x - this.lx, op.z - this.lz) <= 1.35) {
+              this.moveLineToward(p, dt);
+            }
+          }
         }
         this.setState(this.flow ? 'pumping' : !this.atPourTarget(p) && !job.waitReason ? 'setup' : 'waitMixer');
         this.wait = this.flow ? '' : job.waitReason;

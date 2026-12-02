@@ -14,6 +14,7 @@ import { DumpTruck } from './agents/earthmovers.ts';
 import type { Worker } from './agents/worker.ts';
 import { craneLanding, handLanding, liftLandingsOpen } from './landing.ts';
 import { isPaintPourElem, pourCursor, pourCrewSpot } from './pour.ts';
+import { clamp } from '../core/math.ts';
 
 export interface PourJob {
   id: number; wp: number; b: string; station: string; mixStation: string;
@@ -653,6 +654,27 @@ export class Logistics {
     }
     return null;
   }
+  /** Executing pour-crew worker responsible for steering / moving the concrete delivery pipe (prefers k = 0). */
+  hoseOperator(w: World, job: PourJob): Worker | null {
+    let best: Worker | null = null, bestK = Infinity;
+    for (const id of job.crewTasks) {
+      const t = w.tasks.get(id);
+      if (!t || t.state !== 'executing' || !t.agent) continue;
+      const e = w.ent(t.agent);
+      if (!e || !this.isWorker(e) || !e.onSite || e.inHoist || e.mode !== 'b' || e.bId !== job.b) continue;
+      const k = t.d.k ?? 0;
+      if (k < bestK) { bestK = k; best = e; }
+    }
+    return best;
+  }
+  /** Standing / walking spot right beside the live delivery pipe nozzle, clamped inside the building slab. */
+  hoseHoldSpot(job: PourJob, lx: number, lz: number): { x: number; z: number } {
+    const r = this.w!.bmap[job.b].rect;
+    const xMin = r.x0 + 0.55, xMax = r.x1 - 0.55, zMin = r.z0 + 0.55, zMax = r.z1 - 0.55;
+    const cx = (r.x0 + r.x1) * 0.5, cz = (r.z0 + r.z1) * 0.5;
+    const dx = cx - lx, dz = cz - lz, d = Math.hypot(dx, dz) || 1;
+    return { x: clamp(lx + (dx / d) * 0.72, xMin, xMax), z: clamp(lz + (dz / d) * 0.72, zMin, zMax) };
+  }
   /** Concrete pour: worker lookup helper. */
   crewSpot(job: PourJob, k: number): { x: number; z: number; lookX: number; lookZ: number } {
     const w = this.w!;
@@ -662,8 +684,18 @@ export class Logistics {
       const s = pourCrewSpot(b, e, job.blinding ? e.bFill : e.fill, !!job.blinding, k);
       if (s) return s;
     }
+    const r = b.rect;
+    const xMin = r.x0 + 0.55, xMax = r.x1 - 0.55, zMin = r.z0 + 0.55, zMax = r.z1 - 0.55;
+    if (k === 0) {
+      const s = this.hoseHoldSpot(job, e.x, e.z);
+      return { x: s.x, z: s.z, lookX: e.x, lookZ: e.z };
+    }
     const a = k * 2.1 + w.t * 0.05;
-    return { x: e.x + Math.cos(a) * 1.4, z: e.z + Math.sin(a) * 1.4, lookX: e.x, lookZ: e.z };
+    return {
+      x: clamp(e.x + Math.cos(a) * 1.35, xMin, xMax),
+      z: clamp(e.z + Math.sin(a) * 1.35, zMin, zMax),
+      lookX: e.x, lookZ: e.z,
+    };
   }
   isWorker(e: Entity): e is Worker { return e.kind === 'worker'; }
 }
