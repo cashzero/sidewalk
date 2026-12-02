@@ -8,6 +8,7 @@ import { bRect, PLOT_D_ROUGH, tileCx, tileCz, zoneById } from './layout.ts';
 import type { Task } from './tasks.ts';
 import type { Rect } from '../core/math.ts';
 import { F } from './building.ts';
+import { LAG, quantizeLagDepth } from './lagging.ts';
 
 export interface RetainingPile { x: number; z: number; horiz: boolean; inward: number; driven: number }
 export interface LaggingBay { x: number; z: number; horiz: boolean; inward: number; len: number; depth: number; wx: number; wz: number }
@@ -129,7 +130,7 @@ export class Pit {
   /** Match all soldier piles & lagging depths to the current (pre-dug) terrain (scenario setup / legacy load). */
   syncWalls(w: World, pilesDone = true) {
     for (const p of this.piles) p.driven = pilesDone ? 1 : 0;
-    for (const bay of this.bays) bay.depth = pilesDone ? this.bayExcDepth(w, bay) : 0;
+    for (const bay of this.bays) bay.depth = pilesDone ? quantizeLagDepth(this.bayExcDepth(w, bay), this.depth) : 0;
     this.wallVer++;
   }
   /** True when a vertex near a retaining wall is already >1.6 m deeper than the installed lagging there (natural bottleneck). */
@@ -438,9 +439,11 @@ export class Earthworks {
             if (claimed.has(bi)) continue;
             const bay = pit.bays[bi];
             const excD = pit.bayExcDepth(w, bay);
-            const need = pit.done ? excD - bay.depth > 0.2 : excD >= bay.depth + 0.85;
+            const excQ = quantizeLagDepth(excD, pit.depth);
+            const need = pit.done ? excQ - bay.depth >= LAG.pitch - 0.01 : excQ >= bay.depth + LAG.pitch * 3 - 0.01;
             if (!need) continue;
-            const target = Math.min(pit.depth, pit.done ? excD : Math.min(excD, bay.depth + 1.1));
+            const target = pit.done ? excQ : Math.min(excQ, Math.round((bay.depth + LAG.pitch * 4) / LAG.pitch) * LAG.pitch);
+            if (target <= bay.depth + 0.01) continue;
             w.tasks.add(w, { type: 'lagging', prio: 6, kinds: ['worker'], trade: 'laborer', x: bay.wx, z: bay.wz, zone: id, b: id, label: `${id}棟擋土橫板安裝`, d: { pit: id, bay: bi, target } });
             claimed.add(bi);
             if (w.tasks.countBy((t) => t.type === 'lagging' && t.d.pit === id) >= 4) break;

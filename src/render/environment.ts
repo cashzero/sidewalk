@@ -4,6 +4,7 @@ import { CITY_BLOCKS, PROPS, GATE_TILES, tileCx, tileCz, type PropDef } from '..
 import { LOT, MAP } from '../sim/config.ts';
 import { hash2, Rng } from '../core/rng.ts';
 import { soldierPileTop } from '../sim/pileRigGeometry.ts';
+import { LAG, forEachLaggingBox } from '../sim/lagging.ts';
 import type { World } from '../sim/world.ts';
 
 function soldierPileGeometry() {
@@ -26,7 +27,13 @@ export class Environment {
   /** Dynamic deep-pit soldier piles, lagging planks and edge guardrails (rebuilt when Pit.wallVer changes). */
   private pitWallGroup = new THREE.Group();
   private pitWallVer = '';
-  private pitWallMats?: { pile: THREE.Material; lag: THREE.Material; railR: THREE.Material; railW: THREE.Material };
+  private pitWallMats?: { pile: THREE.Material; lagA: THREE.Material; lagB: THREE.Material; wedge: THREE.Material; railR: THREE.Material; railW: THREE.Material };
+  /** Actively sliding timber lagging planks (updated per-frame without rebuilding merged pit geometry). */
+  private activeLagMesh?: THREE.InstancedMesh;
+  private activeLagM4 = new THREE.Matrix4();
+  private activeLagQ = new THREE.Quaternion();
+  private activeLagV = new THREE.Vector3();
+  private activeLagS = new THREE.Vector3();
   private rng = new Rng(77);
 
   build(w: World) {
@@ -410,15 +417,23 @@ export class Environment {
       ch.geometry?.dispose();
     }
     if (!this.pitWallMats) {
+      const lagTex = TEX.timberLagging();
       this.pitWallMats = {
         pile: mat({ color: 0x5b6168, rough: 0.5, metal: 0.6 }),
-        lag: mat({ color: 0x8b6a48, rough: 0.9, map: TEX.plywood() }),
+        lagA: mat({ color: 0x9c7750, rough: 0.88, map: lagTex }),
+        lagB: mat({ color: 0x846240, rough: 0.90, map: lagTex }),
+        wedge: mat({ color: 0xc8a36e, rough: 0.85, map: TEX.plywood() }),
         railR: mat({ color: 0xd2382f, rough: 0.6 }),
         railW: mat({ color: 0xf2f2ee, rough: 0.6 }),
       };
+      this.activeLagMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.pitWallMats.lagA, 8);
+      this.activeLagMesh.castShadow = true; this.activeLagMesh.receiveShadow = true;
+      this.activeLagMesh.count = 0; this.activeLagMesh.frustumCulled = false;
+      this.activeLagMesh.name = 'pit:activeLagging';
+      this.group.add(this.activeLagMesh);
     }
-    const { pile: pileM, lag: lagM, railR: railM, railW } = this.pitWallMats;
-    const pg: THREE.BufferGeometry[] = [], lg: THREE.BufferGeometry[] = [], rg: THREE.BufferGeometry[] = [], wg: THREE.BufferGeometry[] = [];
+    const { pile: pileM, lagA, lagB, wedge: wedgeM, railR: railM, railW } = this.pitWallMats;
+    const pg: THREE.BufferGeometry[] = [], lgA: THREE.BufferGeometry[] = [], lgB: THREE.BufferGeometry[] = [], wgWedge: THREE.BufferGeometry[] = [], rg: THREE.BufferGeometry[] = [], wg: THREE.BufferGeometry[] = [];
     for (const pit of Object.values(w.earth.pits)) {
       if (pit.shallow) continue;
       const D = pit.depth + 0.4;
@@ -436,18 +451,16 @@ export class Environment {
           rg.push(new THREE.BoxGeometry(0.08, 1.1, 0.08).translate(ex, 0.55, ez));
         }
       }
-      // timber lagging planks installed downward as excavation deepens + guardrails along driven bays
+      // Individual seated horizontal timber lagging planks slotted inside H-beam flanges + wooden wedges
+      let totDepth = 0, maxDepth = 0;
       for (let bi = 0; bi < pit.bays.length; bi++) {
         const bay = pit.bays[bi];
-        if (bay.depth > 0.05) {
-          const h = Math.min(pit.depth, bay.depth);
-          const span = Math.max(0.2, bay.len - 0.30);
-          lg.push(new THREE.BoxGeometry(bay.horiz ? span : 0.1, h, bay.horiz ? 0.1 : span).translate(
-            bay.x + (bay.horiz ? 0 : -bay.inward * 0.15),
-            -0.05 - h / 2,
-            bay.z + (bay.horiz ? -bay.inward * 0.15 : 0),
-          ));
-        }
+        totDepth += bay.depth; maxDepth += pit.depth;
+        forEachLaggingBox(bay, pit.depth, false, (b) => {
+          const boxG = new THREE.BoxGeometry(b.sx, b.sy, b.sz).translate(b.x, b.y, b.z);
+          if (b.kind === 'wedge') wgWedge.push(boxG);
+          else ((b.row + bi) % 2 === 0 ? lgA : lgB).push(boxG);
+        });
         // edge guardrail appears once the bay's piles are driven, and is removed after backfill completes
         if (!backfilled && pit.piles.some((p) => p.driven >= 0.99 && Math.hypot(p.x - bay.x, p.z - bay.z) < bay.len)) {
           const span = Math.max(0.2, bay.len - 0.10);
@@ -457,6 +470,25 @@ export class Environment {
           (bi % 2 ? rg : wg).push(new THREE.BoxGeometry(bay.horiz ? span : 0.05, 0.09, bay.horiz ? 0.05 : span).translate(rx, 0.55, rz));
         }
       }
+      // Pit-side timber lagging plank staging stack (shrinks as lagging planks get installed, clears on backfill)
+      if (!backfilled && pit.bays.length > 0) {
+        const remFrac = Math.max(0, 1 - (maxDepth > 0 ? totDepth / maxDepth : 1));
+        const layers = Math.max(1, Math.ceil(remFrac * 7));
+        const baseY = w.groundY(LAG.stackX, LAG.stackZ);
+        // Two timber dunnage skids clear of ground
+        for (const sx of [-0.76, 0.76]) {
+          wgWedge.push(new THREE.BoxGeometry(0.11, 0.075, 0.96).translate(LAG.stackX + sx, baseY + 0.042, LAG.stackZ));
+        }
+        // Stacked courses of rough timber lagging planks (3 boards wide with 2.4 cm gaps, 4 mm vertical gap)
+        for (let ly = 0; ly < layers; ly++) {
+          const y = baseY + 0.084 + (ly + 0.5) * 0.086;
+          for (let col = 0; col < 3; col++) {
+            const z = LAG.stackZ + (col - 1) * 0.30;
+            const g = new THREE.BoxGeometry(2.12, 0.080, 0.27).translate(LAG.stackX, y, z);
+            ((ly + col) % 2 === 0 ? lgA : lgB).push(g);
+          }
+        }
+      }
     }
     const add = (gs: THREE.BufferGeometry[], m: THREE.Material) => {
       if (!gs.length) return;
@@ -464,11 +496,35 @@ export class Environment {
       mesh.castShadow = true; mesh.receiveShadow = true;
       this.pitWallGroup.add(mesh);
     };
-    add(pg, pileM); add(lg, lagM); add(rg, railM); add(wg, railW);
+    add(pg, pileM); add(lgA, lagA); add(lgB, lagB); add(wgWedge, wedgeM); add(rg, railM); add(wg, railW);
+  }
+
+  /** Update smoothly descending in-progress timber lagging planks every frame. */
+  private updateActiveLagging(w: World) {
+    const im = this.activeLagMesh;
+    if (!im) return;
+    let n = 0;
+    for (const t of w.tasks.list()) {
+      if (t.type !== 'lagging' || t.state !== 'executing') continue;
+      const pit = w.earth.pits[t.d.pit];
+      const bay = pit?.bays[t.d.bay];
+      if (!pit || !bay) continue;
+      const full = Math.floor((Math.min(pit.depth, bay.depth) + 1e-4) / LAG.pitch);
+      forEachLaggingBox(bay, pit.depth, true, (b) => {
+        if (b.kind !== 'plank' || b.row !== full || n >= im.instanceMatrix.count) return;
+        this.activeLagV.set(b.x, b.y, b.z);
+        this.activeLagS.set(b.sx, b.sy, b.sz);
+        this.activeLagM4.compose(this.activeLagV, this.activeLagQ, this.activeLagS);
+        im.setMatrixAt(n++, this.activeLagM4);
+      });
+    }
+    im.count = n;
+    im.instanceMatrix.needsUpdate = true;
   }
 
   update(w: World, night: number) {
     this.rebuildPitWalls(w);
+    this.updateActiveLagging(w);
     for (const n of this.nightMats) n.m.emissiveIntensity = night * n.k;
     for (const l of this.lampLights) l.intensity = night * 460;
     // gate barriers: open when a vehicle holds/approaches the gate

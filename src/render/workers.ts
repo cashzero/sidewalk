@@ -89,6 +89,14 @@ function carryScaffoldGeo(): THREE.BufferGeometry {
   }
   return merge(g);
 }
+function carryLaggingGeo(): THREE.BufferGeometry {
+  const g: THREE.BufferGeometry[] = [];
+  // Pair of rough timber lagging planks strapped together on the shoulder (long axis along local Z)
+  g.push(new THREE.BoxGeometry(0.075, 0.22, 1.92).translate(-0.044, 0, 0));
+  g.push(new THREE.BoxGeometry(0.075, 0.22, 1.92).translate(0.044, 0, 0));
+  for (const oz of [-0.52, 0.52]) g.push(new THREE.BoxGeometry(0.18, 0.236, 0.036).translate(0, 0, oz));
+  return merge(g);
+}
 function carryGeo(m: Material): THREE.BufferGeometry {
   const g: THREE.BufferGeometry[] = [];
   if (m === 'rebar') {
@@ -126,6 +134,7 @@ export class WorkerView {
   private m = new THREE.Matrix4(); private t = new THREE.Matrix4(); private q = new THREE.Quaternion(); private e = new THREE.Euler(); private v = new THREE.Vector3(); private s = new THREE.Vector3(1, 1, 1);
   carryMeshes: Record<Material, THREE.InstancedMesh>;
   carryScaffoldMesh: THREE.InstancedMesh;
+  carryLaggingMesh: THREE.InstancedMesh;
   /** Step ladders set up by fixers / carpenters for high work (Worker.lad). */
   ladderMesh: THREE.InstancedMesh;
   /** Hand plate compactors pushed by laborers during shallow pit-bottom compaction. */
@@ -181,6 +190,9 @@ export class WorkerView {
     this.carryScaffoldMesh = new THREE.InstancedMesh(carryScaffoldGeo(), mat({ color: PAL.scaffold, rough: 0.46, metal: 0.52 }), MAX);
     this.carryScaffoldMesh.castShadow = true; this.carryScaffoldMesh.receiveShadow = true; this.carryScaffoldMesh.count = 0; this.carryScaffoldMesh.frustumCulled = false; this.carryScaffoldMesh.name = 'worker:carry:scaffold';
     this.group.add(this.carryScaffoldMesh);
+    this.carryLaggingMesh = new THREE.InstancedMesh(carryLaggingGeo(), mat({ color: 0x98744e, rough: 0.88, map: TEX.timberLagging() }), MAX);
+    this.carryLaggingMesh.castShadow = true; this.carryLaggingMesh.receiveShadow = true; this.carryLaggingMesh.count = 0; this.carryLaggingMesh.frustumCulled = false; this.carryLaggingMesh.name = 'worker:carry:lagging';
+    this.group.add(this.carryLaggingMesh);
     this.ladderMesh = new THREE.InstancedMesh(ladderGeo(), mat({ color: 0xb9c0c6, rough: 0.45, metal: 0.6 }), 64);
     this.ladderMesh.castShadow = true; this.ladderMesh.receiveShadow = true; this.ladderMesh.count = 0; this.ladderMesh.frustumCulled = false;
     this.group.add(this.ladderMesh);
@@ -246,7 +258,7 @@ export class WorkerView {
     this.sparkPoints.length = 0;
     this.hoverRing.visible = this.hoverMark.visible = false;
     const base = new THREE.Matrix4(), torsoM = new THREE.Matrix4(), hip = new THREE.Matrix4(), tmp = new THREE.Matrix4(), tmp2 = new THREE.Matrix4(), faRM = new THREE.Matrix4(), toolOff = new THREE.Matrix4(), carryOff = new THREE.Matrix4();
-    let n = 0, nl = 0, np = 0, nb = 0, nh = 0, npr = 0, nsc = 0;
+    let n = 0, nl = 0, np = 0, nb = 0, nh = 0, npr = 0, nsc = 0, nlg = 0;
     const nc: Record<Material, number> = { rebar: 0, formwork: 0, facade: 0, mep: 0, blocks: 0 };
     const col = new THREE.Color();
     for (const wk of ws) {
@@ -358,6 +370,12 @@ export class WorkerView {
             tmp.multiplyMatrices(torsoM, carryOff);
             this.carryScaffoldMesh.setMatrixAt(nsc++, tmp);
           }
+        } else if (wk.carry === 'lagging') {
+          if (nlg < MAX) {
+            carryOff.makeRotationX(0.06).setPosition(0.27, 0.58, 0.12);
+            tmp.multiplyMatrices(torsoM, carryOff);
+            this.carryLaggingMesh.setMatrixAt(nlg++, tmp);
+          }
         } else {
           const cm = wk.carry as Material;
           const mesh = this.carryMeshes[cm];
@@ -400,6 +418,7 @@ export class WorkerView {
     this.prybarMesh.count = npr; this.prybarMesh.instanceMatrix.needsUpdate = true;
     for (const m of MATERIALS) { this.carryMeshes[m].count = nc[m]; this.carryMeshes[m].instanceMatrix.needsUpdate = true; }
     this.carryScaffoldMesh.count = nsc; this.carryScaffoldMesh.instanceMatrix.needsUpdate = true;
+    this.carryLaggingMesh.count = nlg; this.carryLaggingMesh.instanceMatrix.needsUpdate = true;
     if (!ws.some((x) => x.id === this.selected)) this.ring.visible = false;
   }
   pick(instanceId: number): number { return this.ids[instanceId] ?? 0; }

@@ -29,7 +29,7 @@ export class Worker extends Entity {
   pi = 0;
   anim = 'idle';
   animT = 0;
-  carry: Material | 'scaffold' | '' = '';
+  carry: Material | 'scaffold' | 'lagging' | '' = '';
   carryAmt = 0;
   phase = '';
   workT = 0;

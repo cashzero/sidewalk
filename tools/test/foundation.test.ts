@@ -18,6 +18,7 @@ import { SURF } from '../../src/sim/terrain.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
 import { bRect } from '../../src/sim/layout.ts';
 import { rebarLayout, forEachRebarBox } from '../../src/sim/rebar.ts';
+import { LAG, forEachLaggingBox, lagPlankY, type LagPlankBox } from '../../src/sim/lagging.ts';
 import { World } from '../../src/sim/world.ts';
 import { buildStatic } from '../../src/sim/scenario.ts';
 import type { PileRig } from '../../src/sim/agents/pileRig.ts';
@@ -252,4 +253,59 @@ test('pileRig off-hire mid-drilling folds mast to 0 before moving and exits smoo
   assert.ok(sawMastFolding, 'pileRig folded mast progressively');
   assert.equal(movedWhileMastUp, false, 'pileRig did not move while mast was still up');
   assert.equal(rig.removed, true, 'pileRig drove off-site and was removed');
+});
+
+test('timber lagging installs piece-by-piece: discrete planks, flange pocket clearance, sliding descent, carry and wedging', () => {
+  const w = newGame();
+  const pitC = w.earth.pits.C;
+  const northBay = pitC.bays.find((b) => b.horiz)!;
+  const westBay = pitC.bays.find((b) => !b.horiz)!;
+  assert.ok(northBay && westBay, 'pit C has both N/S and E/W lagging bays');
+
+  // 1. SSOT geometry: discrete 0.238 m planks with 2.2 cm gaps, N/S vs E/W corner stagger, and active sliding plank descent
+  const probe = { ...northBay, depth: 0 };
+  const collect = (d: number, active: boolean) => {
+    probe.depth = d;
+    const out: LagPlankBox[] = [];
+    forEachLaggingBox(probe, pitC.depth, active, (b) => out.push(b));
+    return out;
+  };
+  assert.equal(collect(0, false).length, 0, 'depth 0 emits no planks');
+  const twoSeated = collect(LAG.pitch * 2, false);
+  const seatedPlanks = twoSeated.filter((b) => b.kind === 'plank');
+  assert.equal(seatedPlanks.length, 2, '2 * pitch emits exactly 2 seated planks');
+  assert.ok(twoSeated.some((b) => b.kind === 'wedge'), 'seated planks emit wooden flange wedges');
+  assert.ok(Math.abs(seatedPlanks[0].y - seatedPlanks[1].y - LAG.pitch) < 1e-6, 'planks spaced at exact pitch');
+  assert.ok(Math.abs(lagPlankY(0, true) - lagPlankY(0, false)) >= 0.01, 'N/S and E/W planks staggered vertically at corners');
+
+  // Active plank slides smoothly from entryY (+0.28) down toward row-2 ySeat during first 65% of plank progress
+  const slideEarly = collect(LAG.pitch * 2 + LAG.pitch * 0.15, true).find((b) => b.kind === 'plank' && b.row === 2)!;
+  const slideLate = collect(LAG.pitch * 2 + LAG.pitch * 0.55, true).find((b) => b.kind === 'plank' && b.row === 2)!;
+  const wedging = collect(LAG.pitch * 2 + LAG.pitch * 0.85, true).find((b) => b.kind === 'plank' && b.row === 2)!;
+  assert.ok(slideEarly && slideLate && wedging, 'active plank emitted across slide and wedge phases');
+  assert.equal(slideEarly.sliding, true, 'early plank is sliding');
+  assert.ok(slideEarly.y > slideLate.y && slideLate.y > wedging.y, 'active plank descends monotonically into H-beam slot');
+  assert.equal(wedging.sliding, false, 'plank seated during wedging phase');
+  assert.ok(Math.abs(wedging.y - lagPlankY(2, true)) < 1e-6, 'wedging plank rests at exact seated elevation');
+
+  // 2. Live simulation: laborers carry timber planks from pit-side stack, slide planks in, and hammer wedges
+  let sawCarry = false, sawInstall = false, sawHammer = false;
+  const r = run(w, 24, {
+    until: (ww) => {
+      for (const wk of ww.workers()) {
+        if (wk.carry === 'lagging') sawCarry = true;
+        const t = wk.taskId ? ww.tasks.get(wk.taskId) : undefined;
+        if (t?.type === 'lagging' && wk.phase === 'work') {
+          if (wk.anim === 'install') sawInstall = true;
+          if (wk.anim === 'hammer') sawHammer = true;
+        }
+      }
+      return sawCarry && sawInstall && sawHammer;
+    },
+  });
+  assert.deepEqual(r.violations, [], fmt(r));
+  assert.ok(sawCarry, 'laborer carried timber lagging planks from pit-side staging stack');
+  assert.ok(sawInstall, 'laborer guided sliding timber plank into H-beam channel');
+  assert.ok(sawHammer, 'laborer hammered wooden retaining wedges tight');
+  assert.ok(roundTrip(w, 1), 'save/load mid-lagging installation stays bit-identical');
 });

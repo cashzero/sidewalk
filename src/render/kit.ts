@@ -155,6 +155,30 @@ export const TEX = {
     g.fillStyle = 'rgba(55,62,68,0.45)';
     g.fillRect(0, 0, 14, s); g.fillRect(s - 14, 0, 14, s);
   }),
+  /** Rough-sawn heavy timber lagging plank with horizontal grain, knots, and earthy lower grime (fill-only). */
+  timberLagging: () => canvasTex('timberLagging', 512, (g, s) => {
+    noiseFill(g, s, 0.88, 0.16, 3, 73);
+    // Horizontal rough-sawn grain bands
+    for (let y = 0; y < s; y += 2) {
+      const a = 0.05 + hash2(y, 17, 74) * 0.12;
+      g.fillStyle = hash2(y, 19, 74) > 0.42 ? `rgba(54,32,14,${a})` : `rgba(235,208,172,${a * 0.55})`;
+      g.fillRect(0, y, s, 1 + (hash2(y, 23, 74) > 0.65 ? 1 : 0));
+    }
+    // Natural wood knots
+    for (let k = 0; k < 10; k++) {
+      const kx = hash2(k, 1, 75) * s, ky = hash2(k, 2, 75) * s, r = 6 + hash2(k, 3, 75) * 11;
+      g.fillStyle = 'rgba(42,24,10,0.42)'; g.beginPath(); g.arc(kx, ky, r, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(68,42,20,0.35)'; g.beginPath(); g.arc(kx, ky, r * 0.55, 0, Math.PI * 2); g.fill();
+    }
+    // Subtle soil / mud dust scuffs
+    for (let k = 0; k < 28; k++) {
+      g.fillStyle = `rgba(110,82,52,${0.05 + hash2(k, 4, 76) * 0.08})`;
+      g.beginPath(); g.arc(hash2(k, 5, 76) * s, hash2(k, 6, 76) * s, 14 + hash2(k, 7, 76) * 26, 0, Math.PI * 2); g.fill();
+    }
+    // Darkened top/bottom saw-cut bevel edges
+    g.fillStyle = 'rgba(34,20,8,0.45)';
+    g.fillRect(0, 0, s, 10); g.fillRect(0, s - 10, s, 10);
+  }),
   concrete: () => canvasTex('concrete', 256, (g, s) => {
     noiseFill(g, s, 0.93, 0.14, 5, 51);
     for (let k = 0; k < 140; k++) { g.fillStyle = `rgba(80,80,80,${0.06 + hash2(k, 1) * 0.08})`; g.beginPath(); g.arc(hash2(k, 2) * s, hash2(k, 3) * s, 0.6 + hash2(k, 4) * 1.4, 0, 6.3); g.fill(); }

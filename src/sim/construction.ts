@@ -15,6 +15,7 @@ import { approach } from '../core/math.ts';
 import { rebarKindFor, rebarLayout, rebarCursor, rebarSpot, rebarOverhead, PLACE_F } from './rebar.ts';
 import { formworkKindFor, formworkLayout, formworkCursor, formworkSpot, formworkOverhead, FORM_PLACE_F, type FormKind } from './formwork.ts';
 import { isScaffoldWork, scaffoldLayout, scaffoldCursor, scaffoldSpot, scaffoldOverhead, scaffoldRetreatSpot, SCAF, SCAF_PLACE_F } from './scaffold.ts';
+import { LAG, laggingWorkSpot, laggingStackPickSpot } from './lagging.ts';
 
 /** Fixers shuffle from piece to piece over the bars a little slower than they walk. */
 const MAT_WALK = 1.1;
@@ -804,26 +805,60 @@ function carryTask(w: World, wk: Worker, t: Task, dt: number) {
   }
 }
 
-/** Installing timber lagging planks between two H-beam soldier piles as a deep pit deepens. */
+/** Installing timber lagging planks between two H-beam soldier piles as a deep pit deepens:
+ *  pick timber planks from the pit-side staging stack, carry them to the pit edge behind the guardrail,
+ *  then feed each discrete horizontal plank down the H-beam flange channels and hammer wooden wedges tight. */
 function laggingTask(w: World, wk: Worker, t: Task, dt: number) {
   const pit = w.earth.pits[t.d.pit];
   const bay = pit?.bays[t.d.bay];
-  if (!pit || !bay || bay.depth >= t.d.target - 0.01) { w.tasks.complete(w, t); wk.finishTask(w); return; }
+  if (!pit || !bay || bay.depth >= t.d.target - 0.01) { wk.carry = ''; w.tasks.complete(w, t); wk.finishTask(w); return; }
   switch (wk.phase) {
     case 'start': {
+      const sp = laggingStackPickSpot(wk.id);
+      const dest = w.nav.passable(sp.x, sp.z, 0) ? sp : w.nav.nearestPassable(sp.x, sp.z, 0, 4);
+      if (!dest || !wk.goTo(w, { mode: 'g', x: dest.x, z: dest.z })) { w.tasks.cancel(w, t); wk.finishTask(w); return; }
+      wk.phase = 'toStack'; t.state = 'travelling';
+      break;
+    }
+    case 'toStack':
+      if (wk.move(w, dt)) { wk.phase = 'pick'; wk.workT = 0; t.state = 'preparing'; }
+      break;
+    case 'pick': {
+      wk.yaw = Math.atan2(LAG.stackX - wk.x, LAG.stackZ - wk.z);
+      wk.anim = 'pick'; wk.workT += dt;
+      if (wk.workT < 1.0) break;
       const dest = w.nav.passable(bay.wx, bay.wz, 0) ? { x: bay.wx, z: bay.wz } : w.nav.nearestPassable(bay.wx, bay.wz, 0, 4);
       if (!dest || !wk.goTo(w, { mode: 'g', x: dest.x, z: dest.z })) { w.tasks.cancel(w, t); wk.finishTask(w); return; }
+      wk.carry = 'lagging'; wk.carryAmt = 1;
       wk.phase = 'go'; t.state = 'travelling';
       break;
     }
     case 'go':
-      if (wk.move(w, dt)) { wk.phase = 'work'; wk.workT = 0; t.state = 'executing'; }
+      if (wk.move(w, dt)) { wk.phase = 'work'; wk.workT = 0; wk.carry = ''; t.state = 'executing'; }
       break;
     case 'work': {
-      wk.anim = 'install';
-      wk.yaw = Math.atan2(bay.x - wk.x, bay.z - wk.z);
+      const spot = laggingWorkSpot(bay, bay.depth);
+      const tx = w.nav.passable(spot.x, spot.z, 0) ? spot.x : bay.wx;
+      const tz = w.nav.passable(spot.x, spot.z, 0) ? spot.z : bay.wz;
+      const dx = tx - wk.x, dz = tz - wk.z, dd = Math.hypot(dx, dz);
+      if (dd > 0.04) {
+        const sp = MAT_WALK * w.workFactor(), st = Math.min(dd, sp * dt);
+        wk.x += (dx / dd) * st; wk.z += (dz / dd) * st;
+        wk.yaw = Math.atan2(bay.x - wk.x, bay.z - wk.z);
+        wk.speed = sp; wk.anim = 'walk';
+        wk.updateY(w, dt);
+        break;
+      }
+      wk.speed = 0;
+      wk.anim = spot.anim;
+      wk.yaw = spot.yaw;
+      const prevRow = Math.floor((bay.depth + 1e-4) / LAG.pitch);
       const next = Math.min(t.d.target, bay.depth + dt * 0.25 * w.workFactor() * wk.skill);
-      if (next > bay.depth) { bay.depth = next; pit.wallVer++; }
+      if (next > bay.depth) {
+        bay.depth = next;
+        const nextRow = Math.floor((bay.depth + 1e-4) / LAG.pitch);
+        if (nextRow !== prevRow) pit.wallVer++;
+      }
       if (bay.depth >= t.d.target - 0.01) {
         bay.depth = t.d.target; pit.wallVer++;
         w.tasks.complete(w, t); wk.finishTask(w);

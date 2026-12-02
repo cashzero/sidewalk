@@ -352,6 +352,8 @@ export function staticBlockers(): Blocker[] {
   // mobile-crane stand B (carrier, outriggers and swing room): vehicles route round it, not through
   // it — trucks and the excavator working pit B used to path across the parked crane
   B(-55.3, 16.4, -50.6, 29.6, 2);
+  // Pit C timber lagging staging stack (north of pit C, clear of roads and parking bays)
+  B(26.7, -0.5, 29.3, 0.9);
   return out;
 }
 

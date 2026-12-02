@@ -526,7 +526,13 @@ export class BuildingView {
           else if (formStage) drawForm(e, 'beam', e.wk, false);
           if ((e.st & F.REBAR || (e.st & F.FORM && e.wk > 0)) && !(e.st & F.CONC)) drawRebar(e, 'beam', e.st & F.REBAR ? 1 : e.wk);
           const lc = Math.max(0.1, len - 0.58);
-          if (e.st & F.CONC && (!formOn || e.fill > 0)) put('conc', e.x, top - 0.25, e.z, e.ax === 0 ? lc : 0.3, 0.5, e.ax === 0 ? 0.3 : lc, 0, concCol(e));
+          const f = e.st & F.CONC ? 1 : e.fill;
+          if (f > 0) {
+            const l = lc * f;
+            const ox = e.ax === 0 ? -(lc - l) / 2 : 0;
+            const oz = e.ax === 0 ? 0 : -(lc - l) / 2;
+            put('conc', e.x + ox, top - 0.25, e.z + oz, e.ax === 0 ? l : 0.3, 0.5, e.ax === 0 ? 0.3 : l, 0, concCol(e));
+          }
           break;
         }
         case 'slab': {

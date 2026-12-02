@@ -487,11 +487,11 @@ export class Logistics {
     const elems = [...wp.items].filter((id) => !(b.elems[id].st & flag)).sort((a, c) => {
       const A = b.elems[a], C = b.elems[c]; return A.x - C.x || A.z - C.z;
     });
-    // pour order: ground beams before raft bays (both sorted closest to pump first)
+    // pour order: beams / ground beams before slabs / raft bays (closest to pump first)
     const st = zoneById.get(b.def.pumpStation)!.pose;
     elems.sort((a, c) => {
       const A = b.elems[a], C = b.elems[c];
-      const ga = A.t === 'gbeam' ? 0 : 1, gc = C.t === 'gbeam' ? 0 : 1;
+      const ga = A.t === 'gbeam' || A.t === 'beam' ? 0 : 1, gc = C.t === 'gbeam' || C.t === 'beam' ? 0 : 1;
       return ga - gc || Math.hypot(A.x - st.x, A.z - st.z) - Math.hypot(C.x - st.x, C.z - st.z);
     });
     const blindVol = (e: { t: string; w: number; d: number }) => e.t === 'gbeam' ? Math.max(e.w, e.d) * 0.6 * 0.06 : e.w * e.d * 0.08;
@@ -520,7 +520,13 @@ export class Logistics {
     const y = e.t === 'col' || e.t === 'wall' ? b.levelY(e.lv) - 0.2
       : job.blinding ? b.levelY(e.lv) - (e.t === 'gbeam' ? 0.85 : 0.51)
       : e.t === 'gbeam' ? b.levelY(e.lv) - 0.5
+      : e.t === 'beam' ? b.levelY(e.lv) - 0.18
       : b.levelY(e.lv);
+    if (e.t === 'beam') {
+      const lc = Math.max(0.1, (e.ax === 0 ? e.w : e.d) - 0.58);
+      const along = (Math.max(0, Math.min(1, e.fill)) - 0.5) * lc;
+      return { x: e.x + (e.ax === 0 ? along : 0), y, z: e.z + (e.ax === 0 ? 0 : along) };
+    }
     return { x: e.x, y, z: e.z };
   }
   crewPresent(w: World, job: PourJob): number {

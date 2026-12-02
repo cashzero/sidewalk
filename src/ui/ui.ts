@@ -413,7 +413,7 @@ export class UI {
       if (isW) {
         const loc = wk.mode === 'b' ? `${wk.bId}棟 ${w.construction.levelName(w.bmap[wk.bId], wk.level)}` : '地面';
         h += `<div class="row"><span class="k">位置</span><span class="v">${loc}</span></div>`;
-        if (wk.carry) h += `<div class="row"><span class="k">搬運</span><span class="v">${wk.carry === 'scaffold' ? '外架' : MATERIAL_LABEL[wk.carry as Material] ?? wk.carry}</span></div>`;
+        if (wk.carry) h += `<div class="row"><span class="k">搬運</span><span class="v">${wk.carry === 'scaffold' ? '外架' : wk.carry === 'lagging' ? '擋土橫板' : MATERIAL_LABEL[wk.carry as Material] ?? wk.carry}</span></div>`;
         h += `<div class="row"><span class="k">熟練度</span><span class="v mono">${(wk.skill * 100).toFixed(0)}%</span></div><div class="row"><span class="k">日薪</span><span class="v mono">$${WAGE_PER_DAY[wk.trade]}</span></div>`;
       } else {
         h += `<div class="row"><span class="k">速度</span><span class="v mono">${(e.speed * 3.6).toFixed(1)} km/h</span></div>`;
