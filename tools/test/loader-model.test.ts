@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { InstancedMesh, Matrix4, Mesh, Vector3, type Object3D } from 'three';
+import { InstancedMesh, Matrix4, Mesh, Raycaster, Vector3, type Object3D } from 'three';
 import { modelGltfLoader } from './model-gltf.ts';
 import { bindLoaderAsset } from '../../src/render/models/loaderAsset.ts';
 
@@ -28,6 +28,27 @@ test('wheel loader LODs meet budgets, ground tyres, articulate and keep Z-bar an
     assert.ok(!asset.root.getObjectByName('wheel_prototype'));
     assert.ok(asset.root.getObjectByName('Cab_glazing'), `LOD${i} preserves transparent cab glazing`);
 
+    const bucketMesh = asset.bucket.children.find((part) => part instanceof Mesh);
+    assert.ok(bucketMesh instanceof Mesh, `LOD${i} has a bucket mesh`);
+    const ray = new Raycaster();
+    // Probe the bucket in its own frame, independent of the articulated pose.
+    const hit = (from: Vector3, direction: Vector3, target: Object3D = bucketMesh) => {
+      ray.set(from.applyMatrix4(bucketMesh.matrixWorld), direction.clone().transformDirection(bucketMesh.matrixWorld));
+      return ray.intersectObject(target)[0]?.distance ?? Infinity;
+    };
+    asset.root.updateMatrixWorld(true);
+    assert.equal(hit(new Vector3(0, -0.38, 0.72), new Vector3(0, 1, 0)), Infinity, `LOD${i} has an open bowl`);
+    const back = new Vector3(0, 0, -1);
+    const rear = [-0.63, -0.48, -0.08].map((y) => hit(new Vector3(0, y, 0.55), back));
+    assert.ok(rear.every(Number.isFinite) && rear[1] > rear[0] + 0.04 && rear[1] > rear[2] + 0.04,
+      `LOD${i} has a rolled heel rising towards the spill guard (${rear})`);
+    for (let tooth = -3; tooth <= 3; tooth++) {
+      const tip = hit(new Vector3(tooth * 0.36, -0.713, 1.5), new Vector3(0, 0, -1));
+      assert.ok(Math.abs(tip - 0.22) < 0.005, `LOD${i} tooth ${tooth + 4} reaches the chisel edge`);
+    }
+    const lip = hit(new Vector3(0.18, -0.707, 1.5), new Vector3(0, 0, -1));
+    assert.ok(Math.abs(lip - 0.44) < 0.005, `LOD${i} cutting edge spans between teeth`);
+
     asset.pose(0, 0.45, 0.1, 0.2);
     asset.wheels.geometry.computeBoundingBox();
     const minY = asset.wheels.geometry.boundingBox!.min.y;
@@ -48,6 +69,15 @@ test('wheel loader LODs meet budgets, ground tyres, articulate and keep Z-bar an
     for (const [steer, lift, tilt] of poses) {
       asset.pose(1.0, steer, lift, tilt);
       asset.root.updateMatrixWorld(true);
+
+      // The welded mounting ears and the moving arms stay behind the liner.
+      for (const y of [-0.48, -0.35, -0.23, -0.14, -0.04, 0.05, 0.14, 0.31]) {
+        const center = hit(new Vector3(0, y, 0.55), back);
+        for (const x of [-0.995, -0.85, -0.72, -0.58, 0.13, 0.58, 0.72, 0.85, 0.995]) {
+          const depth = hit(new Vector3(x, y, 0.55), back, asset.root);
+          assert.ok(Math.abs(depth - center) < 0.004, `LOD${i} liner obstructed at (${x}, ${y}) with lift ${lift} and tilt ${tilt}`);
+        }
+      }
 
       // Verify exact simulated mouth() world coordinates
       const armsRx = 0.45 - lift * 1.15;

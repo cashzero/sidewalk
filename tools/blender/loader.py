@@ -276,38 +276,94 @@ def zlink_mesh(detail):
 
 
 def bucket_mesh(detail):
-    """Hollow 3 m^3 wheel-loader bucket with curved back, spill guard, cutting edge and 7 teeth."""
+    """Open general-purpose bucket with a rolled shell, welded cheeks and replaceable teeth."""
     mesh = Mesh()
-    w = 2.60
-    hw = w / 2
-    # Bucket floor (bottom cutting lip ends at MOUTH_POS = (0, -0.70, 1.00))
-    mesh.box((0, -0.70, 0.44), (w, 0.08, 1.12), FRAME)
-    # Angled bevel cutting edge blade meeting MOUTH_POS at z = 1.00
-    mesh.box((0, -0.705, 0.99), (w + 0.02, 0.055, 0.14), STEEL)
-    # Curved multi-plate back shell
-    mesh.box((0, -0.45, -0.14), (w, 0.56, 0.08), FRAME)
-    mesh.box((0, 0.02, -0.10), (w, 0.46, 0.08), FRAME)
-    # Sloped top spill guard
-    mesh.quad((-hw, 0.25, -0.06), (hw, 0.25, -0.06), (hw, 0.42, 0.28), (-hw, 0.42, 0.28), DARK_YELLOW)
-    mesh.quad((-hw, 0.42, 0.28), (hw, 0.42, 0.28), (hw, 0.42, 0.21), (-hw, 0.42, 0.21), DARK_YELLOW)
-    mesh.quad((-hw, 0.42, 0.21), (hw, 0.42, 0.21), (hw, 0.25, -0.13), (-hw, 0.25, -0.13), DARK_YELLOW)
-    # Side walls & side cutting wear shrouds
+    # Paired (y, z) stations from the bevel through the heel to the spill guard.
+    # The heel rolls forwards to clear the lift arms as the bucket tips to dump.
+    profile = [
+        ((-.690, 1.060), (-.723, 1.060)),
+        ((-.660, .860), (-.746, .860)),
+        ((-.660, .350), (-.726, .350)),
+        ((-.650, .282), (-.717, .271)),
+        ((-.622, .233), (-.687, .213)),
+        ((-.568, .198), (-.627, .165)),
+        ((-.486, .181), (-.533, .138)),
+        ((-.370, .188), (-.396, .150)),
+        ((-.245, .213), (-.241, .167)),
+        ((-.112, .235), (-.101, .190)),
+        ((.120, .250), (.148, .203)),
+        ((.325, .280), (.359, .227)),
+        ((.407, .308), (.467, .253)),
+    ]
+    if not detail:
+        profile = [profile[i] for i in (0, 1, 2, 4, 6, 8, 10, 11, 12)]
+    inner, outer = zip(*profile)
+    wi, wo = 1.246, 1.30
+    worn = 0x646A68
+    for width, points, inside in ((wi, inner, True), (wo, outer, False)):
+        rings = [(x, y, z) for y, z in points for x in (-width, width)]
+        faces = [(i, i + 1, i + 3, i + 2) for i in range(0, len(rings) - 2, 2)]
+        tints = [STEEL] + [worn if inside else DARK_YELLOW] * (len(faces) - 2) + [DARK_YELLOW]
+        mesh.add(rings, faces if inside else [tuple(reversed(face)) for face in faces], tints, smooth=True)
+
+    for i in (0, -1):
+        rim = [(-wi, *inner[i]), (-wo, *outer[i]), (wo, *outer[i]), (wi, *inner[i])]
+        mesh.quad(*(rim if i == 0 else reversed(rim)), STEEL if i == 0 else YELLOW)
+
+    # The cheek's raked top edge leaves the front of the bowl and its load visible.
+    sweep = ((.389, .410), (.243, .595), (-.095, .799), (-.452, 1.014))
+    inner_cheek, outer_cheek = inner + sweep, outer + sweep
+    cheek_indices = tuple(range(len(inner_cheek)))
+
+    def plate(x0, x1, outline, tint):
+        loft_rings(mesh, [[(x, y, z) for y, z in outline] for x in sorted((x0, x1))], tint)
+
     for s in (-1, 1):
-        mesh.box((s * (hw - 0.04), -0.22, 0.44), (0.08, 0.96, 1.12), FRAME)
+        iv = [(s * wi, y, z) for y, z in inner_cheek]
+        ov = [(s * wo, y, z) for y, z in outer_cheek]
+        forward, backward = cheek_indices, tuple(reversed(cheek_indices))
+        mesh.add(iv, [backward if s > 0 else forward], worn)
+        mesh.add(ov, [forward if s > 0 else backward], YELLOW)
+        for i in range(len(profile) - 1, len(cheek_indices)):
+            j = (i + 1) % len(cheek_indices)
+            rim = [ov[j], ov[i], iv[i], iv[j]]
+            mesh.quad(*(rim if s > 0 else reversed(rim)), STEEL)
+
+        cutter = [(-.706, .687), (-.618, .748), (-.510, .921),
+                  (-.510, .986), (-.682, 1.065), (-.711, .982)]
+        plate(s * 1.29, s * 1.333, cutter, FRAME)
         if detail:
-            mesh.box((s * (hw + 0.01), -0.36, 0.72), (0.03, 0.62, 0.52), STEEL)
-    # Lower boom hinge brackets & upper Z-bar clevis at (0, D_PIN_Y, D_PIN_Z)
+            for y, z in ((-.641, .856), (-.598, .951)):
+                mesh.cylinder((s * 1.325, y, z), (s * 1.35, y, z), .026, STEEL, 6)
+            rib = [(-.587, .181), (-.510, .081), (-.360, .102), (-.190, .131), (.110, .154),
+                   (.150, .225), (-.100, .212), (-.240, .190), (-.400, .172), (-.530, .158)]
+            plate(s * .94, s * 1.05, rib, DARK_YELLOW)
+
+    # Split mounting ears straddle the boom eyes and the Z-bar link eye.
+    hinge = [(-.235, .188), (-.140, -.114), (.020, -.140), (.117, -.075),
+             (.139, .224), (-.040, .213), (-.140, .199)]
+    clevis = [(.290, .241), (.305, -.130), (.367, -.216), (.466, -.214),
+              (.515, -.134), (.471, .247), (.354, .247)]
     for s in (-1, 1):
-        mesh.box((s * 0.72, -0.02, -0.16), (0.24, 0.26, 0.28), DARK_YELLOW)
-    mesh.box((0, D_PIN_Y - 0.04, D_PIN_Z), (0.28, 0.24, 0.24), DARK_YELLOW)
-    mesh.cylinder((-0.16, D_PIN_Y, D_PIN_Z), (0.16, D_PIN_Y, D_PIN_Z), 0.055, STEEL, 8 if detail else 6)
-    # Forged earthmoving teeth along the front cutting edge (7 teeth in LOD0, 5 in LOD1)
-    teeth = 7 if detail else 5
-    for i in range(teeth):
-        tx = -1.08 + (2.16 * i) / (teeth - 1)
-        mesh.box((tx, -0.70, 1.12), (0.095, 0.068, 0.22), STEEL)
+        for a, b in ((.54, .625), (.815, .90)):
+            plate(s * a, s * b, hinge, DARK_YELLOW)
+        plate(s * .092, s * .170, clevis, DARK_YELLOW)
+        mesh.cylinder((s * .878, 0, 0), (s * .922, 0, 0), .072, STEEL, 8 if detail else 6)
+    mesh.cylinder((-.184, D_PIN_Y, D_PIN_Z), (.184, D_PIN_Y, D_PIN_Z), .055, STEEL, 8 if detail else 6)
+
+    # The adapters widen at the shoulder and taper to a short, flat chisel point.
+    for i in range(-3, 4):
+        x = i * .36
+        root = (x, -.697, .945)
+        shoulder = (x, -.688, 1.055)
+        tip = (x, -.713, 1.280)
         if detail:
-            mesh.box((tx, -0.71, 1.24), (0.068, 0.036, 0.08), BLACK)
+            rings = [mesh.ring(root, .132, .090, .016), mesh.ring(shoulder, .150, .106, .021),
+                     mesh.ring(tip, .092, .035, .007)]
+        else:
+            rings = [[(x + dx, y + dy, z) for dx, dy in [(-w, -h), (w, -h), (w, h), (-w, h)]]
+                     for (_, y, z), w, h in ((root, .066, .045), (shoulder, .075, .053), (tip, .046, .0175))]
+        loft_rings(mesh, rings, STEEL)
     return mesh
 
 

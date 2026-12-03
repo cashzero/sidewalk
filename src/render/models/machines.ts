@@ -277,7 +277,7 @@ export function loaderModel(detail: () => VehicleDetail = () => 0): Model {
   bucket.add(box(2.6, 0.08, 1.2, bmat, { y: -0.7, z: 0.45 }), box(2.6, 1.0, 0.08, bmat, { y: -0.2, z: -0.1 }), box(2.6, 0.08, 0.6, bmat, { y: 0.3, z: 0.15, rx: -0.4 }));
   for (const s of [-1, 1]) bucket.add(box(0.08, 1.0, 1.2, bmat, { x: s * 1.3, y: -0.2, z: 0.45 }));
   const fill = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), mm.soilHeap);
-  fill.name = 'lfill'; fill.scale.set(1.2, 0.01, 0.55); fill.position.set(0, -0.6, 0.45); bucket.add(fill);
+  fill.name = 'lfill'; fill.scale.set(1.22, 0.01, 0.35); fill.position.set(0, -0.665, 0.60); bucket.add(fill);
   const lmouth = new THREE.Object3D(); lmouth.position.set(0, -0.7, 1.0); bucket.add(lmouth);
   bakeGrime(fallback, 2.0, 0.4, 23); freeze(fallback);
   const lmp = new THREE.Vector3();
