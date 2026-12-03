@@ -97,6 +97,14 @@ export function chooseFormLod(pxPerMetre: number, prev: FormLod, quality: 'high'
   if (quality === 'low') return 1;
   return pxPerMetre >= (prev === 0 ? 19 : 24) * scale ? 0 : 1;
 }
+/**
+ * Whether the scaffold frames use their LOD2 geometry. That is a change of geometry only (no piece is left out), so
+ * it starts well before the rest of LOD2, which also drops the guard rails, the toe boards and every other brace:
+ * at the default zoom of a 900 or 1080 px high view a 4.4 cm tube is already about half a pixel wide.
+ */
+export function chooseScafFrameSlim(pxPerMetre: number, prev: boolean, quality: 'high' | 'medium' | 'low'): boolean {
+  return pxPerMetre < (prev ? 15.5 : 13) * (quality === 'high' ? 1 : 1.35);
+}
 /** A beam stirrup: a ring across a beam along z, outer 1 x 1 in x / y, depth 1 along the beam (same construction). */
 function stirrupGeo() {
   const rw = STIRRUP.relW, rh = STIRRUP.relH;
@@ -112,9 +120,14 @@ function starterGeo() {
   return merge(g);
 }
 /** Modular exterior scaffold H-frame bay (normalized x ∈ [-0.5,0.5], y ∈ [0,1], z in real metres outward from wall). */
-function scafFrameGeo(lod: FormLod) {
+/**
+ * Scaffold frame of one bay (unit bay width and tier height). LOD2 is drawn where a tube is about half a pixel wide:
+ * triangular tubes, and only the four standards and the two outer ledgers. The transoms lie in the plank's thickness
+ * and the inner ledgers against the building, so neither shows at that scale. Triangles: 264 / 144 / 36.
+ */
+export function scafFrameGeo(lod: FormLod) {
   const g: THREE.BufferGeometry[] = [];
-  const seg = lod === 2 ? 4 : 6;
+  const seg = lod === 2 ? 3 : 6;
   const rZ = 0.022, rX = rZ / SCAF.bayTarget;
   const vTube = (r: number, len: number) => new THREE.CylinderGeometry(r, r, len, seg, 1, true).scale(1 / SCAF.bayTarget, 1, 1);
   const hLedger = (r: number, len: number) => new THREE.CylinderGeometry(r, r, len, seg, 1, true, Math.PI / 2).rotateZ(Math.PI / 2).scale(1, 0.85, 1);
@@ -128,13 +141,13 @@ function scafFrameGeo(lod: FormLod) {
     }
   }
   // Horizontal inner & outer ledgers trimmed short of standard centers
-  for (const y of [0.032, 0.968]) for (const z of [SCAF.offIn, SCAF.offOut]) {
+  for (const y of [0.032, 0.968]) for (const z of lod === 2 ? [SCAF.offOut] : [SCAF.offIn, SCAF.offOut]) {
     g.push(hLedger(0.016, 0.90).translate(0, y, z));
   }
   // Transoms connecting inner & outer standards
   const spanZ = SCAF.offOut - SCAF.offIn - 0.06;
   const midZ = (SCAF.offIn + SCAF.offOut) / 2;
-  const tYs = lod === 0 ? [0.032, 0.50, 0.968] : [0.032, 0.968];
+  const tYs = lod === 0 ? [0.032, 0.50, 0.968] : lod === 1 ? [0.032, 0.968] : [];
   for (const x of [-0.48, 0.48]) for (const y of tYs) {
     g.push(hTransom(0.016, spanZ).translate(x, y, midZ));
   }
@@ -279,6 +292,8 @@ export class BuildingView {
   b: Building;
   ver = -1; cut = 99; lastT = -99;
   formLod: FormLod = 1;
+  /** Level of detail of the scaffold frame geometry (2 from further in than `formLod`, see chooseScafFrameSlim). */
+  frameLod: FormLod = 1;
   m: Record<string, IM> = {};
   stair = new THREE.Group();
   stairH = -1;
@@ -355,8 +370,14 @@ export class BuildingView {
       const G = _G!;
       this.m.prop.geometry = G.prop[nextLod];
       this.m.clamp.geometry = G.clamp[nextLod];
-      this.m.scafFrame.geometry = G.scafFrame[nextLod];
       this.m.scafBrace.geometry = G.scafBrace[nextLod];
+    }
+    // the same frames in another geometry: nothing to rebuild, only the bounds to refresh
+    const frameLod: FormLod = nextLod === 2 || chooseScafFrameSlim(pxPerMetre, this.frameLod === 2, quality) ? 2 : nextLod;
+    if (frameLod !== this.frameLod) {
+      this.frameLod = frameLod;
+      this.m.scafFrame.geometry = _G!.scafFrame[frameLod];
+      this.m.scafFrame.boundingSphere = null;
     }
     const wetRefresh = w.t - this.lastT > 4;
     if (b.version === this.ver && cutLevel === this.cut && !wetRefresh && !lodChanged) return;
