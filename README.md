@@ -47,6 +47,7 @@ npm run commands         # 沙盒操作快速煙霧測試
 | `tools/rendertest.ts` | 無縫紋理週期性、車轍層幾何，並與真實模擬中的車輛軌跡交叉比對 |
 | `tools/test/loadpath.mjs`、`pickcheck.mjs`（`npm run test:browser`，需開發伺服器） | 瀏覽器中 存檔 → 讀檔 → 新工地 後輸入只處理一次；游標靠近工人（12 px 內）時有高亮與名稱提示、點擊選中正確的人 |
 | `tools/test/flicker.mjs`（`npm run test:browser` 的一部分，需 GPU） | 暫停模擬、固定鏡頭，四個視角各連續 8 幀必須逐像素一致（只抓每幀變化的雜訊；z-fighting 在鏡頭不動時是穩定的，這裡看不到） |
+| `tools/test/renderbudget.mjs`（`npm run test:browser` 的一部分，無頭） | 渲染預算：各子系統與每台車的 draw call、陰影 pass、材質數、shader program 數不得超過門檻（門檻只降不升，見 `docs/RENDER.md`）；three 的陰影 PCF 雜訊修補與 N8AO 雜訊修補必須仍然生效 |
 | `tools/test/coplanar.mjs`（`npm run test:browser` 的一部分，無頭） | z-fighting 檢查：掃描整個場景所有網格的三角形，找出朝向相同、在同一平面（1 mm 內）且實際重疊的面（不同物件或不同顏色），每 2 遊戲小時檢查一次；必須 PASS |
 | `tools/test/panflicker.mjs`（量測，需 GPU） | 鏡頭移動造成的閃爍：`MODE=pan` 整數像素平移後與位移後的首幀比對、`MODE=zoom` 微量縮放比對畫面中央、`MODE=sun` 鏡頭不動只推進太陽角度 |
 | `tools/test/boomcheck.ts`（量測） | 泵浦車布料桿、移動式吊車吊臂與吊物是否穿過已施工結構，依階段統計穿模秒數 |
@@ -70,10 +71,12 @@ npm run commands         # 沙盒操作快速煙霧測試
 
 | 環境 | 解析度 | 高 | 中 | 低 |
 |---|---|---|---|---|
-| Windows Edge（D3D11，建議） | 1600×900 | 57 fps | 57 fps | 57 fps |
+| Windows Edge（D3D11，建議） | 1600×900 | 59 fps | 56 fps | 60 fps |
+| 同上，解除 60 Hz 上限（`UNLIMITED=1`） | 1600×900 | 76 fps | 99 fps | 108 fps |
 | Windows Edge（D3D11） | 1920×1080 | 52 fps（16× 模擬速度 54 fps） | | |
 | WSLg Chromium（ANGLE→GL→Mesa d3d12） | 1600×900 | 29 fps | 32 fps | 37 fps |
 
+Windows Edge 1600×900 的兩列為 2026-12-02 實測，其餘兩列為先前的數字。一般情況下幀率被 60 Hz 垂直同步封頂；解除上限後可看出每幀約 9 ms 花在提交約 1,000 次 draw call，高畫質另外多約 4 ms（分析與改善計畫見 `docs/RENDER.md`）。
 WSLg 的轉譯層每次 draw call 成本約為原生的 5–10 倍，建議在 Windows 端瀏覽器開啟 `http://localhost:5173`（mirrored 網路模式下可直接連線）。
 渲染上的主要手段：靜態零件依材質合併（`freeze` / `flattenStatic`）、車輪與履帶片用 InstancedMesh、建築構件全面實例化、N8AO（由深度重建法線，不需額外場景 pass）+ SMAA、陰影貼圖在鏡頭靜止時隔幀更新。
 
@@ -82,7 +85,8 @@ WSLg 的轉譯層每次 draw call 成本約為原生的 5–10 倍，建議在 W
 ```bash
 GPU=1 node tools/shot.mjs "?q=high" out.png 6000 1600 900   # WSLg 真實 GPU（畫面外視窗）
 node tools/winperf.mjs 'C:\Users\<你>\AppData\Local\Temp\cstr-edge-perf' '?q=high,?q=low' 1600 900   # Windows Edge（暫存設定檔，量完自動關閉）
-node tools/meshcount.mjs                                       # 各區塊網格數
+UNLIMITED=1 node tools/winperf.mjs '<同上>' '?q=high,?q=low' 1600 900   # 解除 60 Hz 上限，看真正的餘裕
+node tools/test/renderbudget.mjs --json                        # 各子系統 draw call、陰影、材質數與預算（docs/RENDER.md）
 ```
 
 `?perf` 相關數據可在主控台讀取 `window.__perf`（模擬、場景更新、提交、draw call 的移動平均）。
