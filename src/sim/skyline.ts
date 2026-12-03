@@ -120,7 +120,12 @@ export function craneJibCeiling(w: World, x: number, z: number, margin = 0, tc =
 
 /** Highest built point over ground point (x, z) across all buildings and the tower crane; -Infinity where nothing stands. */
 export function structTop(w: World, x: number, z: number, tc = standingCrane(w)): number {
-  let top = craneTop(w, x, z, tc);
+  return Math.max(craneTop(w, x, z, tc), builtTop(w, x, z));
+}
+
+/** Highest built point over ground point (x, z) across all buildings (no crane); -Infinity where nothing stands. */
+export function builtTop(w: World, x: number, z: number): number {
+  let top = NONE;
   for (const b of w.buildings) {
     const ix = indexOf(b);
     const i = Math.floor(x - ix.x0), k = Math.floor(z - ix.z0);

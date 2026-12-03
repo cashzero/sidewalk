@@ -532,6 +532,19 @@ export function flattenStatic(root: THREE.Object3D) {
 
 // ------------------------------------------------------------------ static scenery: colour baked into the vertices
 /**
+ * Draw or leave out the parts that `flattenBaked` merged from under a `userData.mergeTail` node (everywhere below
+ * `root`). A mesh made of nothing else is hidden; the rest draw their leading parts only.
+ */
+export function showMergeTail(root: THREE.Object3D, on: boolean) {
+  root.traverse((o) => {
+    const m = o as THREE.Mesh, start = m.isMesh ? (m.geometry.userData.tailStart as number | undefined) : undefined;
+    if (start === undefined) return;
+    m.geometry.setDrawRange(0, on ? Infinity : start);
+    m.visible = on || start > 0;
+  });
+}
+
+/**
  * Surface classes of baked scenery. Parts that differ only in colour share one white vertex-coloured material; what
  * is left to tell materials apart is how shiny they are, which is rounded to two levels of roughness and two of
  * metalness. (Hundreds of `mat({ color })` that differ only in colour otherwise cost one draw call each.)
@@ -601,11 +614,12 @@ function bakedGeo(src: THREE.BufferGeometry, s: THREE.MeshStandardMaterial): THR
 export function flattenBaked(root: THREE.Object3D) {
   root.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
-  const by = new Map<string, { geos: THREE.BufferGeometry[]; parts: { tris: number; col: string }[]; mat: THREE.Material; cast: boolean }>();
+  const by = new Map<string, { geos: THREE.BufferGeometry[]; parts: { tris: number; col: string }[]; tail: boolean[]; mat: THREE.Material; cast: boolean }>();
   const kill: THREE.Object3D[] = [];
-  const walk = (node: THREE.Object3D) => {
+  const walk = (node: THREE.Object3D, inTail: boolean) => {
     for (const c of [...node.children]) {
       if (c.userData.dyn || c.userData.noFreeze) continue;
+      const tail = inTail || !!c.userData.mergeTail;
       if (mergeable(c)) {
         const geo = c.geometry.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, c.matrixWorld));
         const src = c.material as THREE.Material, own = dedupeMaterial(src);
@@ -613,23 +627,29 @@ export function flattenBaked(root: THREE.Object3D) {
         const m = baked ? bakedMaterial(src) : own;
         const k = m.uuid + (c.castShadow ? '|cast' : '');
         let g = by.get(k);
-        if (!g) { g = { geos: [], parts: [], mat: m, cast: c.castShadow }; by.set(k, g); }
+        if (!g) { g = { geos: [], parts: [], tail: [], mat: m, cast: c.castShadow }; by.set(k, g); }
         const part = baked ? bakedGeo(geo, src) : plainGeo(geo, !!(src as THREE.MeshStandardMaterial).vertexColors);
         const pc = (own as THREE.MeshStandardMaterial).color;
         g.geos.push(part);
         g.parts.push({ tris: part.attributes.position.count / 3, col: `${own.uuid}:${pc ? [pc.r, pc.g, pc.b].map((v) => v.toFixed(2)).join(',') : ''}` });
+        g.tail.push(tail);
         kill.push(c);
-      } else if (!(c as THREE.Mesh).isMesh) walk(c);
+      } else if (!(c as THREE.Mesh).isMesh) walk(c, tail);
     }
   };
-  walk(root);
+  walk(root, false);
   for (const k of kill) k.parent?.remove(k);
   const prune = (node: THREE.Object3D) => { for (const c of [...node.children]) { prune(c); if (c.type === 'Group' && c.children.length === 0 && !c.userData.dyn) c.parent?.remove(c); } };
   prune(root);
   for (const g of by.values()) {
-    const merged = g.geos.length === 1 ? g.geos[0] : mergeGeometries(g.geos, false);
+    // parts under a `mergeTail` node go last, from `userData.tailStart` (in vertices: the parts are not indexed), so
+    // that `showMergeTail` can leave them out of the draw without a mesh (and a draw call) of their own
+    const order = [...g.geos.keys()].sort((a, b) => Number(g.tail[a]) - Number(g.tail[b]));
+    const geos = order.map((i) => g.geos[i]);
+    const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
     if (!merged) continue;
-    merged.userData.parts = g.parts;
+    merged.userData.parts = order.map((i) => g.parts[i]);
+    if (g.tail.some(Boolean)) merged.userData.tailStart = order.filter((i) => !g.tail[i]).reduce((n, i) => n + g.geos[i].attributes.position.count, 0);
     const mesh = new THREE.Mesh(merged, g.mat);
     mesh.castShadow = g.cast; mesh.receiveShadow = true;
     root.add(mesh);

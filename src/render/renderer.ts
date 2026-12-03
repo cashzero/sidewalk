@@ -15,6 +15,7 @@ import { DOZER_RIPPER, vehicleGroundFrame } from '../sim/earthmoverGeometry.ts';
 import type { CityCar, PumpTruck } from '../sim/agents/trucks.ts';
 import type { Hoist } from '../sim/agents/hoist.ts';
 import { CameraRig } from './camera.ts';
+import { AutoPlay, subjectAt } from './autoplay.ts';
 import { Environment } from './environment.ts';
 import { TerrainView } from './terrainView.ts';
 import { BuildingView } from './buildingView.ts';
@@ -96,6 +97,8 @@ export class SceneRenderer {
   sun = new THREE.DirectionalLight(0xffffff, 3);
   hemi = new THREE.HemisphereLight(0xdfeeff, 0xc8a27a, 1.2);
   env = new Environment();
+  /** Autoplay: the camera going in close on what is under way, a scene at a time (docs/UI.md §5.7). */
+  autoplay = new AutoPlay();
   terrain = new TerrainView();
   buildings: BuildingView[] = [];
   stores = new StoreView();
@@ -146,6 +149,7 @@ export class SceneRenderer {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     (this.scene as any).environmentIntensity = 0.35;
     this.rig = new CameraRig(canvas);
+    this.rig.onPan = () => this.autoplay.stop(true);
     // lights
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(4096, 4096);
@@ -378,6 +382,7 @@ export class SceneRenderer {
     this.w = w;
     let tp = performance.now();
     const lap = (k: string) => { const n = performance.now(); this.partT[k] = n - tp; tp = n; };
+    this.autoplay.update(w, adt, this.rig, (id) => this.subjectPos(id));
     this.rig.update(dt);
     VIEW.mPerPx = (2 * this.rig.zoom) / Math.max(1, this.renderer.domElement.height);
     VIEW.w = this.renderer.domElement.width; VIEW.h = this.renderer.domElement.height;
@@ -498,4 +503,10 @@ export class SceneRenderer {
     return new THREE.Vector3(e.x, e.y, e.z);
   }
   hookPos(id: number): THREE.Vector3 | null { const v = this.views.get(id); return v?.model.hook?.() ?? null; }
+  /** Where the camera looks at an entity it shows: a crane's hook as drawn, otherwise the entity. */
+  subjectPos(id: number): THREE.Vector3 | null {
+    const e = this.w.ent(id);
+    if (e?.kind === 'towerCrane' && e.state === 'craneOp') { const p = subjectAt(e); return new THREE.Vector3(p.x, p.y, p.z); }
+    return e?.kind === 'mobileCrane' ? this.hookPos(id) ?? this.entityPos(id) : this.entityPos(id);
+  }
 }

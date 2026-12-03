@@ -264,6 +264,8 @@
 - 量測：`envprobe.ts` 環境 39 draw call、149,421 面（陰影 pass 141,151）；`renderbudget.mjs` 環境 149,505 / 200,000，主畫面合計 37.2 萬、陰影 pass 34.5 萬，全部 PASS。`environment-merge.test.ts` 的環境三角面門檻 146,000 → 156,000；最高鄰棟的上限 40 → 80 m（外圈西北角的辦公大樓 20 層、72 m）。
 - `coplanar.mjs`（6 遊戲小時）PASS：四個時刻都沒有共面重疊（先前 11:59 的工人軀幹重疊這次沒有出現）。
 
+隱藏周邊建物（2026-12-03，`docs/UI.md` 第 5.7 節）：街廓的零件和其他場景一起合併，不另外成網格，所以隱藏它們不靠 `visible`。`flattenBaked` 把 `userData.mergeTail` 節點下的零件排在每個合併網格的最後，記下開始的頂點 `geometry.userData.tailStart`；`showMergeTail` 用 `setDrawRange` 只畫前段（整個網格都是城區零件就設成不可見）。立面網格直接隱藏，公園與校園的樹排在行道樹實例的最後，減少 `count`。draw call 不增加（隱藏時只會變少），陰影 pass 跟著少畫。實測環境畫出的三角面 149,421 → 115,981；剩下最多的是行道樹（約 6.8 萬）。`environment-merge.test.ts` 檢查被隱藏的頂點都在工地外、draw call 不增加、開回來與原本完全相同。
+
 ### 階段 2：車輛機具（預估 343 → 約 70）
 
 - [ ] Blender 匯出時每台車改用單一調色盤材質（頂點色或調色盤貼圖），玻璃另計（E3）。

@@ -77,6 +77,8 @@ table.t td.n { text-align: right; }
 .roster .rd { grid-column: 1; font-size: 11.5px; opacity: 0.9; }
 .roster .rb { grid-column: 2; grid-row: 1 / span 2; align-self: center; white-space: nowrap; }
 .seg.wrap { flex-wrap: wrap; margin-bottom: 4px; }
+/* the four corner views laid out as on a map, north up */
+.seg.compass { display: inline-grid; grid-template-columns: repeat(2, auto); gap: 2px; }
 
 #hovertip { position: fixed; pointer-events: none; z-index: 30; background: rgba(20,24,30,0.9); border: 1px solid rgba(255,255,255,0.35); padding: 4px 8px; border-radius: 5px; font-size: 11.5px; line-height: 1.45; white-space: nowrap; display: none; }
 #hovertip .bad { color: #ff8a7a; }

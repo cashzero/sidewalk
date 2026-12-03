@@ -23,6 +23,7 @@ import { CRANE_TYPE_LABEL, PART, liftWeight, mobileRated, towerRated, type PartK
 import { CRANE_WAIT, TIE_DONE, jackTarget, needNow, nextNeed, opStatus } from '../sim/craneWorks.ts';
 import { GRID_MODES, CELL, LEG, MARK_COLOR, legendFor, pathOf, zoneAt, type GridMode, type LegKind, type MarkKind as PathMarkKind } from '../render/navOverlay.ts';
 import { MARK_KIND } from '../render/statusMarkers.ts';
+import { VIEWS, type ViewId } from '../render/camera.ts';
 import { WAIT_LABEL, LIFECYCLE, LIFECYCLE_LABEL, RENTABLE, COST_LABEL, COST_COLOR, EVENT_KIND, esc, money, pct, hm, dur } from './labels.ts';
 import { doing, whereIs, why, waiting, next, heldBy, lockRows, lockName, wpWhy, wpName, wpsOf, craneHold, liftWait } from './explain.ts';
 import { History } from './history.ts';
@@ -118,6 +119,7 @@ export class UI {
 
   constructor(root: HTMLElement, w: World, r: SceneRenderer, app: AppCtl) {
     this.root = root; this.w = w; this.r = r; this.app = app;
+    this.autoplayCaptions();
     root.innerHTML = `
       <header id="top">
         <div class="tl"><button class="ib" data-act="drawer" title="工地資訊與調派（I）">${svg('menu')}</button><button class="progchip" data-page="progress" id="progchip" title="施工進度"></button></div>
@@ -200,24 +202,38 @@ export class UI {
   setHidden(on: boolean) { this.hidden = on; this.root.classList.toggle('hidden', on); this.tip.style.display = 'none'; }
   /** Kept for `?observer=1`: the default screen is already the watching one, so this just hides the UI. */
   setObserver(on: boolean) { this.setHidden(on); }
-  private follow(id: number) { this.r.rig.follow = () => this.r.entityPos(id); this.toast('鏡頭跟隨中（拖曳畫面取消）'); }
+  private follow(id: number) { this.r.autoplay.stop(); this.r.rig.followHeight = 0.6; this.r.rig.follow = () => this.r.entityPos(id); this.toast('鏡頭跟隨中（拖曳畫面取消）'); }
   private followHook() {
     const tc = this.w.list.find((e) => e.kind === 'towerCrane');
-    if (tc) { this.r.rig.follow = () => this.r.hookPos(tc.id); this.r.rig.focus(tc.x, tc.z, 26); this.toast('跟隨塔吊吊掛作業'); }
+    if (tc) { this.r.autoplay.stop(); this.r.rig.followHeight = 0.6; this.r.rig.follow = () => this.r.hookPos(tc.id); this.r.rig.focus(tc.x, tc.z, 26); this.toast('跟隨塔吊吊掛作業'); }
+  }
+  /** Autoplay's captions: what is shown and what it is doing, in the toast. */
+  private autoplayCaptions() {
+    const ap = this.r.autoplay;
+    ap.onShot = (s) => {
+      if (s === 'wide') return this.toast('自動播放 · 全景');
+      if (s === 'idle') return this.toast('自動播放：目前沒有進行中的施工，停在全景');
+      const e = this.w.ent(s.id);
+      if (e) this.toast(`自動播放 · ${e.name}：${doing(this.w, e)}`);
+    };
+    ap.onStop = (byUser) => { if (byUser) this.toast('自動播放已停止（移動了鏡頭）'); this.refresh(); };
   }
   /** Select an entity and bring it into view. */
   private locate(id: number) {
     const p = this.r.entityPos(id);
+    this.r.autoplay.stop();
     if (p) this.r.rig.focus(p.x, p.z, Math.max(14, Math.min(this.r.rig.zoom, 24)));
     this.select({ type: 'entity', id });
   }
   private locateBuilding(id: string) {
     const b = this.w.bmap[id]; if (!b) return;
+    this.r.autoplay.stop();
     const r = b.rect; this.r.rig.focus((r.x0 + r.x1) / 2, (r.z0 + r.z1) / 2, 30);
     this.select({ type: 'building', id });
   }
   private locateZone(id: string) {
     const z = zoneById.get(id); if (!z) return;
+    this.r.autoplay.stop();
     this.r.rig.focus(z.pose.x, z.pose.z, 22);
     this.select({ type: 'zone', id });
   }
@@ -264,6 +280,7 @@ export class UI {
     else if (k === 'z') { o.zones = !o.zones; this.toast(o.zones ? '顯示區域（Z）' : '隱藏區域'); }
     else if (k === 'p') { o.path = !o.path; this.toast(o.path ? '顯示選取對象的路徑（P）' : '隱藏路徑'); }
     else if (k === 'm') { this.r.markers.on = !this.r.markers.on; this.toast(this.r.markers.on ? '顯示等待標示（M）' : '隱藏等待標示'); }
+    else if (k === 'r' && !e.ctrlKey && !e.metaKey) { this.r.rig.resetAngle(); this.toast('視角回到東南方（R）'); }
     else return;
     this.refresh();
   }
@@ -322,9 +339,16 @@ export class UI {
       // camera
       case 'followsel': if (this.sel?.type === 'entity') this.follow(this.sel.id); else this.toast('先點選一台機具或一位工人'); this.pop = ''; break;
       case 'hookcam': this.followHook(); this.pop = ''; break;
-      case 'orbit': r.rig.orbit = !r.rig.orbit; break;
-      case 'timelapse': { const on = this.app.speed < 64; this.app.setSpeed(on ? 64 : 1); r.rig.orbit = on; this.toast(on ? '縮時攝影：64× 並自動環繞' : '恢復 1×'); this.pop = ''; break; }
-      case 'home': r.rig.focus(2, 2, 62); r.rig.follow = null; this.pop = ''; break;
+      case 'autoplay': if (r.autoplay.on) { r.autoplay.stop(); this.toast('自動播放已停止'); } else r.autoplay.start(); break;
+      case 'timelapse': {
+        const on = this.app.speed < 64; this.app.setSpeed(on ? 64 : 1);
+        if (on) { r.autoplay.stop(); r.rig.follow = null; r.rig.focus(2, 2, 62); }
+        this.toast(on ? '縮時攝影：64× 看全景' : '恢復 1×'); this.pop = ''; break;
+      }
+      case 'home': r.autoplay.stop(); r.rig.focus(2, 2, 62); r.rig.follow = null; this.pop = ''; break;
+      case 'view': r.rig.setView(v as ViewId); break;
+      case 'resetview': r.rig.resetAngle(); break;
+      case 'city': r.env.setCityShown(!r.env.cityShown); break;
       case 'tilt': r.tiltOn = !r.tiltOn; break;
       case 'quality': r.setQuality(v as 'high' | 'medium' | 'low'); break;
       case 'unhide': this.setHidden(false); break;
@@ -375,7 +399,7 @@ export class UI {
     const ev = this.w.events[i]; if (!ev) return;
     if (ev.e && this.w.ent(ev.e) && !this.w.ent(ev.e)!.removed) this.locate(ev.e);
     else if (ev.b) this.locateBuilding(ev.b);
-    else if (ev.x !== undefined && ev.z !== undefined) this.r.rig.focus(ev.x, ev.z, 20);
+    else if (ev.x !== undefined && ev.z !== undefined) { this.r.autoplay.stop(); this.r.rig.focus(ev.x, ev.z, 20); }
   }
 
   // ------------------------------------------------------------------ periodic render
@@ -416,7 +440,7 @@ export class UI {
     const b = (act: string, icon: string, text: string, on: boolean, title: string, key = '', extra = '') =>
       `<button class="vb ${on ? 'on' : ''}" data-act="${act}" ${extra} title="${title}">${svg(icon)}<span>${text}</span>${key ? `<kbd>${key}</kbd>` : ''}</button>`;
     this.put('viewbar', [
-      b('pop', 'camera', '鏡頭', this.pop === 'camera', '鏡頭：跟隨、環繞、縮時、畫面', '', 'data-v="camera"'),
+      b('pop', 'camera', '鏡頭', this.pop === 'camera', '鏡頭：跟隨、自動播放、縮時、四個角落的視角、周邊建物、畫面', '', 'data-v="camera"'),
       '<span class="vsep"></span>',
       b('pop', 'floors', `樓層 ${cut}`, r.cutLevel < 99 || this.pop === 'floor', '樓層剖視：隱藏上方樓層（, . 或滾輪）', ', .', 'data-v="floor" data-wheel="floor"'),
       b('pop', 'grid', o.grid ? GRID_MODES[o.grid].label : '可通行', !!o.grid || this.pop === 'grid', '可通行網格：1 m 導航格依可否通行與原因上色（G）', 'G', 'data-v="grid"'),
@@ -432,12 +456,17 @@ export class UI {
     const r = this.r, o = r.overlay;
     let h = '';
     if (this.pop === 'camera') {
+      const view = r.rig.view;
       h = `<div class="pi ${this.sel?.type === 'entity' ? '' : 'dis'}" data-act="followsel">跟隨選取對象<kbd>F</kbd></div>
         <div class="pi" data-act="hookcam">跟隨塔吊吊掛</div>
-        <div class="pi" data-act="orbit">自動緩慢環繞<span class="switch ${r.rig.orbit ? 'on' : ''}"></span></div>
-        <div class="pi" data-act="timelapse">${this.app.speed >= 64 ? '停止縮時攝影' : '縮時攝影（64× 並環繞）'}</div>
+        <div class="pi" data-act="autoplay">自動播放<small>全景與正在施工的地方、機具輪流播放</small><span class="switch ${r.autoplay.on ? 'on' : ''}"></span></div>
+        <div class="pi" data-act="timelapse">${this.app.speed >= 64 ? '停止縮時攝影' : '縮時攝影（64× 全景）'}</div>
         <div class="pi" data-act="home">回到全景</div>
         <div class="psep"></div>
+        <div class="pi row"><span>從哪個角落看</span><span class="seg compass">${(['nw', 'ne', 'sw', 'se'] as const).map((id) => `<button data-act="view" data-v="${id}" class="${view === id ? 'on' : ''}" title="從${VIEWS.find((x) => x.id === id)!.label}角看工地">${VIEWS.find((x) => x.id === id)!.label}</button>`).join('')}</span></div>
+        <div class="pi ${view === 'se' ? 'dis' : ''}" data-act="resetview">重設角度<small>東南、俯角 35°</small><kbd>R</kbd></div>
+        <div class="psep"></div>
+        <div class="pi" data-act="city">周邊建物<span class="switch ${r.env.cityShown ? 'on' : ''}"></span></div>
         <div class="pi" data-act="tilt">微縮景深（移軸）<span class="switch ${r.tiltOn ? 'on' : ''}"></span></div>
         <div class="pi row"><span>畫質</span><span class="seg">${(['high', 'medium', 'low'] as const).map((q) => `<button data-act="quality" data-v="${q}" class="${r.quality === q ? 'on' : ''}">${{ high: '高', medium: '中', low: '低' }[q]}</button>`).join('')}</span></div>
         <div class="psep"></div><div class="pi" data-act="hideall">隱藏全部介面<kbd>H</kbd></div>`;

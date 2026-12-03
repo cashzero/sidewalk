@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { M, mat, box, cyl, PAL, TEX, bakeGrime, merge, tint, flattenBaked } from './kit.ts';
+import { M, mat, box, cyl, PAL, TEX, bakeGrime, merge, tint, flattenBaked, showMergeTail } from './kit.ts';
 import { facadeGeometry, facadeMaterial } from './facade.ts';
 import { CityBuilder } from './city.ts';
 import { CITY_BLOCKS, CITY_EDGE, CITY_PLAN, CITY_STREETS_X, CITY_STREETS_Z, CITY_STREET_HALF, PROPS, GATE_TILES, tileCx, tileCz, type PropDef } from '../sim/layout.ts';
@@ -169,9 +169,28 @@ export class Environment {
 
   /** What the neighbourhood's builder left for the street furniture: park and school trees, driveways to keep clear. */
   private city?: CityBuilder;
+  private facades?: THREE.Mesh;
+  /** Street trees' canopies, the trees of the parks and school grounds last: [street trees, all]. */
+  private canopy?: THREE.InstancedMesh;
+  private canopyCount: [number, number] = [0, 0];
+  /** Whether the contents of the blocks round the site are drawn (`setCityShown`). */
+  cityShown = true;
+  /**
+   * Draw or leave out the contents of the blocks round the site: buildings, parks, the school, car parks and their
+   * trees. The streets stay, with their trees, lamps and lights. Their parts are merged with the rest of the scenery
+   * (no draw calls of their own), as its last parts, so this only shortens the draw (`showMergeTail`).
+   */
+  setCityShown(on: boolean) {
+    this.cityShown = on;
+    showMergeTail(this.group, on);
+    if (this.facades) this.facades.visible = on;
+    if (this.city) this.city.group.visible = on; // anything of it left unmerged
+    if (this.canopy) this.canopy.count = this.canopyCount[on ? 1 : 0];
+  }
   private cityBuildings() {
     const city = new CityBuilder();
     city.build(CITY_BLOCKS, CITY_PLAN);
+    city.group.userData.mergeTail = true;
     this.group.add(city.group);
     const fm = facadeMaterial();
     this.nightMats.push({ m: fm, k: 1.3 });
@@ -179,7 +198,7 @@ export class Environment {
     facades.name = 'city-facades'; // named: stays out of the per-class merge
     facades.castShadow = true; facades.receiveShadow = true;
     this.group.add(facades);
-    this.city = city;
+    this.city = city; this.facades = facades;
   }
 
   private streetFurniture() {
@@ -207,7 +226,8 @@ export class Environment {
     // none on a driveway or in front of a gateway; then the trees of the parks and the school grounds
     const keepOut = this.city?.keepOut ?? [];
     const free = ([x, z]: [number, number]) => !keepOut.some((r) => x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1);
-    filtered.splice(0, filtered.length, ...filtered.filter(free), ...(this.city?.trees ?? []));
+    const street = filtered.filter(free);
+    filtered.splice(0, filtered.length, ...street, ...(this.city?.trees ?? []));
     // canopies are instanced (one colour per tree); trunks and lamp posts are plain static parts and end up in the
     // merged scenery, where they cost no draw call of their own
     const trunkM = mat({ color: 0x6b4f3a, rough: 0.9 });
@@ -220,10 +240,12 @@ export class Environment {
       canopy.setColorAt(i, col.setHSL(0.25 + hash2(i, 5) * 0.06, 0.38, 0.36 + hash2(i, 6) * 0.1));
       const trunk = new THREE.Mesh(trunkG, trunkM);
       trunk.position.set(x, 0.1, z); trunk.rotation.y = yaw; trunk.scale.setScalar(s); trunk.castShadow = true;
+      trunk.userData.mergeTail = i >= street.length; // a park's or the school's: hidden with the blocks
       this.group.add(trunk);
     });
     canopy.castShadow = true; canopy.receiveShadow = true;
     this.group.add(canopy);
+    this.canopy = canopy; this.canopyCount = [street.length, filtered.length];
     // street lamps 20 cm outside both edges of every street, the arm out over it: every 24 m on the site's side, the
     // far side staggered by 12 m; none at a junction, nor at the site gate's driveway
     const lampPos: [number, number, number][] = [];

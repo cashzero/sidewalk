@@ -20,8 +20,8 @@ test('scenery budget: draw calls and triangles of the environment', () => {
   assert.ok(s.draws <= 42, `environment draw calls ${s.draws} (ceiling 42)`);
   assert.ok(s.shadow <= 35, `environment shadow casters ${s.shadow} (ceiling 35)`);
   // 100,718 after the merge; 143,922 with the outer ring of the city (2026-12-03: 72 more buildings, 160 more trees,
-  // 12 more junctions); about 150,000 with the neighbourhood's row houses, shops, parks, school, police and fire
-  // stations and temple (docs/SCENE.md section 7), inside the scenery's 200,000 of docs/RENDER.md
+  // 12 more junctions); about 150,000 with the neighbourhood's row houses, shops, supermarket, parks, school, police
+  // and fire stations (docs/SCENE.md section 7), inside the scenery's 200,000 of docs/RENDER.md
   assert.ok(s.tris <= 156_000, `environment triangles ${s.tris} (ceiling 156,000)`);
   assert.ok(s.materials <= 40, `environment materials ${s.materials} (ceiling 40)`);
   assert.equal(s.rows.filter((r) => r.draws > 1).length, 0, 'no multi-material mesh is left (one draw call per group)');
@@ -188,4 +188,44 @@ test('the scenery has one facade mesh, lit at night through the night materials'
   let top = 0; for (let i = 0; i < pos.count; i++) top = Math.max(top, pos.getY(i));
   // the office towers in the far corner are the tallest: 20 storeys of 3.6 m
   assert.ok(top > 9 && top < 80, `tallest neighbour ${top} m`);
+});
+
+test('the blocks round the site can be hidden: the streets stay, no draw call is added, and they come back', () => {
+  const env = buildEnvironment();
+  const meshes: THREE.Mesh[] = [];
+  env.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh); });
+  // what is drawn: meshes and triangles (the draw range of a merged mesh, the instance count of an instanced one)
+  const drawn = () => {
+    let draws = 0, tris = 0;
+    for (const m of meshes) {
+      if (!m.visible || !m.parent?.visible && m.parent !== env.group) continue;
+      const g = m.geometry, n = Math.min(g.drawRange.count, g.index ? g.index.count : g.attributes.position.count) / 3;
+      const inst = (m as THREE.InstancedMesh).isInstancedMesh ? (m as THREE.InstancedMesh).count : 1;
+      if (n > 0 && inst > 0) { draws++; tris += n * inst; }
+    }
+    return { draws, tris };
+  };
+  const all = drawn();
+  // the parts left out are all outside the site and its streets' near kerbs: nothing on the site is tagged
+  const tailed = meshes.filter((m) => m.geometry.userData.tailStart !== undefined);
+  assert.ok(tailed.length >= 4, `merged meshes with neighbourhood parts: ${tailed.length}`);
+  for (const m of tailed) {
+    const pos = m.geometry.attributes.position, start = m.geometry.userData.tailStart as number;
+    for (let i = start; i < pos.count; i++) {
+      const x = pos.getX(i), z = pos.getZ(i);
+      assert.ok(Math.abs(x) > 69 || Math.abs(z) > 49, `a hidden vertex at (${x.toFixed(1)}, ${z.toFixed(1)}) is on the site`);
+    }
+  }
+  assert.equal(env.cityShown, true);
+  env.setCityShown(false);
+  const none = drawn();
+  assert.equal(env.cityShown, false);
+  assert.equal((env.group.getObjectByName('city-facades') as THREE.Mesh).visible, false, 'facades hidden');
+  assert.ok(none.draws <= all.draws, `draw calls ${all.draws} -> ${none.draws}`);
+  // 149,421 -> 115,981 (2026-12-03): the blocks' contents are about 33,000 triangles; most of what stays is the
+  // street trees (about 68,000), with the roads, kerbs, lamps and the site itself
+  assert.ok(all.tris - none.tris > 25_000, `triangles drawn ${all.tris} -> ${none.tris}`);
+  assert.ok(none.tris > 80_000, `triangles left: ${none.tris}`);
+  env.setCityShown(true);
+  assert.deepEqual(drawn(), all, 'shown again, exactly as before');
 });
