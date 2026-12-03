@@ -1,8 +1,9 @@
-# AGENTS.md — 自主工地沙盒
+# AGENTS.md — 看工地 Sidewalk
 
-給在此專案工作的 AI 代理與開發者的規範。專案說明、操作方式與架構總覽見 `README.md`；本檔記錄**必須遵守的原則**與工作方式。
+給在此專案工作的 AI 代理與開發者的規範。用途與操作方式見 `README.md`；建置、測試、效能與架構總覽見 `docs/DEVELOPMENT.md`；本檔記錄**必須遵守的原則**與工作方式。
 
 相關文件：
+- `docs/DEVELOPMENT.md`：建置與網址參數、時間尺度、測試架構與診斷工具、TODO、效能實測與量測工具、架構總覽（原 README 的技術內容）。
 - `docs/ANIMATION.md`：每台機具與每種工人動作的動畫清單、完成度評分與 TODO（修改動畫時同步更新；門檻檢查為 `tools/test/renderbudget.mjs`）。
 - `docs/VEHICLE_MODELS.md`：以 Blender 重做高品質車輛模型的計畫與 TODO。
 - `docs/TRAFFIC.md`：土方車輛動線的目標原則（只在等候地點等、先預約再出發、坑口叫車、一位一主、作業不壓車道）、現行的通道與排隊規則、量測工具 `tools/test/haulprobe.ts` 的基準數字，以及各待處理問題的根因與建議修法。
@@ -96,4 +97,4 @@ node --experimental-strip-types tools/test/boomcheck.ts 400 green   # 布料桿/
 - 畫面驗證用真實 GPU 截圖（WSLg）：
   `GPU=1 node tools/shot.mjs "?hour=10&notilt=1" out.png 5000 1200 800 "__cstr.renderer.rig.focus(x,z,zoom)"`
   截圖後實際看圖確認，不要只看數字。
-- 診斷工具在 `tools/test/`：`explore.ts`、`diag.ts`、`lockprof.ts`、`matflow.ts`、`routes.ts`、`divergence.ts` 等，用途見 README「測試架構」。
+- 診斷工具在 `tools/test/`：`explore.ts`、`diag.ts`、`lockprof.ts`、`matflow.ts`、`routes.ts`、`divergence.ts` 等，用途見 `docs/DEVELOPMENT.md`「測試架構」。
