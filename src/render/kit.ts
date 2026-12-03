@@ -26,6 +26,7 @@ function canvasTex(key: string, size: number, draw: (g: CanvasRenderingContext2D
   const g = c.getContext('2d')!;
   draw(g, size);
   const t = new THREE.CanvasTexture(c);
+  t.name = key;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(repeat, repeat);
   t.anisotropy = 8;
@@ -190,27 +191,6 @@ export const TEX = {
   metal: () => canvasTex('metal', 128, (g, s) => noiseFill(g, s, 0.95, 0.1, 6, 71), true),
 };
 
-/** Facade texture for neighbourhood buildings (window grid, emissive variant). */
-export function facadeTextures(seed: number, cols: number, rows: number, style: number): { map: THREE.Texture; emissive: THREE.Texture } {
-  const key = `fac${seed}_${cols}_${rows}_${style}`;
-  const draw = (lit: boolean) => (g: CanvasRenderingContext2D, s: number) => {
-    const wall = ['#d9d2c5', '#c7c9cc', '#e3dccd', '#b9bcc0', '#d6c3a8', '#a9b3bb'][style % 6];
-    g.fillStyle = lit ? '#000' : wall; g.fillRect(0, 0, s, s);
-    if (!lit) { g.globalAlpha = 0.25; noiseFill(g, s, 0.9, 0.2, 3, seed); g.globalAlpha = 1; g.fillStyle = wall; g.globalAlpha = 0.75; g.fillRect(0, 0, s, s); g.globalAlpha = 1; }
-    const cw = s / cols, rh = s / rows;
-    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-      const x = c * cw, y = r * rh;
-      const on = hash2(c + seed, r, 3) > 0.58;
-      if (lit) { if (on) { g.fillStyle = hash2(c, r, seed) > 0.5 ? '#ffd9a0' : '#fff0d0'; g.fillRect(x + cw * 0.18, y + rh * 0.22, cw * 0.64, rh * 0.56); } continue; }
-      g.fillStyle = 'rgba(40,46,54,0.92)'; g.fillRect(x + cw * 0.16, y + rh * 0.2, cw * 0.68, rh * 0.6);
-      g.fillStyle = 'rgba(160,190,215,0.35)'; g.fillRect(x + cw * 0.18, y + rh * 0.22, cw * 0.3, rh * 0.25);
-      g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(x + cw * 0.12, y + rh * 0.8, cw * 0.76, rh * 0.05);
-      if (style % 3 === 0) { g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(x, y + rh * 0.86, cw, rh * 0.06); }
-    }
-  };
-  return { map: canvasTex(key, 256, draw(false)), emissive: canvasTex(key + 'L', 256, draw(true)) };
-}
-
 // ------------------------------------------------------------------ materials
 type MatOpts = { color: number; rough?: number; metal?: number; map?: THREE.Texture | null; vc?: boolean; emissive?: number; ei?: number; transparent?: boolean; opacity?: number; side?: THREE.Side };
 export function mat(o: MatOpts) {
@@ -370,9 +350,18 @@ export function boxBetween(a: THREE.Vector3, b: THREE.Vector3, s: number): THREE
   g.translate(a.x, a.y, a.z);
   return g;
 }
-export function merge(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  const norm = geos.map((g) => { const n = g.index ? g.toNonIndexed() : g; for (const k of Object.keys(n.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') n.deleteAttribute(k); if (!n.attributes.uv) n.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n.attributes.position.count * 2), 2)); return n; });
+export function merge(geos: THREE.BufferGeometry[], keepColor = false): THREE.BufferGeometry {
+  const norm = geos.map((g) => { const n = g.index ? g.toNonIndexed() : g; for (const k of Object.keys(n.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv' && !(keepColor && k === 'color')) n.deleteAttribute(k); if (!n.attributes.uv) n.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n.attributes.position.count * 2), 2)); return n; });
   return mergeGeometries(norm, false)!;
+}
+/**
+ * Give every vertex of a geometry one colour (in place; returns it). For parts that differ only in colour and are
+ * merged into one mesh with a white vertex-coloured material: `merge(parts.map(...tint), true)`.
+ */
+export function tint(g: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const c = new THREE.Color(hex), n = g.attributes.position.count, col = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
+  return g.setAttribute('color', new THREE.BufferAttribute(col, 3));
 }
 /** Extruded profile in the YZ plane (x = thickness), e.g. buckets, dump bodies. */
 export function profileGeo(pts: [number, number][], width: number, bevel = 0.03): THREE.BufferGeometry {
@@ -472,14 +461,7 @@ function mergeInto(node: THREE.Object3D, items: { geo: THREE.BufferGeometry; mat
   for (const it of items) { let g = by.get(it.mat); if (!g) { g = { geos: [], cast: false }; by.set(it.mat, g); } g.geos.push(it.geo); g.cast ||= it.cast; }
   for (const [mt, g] of by) {
     const vc = !!(mt as any).vertexColors;
-    const norm = g.geos.map((x) => {
-      const n = x.index ? x.toNonIndexed() : x;
-      for (const k of Object.keys(n.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv' && !(k === 'color' && vc)) n.deleteAttribute(k);
-      if (!n.attributes.normal) n.computeVertexNormals();
-      if (!n.attributes.uv) n.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n.attributes.position.count * 2), 2));
-      if (vc && !n.attributes.color) n.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n.attributes.position.count * 3).fill(1), 3));
-      return n;
-    });
+    const norm = g.geos.map((x) => plainGeo(x, vc));
     const merged = norm.length === 1 ? norm[0] : mergeGeometries(norm, false);
     if (!merged) continue;
     const mesh = new THREE.Mesh(merged, mt);
@@ -545,5 +527,112 @@ export function flattenStatic(root: THREE.Object3D) {
   const prune = (node: THREE.Object3D) => { for (const c of [...node.children]) { prune(c); if (c.type === 'Group' && c.children.length === 0 && !c.userData.dyn) c.parent?.remove(c); } };
   prune(root);
   mergeInto(root, items);
+  return root;
+}
+
+// ------------------------------------------------------------------ static scenery: colour baked into the vertices
+/**
+ * Surface classes of baked scenery. Parts that differ only in colour share one white vertex-coloured material; what
+ * is left to tell materials apart is how shiny they are, which is rounded to two levels of roughness and two of
+ * metalness. (Hundreds of `mat({ color })` that differ only in colour otherwise cost one draw call each.)
+ */
+export const bakeRough = (r: number) => (r < 0.75 ? 0.5 : 0.9);
+export const bakeMetal = (m: number) => (m < 0.35 ? 0 : 0.6);
+const bakedMats = new Map<string, THREE.MeshStandardMaterial>();
+/** Whether a material is nothing but colour, roughness, metalness, an optional colour map and a side. */
+function bakeable(m: THREE.Material): m is THREE.MeshStandardMaterial {
+  const s = m as THREE.MeshStandardMaterial;
+  return !!s.isMeshStandardMaterial && s.emissive.getHex() === 0 && !s.emissiveMap && !s.transparent && s.opacity === 1 && s.envMapIntensity === 1
+    && !s.normalMap && !s.roughnessMap && !s.metalnessMap && !s.alphaMap && !s.aoMap && !s.userData.noBake;
+}
+/** The shared material of a bakeable material's class (a back-sided one is drawn front-sided: `bakedGeo` turns it over). */
+function bakedMaterial(s: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+  const rough = bakeRough(s.roughness), metal = bakeMetal(s.metalness), side = s.side === THREE.DoubleSide ? THREE.DoubleSide : THREE.FrontSide;
+  const k = `${rough}|${metal}|${s.map?.uuid ?? ''}|${side}`;
+  let m = bakedMats.get(k);
+  if (!m) { m = mat({ color: 0xffffff, rough, metal, map: s.map, vc: true, side }); bakedMats.set(k, m); }
+  return m;
+}
+/** Position, normal and uv (and colour when the material reads it) of a part, non-indexed, ready to merge. */
+function plainGeo(x: THREE.BufferGeometry, vc: boolean): THREE.BufferGeometry {
+  const n = x.index ? x.toNonIndexed() : x;
+  for (const k of Object.keys(n.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv' && !(k === 'color' && vc)) n.deleteAttribute(k);
+  if (!n.attributes.normal) n.computeVertexNormals();
+  if (!n.attributes.uv) n.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n.attributes.position.count * 2), 2));
+  if (vc && !n.attributes.color) n.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n.attributes.position.count * 3).fill(1), 3));
+  return n;
+}
+/**
+ * A part's geometry with its material's colour multiplied into the vertex colours (on top of baked grime, if the
+ * material read vertex colours). The diffuse term is kept exact when the metalness is rounded: diffuse light is
+ * colour × (1 − metalness), so the colour takes up the difference. A back-sided part is turned over (winding and
+ * normals), which draws the same faces with the same lighting from a front-sided material.
+ */
+function bakedGeo(src: THREE.BufferGeometry, s: THREE.MeshStandardMaterial): THREE.BufferGeometry {
+  const g = plainGeo(src, s.vertexColors);
+  const n = g.attributes.position.count, old = s.vertexColors ? g.attributes.color : undefined, col = new Float32Array(n * 3);
+  const k = (1 - s.metalness) / (1 - bakeMetal(s.metalness));
+  const r = s.color.r * k, gr = s.color.g * k, b = s.color.b * k;
+  for (let i = 0; i < n; i++) {
+    col[i * 3] = r * (old ? old.getX(i) : 1); col[i * 3 + 1] = gr * (old ? old.getY(i) : 1); col[i * 3 + 2] = b * (old ? old.getZ(i) : 1);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  if (s.side === THREE.BackSide) {
+    for (const a of Object.values(g.attributes)) {
+      const arr = a.array, sz = a.itemSize;
+      for (let i = 0; i + 2 < n; i += 3) for (let q = 0; q < sz; q++) { const t = arr[(i + 1) * sz + q]; arr[(i + 1) * sz + q] = arr[(i + 2) * sz + q]; arr[(i + 2) * sz + q] = t; }
+    }
+    const nm = g.attributes.normal.array;
+    for (let i = 0; i < nm.length; i++) nm[i] = -nm[i];
+  }
+  return g;
+}
+/**
+ * `flattenStatic` for scenery: flatten a static subtree into its root's space, bake every plain material's colour into
+ * vertex colours and merge by surface class (see `bakeRough`), so the draw calls no longer grow with the number of
+ * colours. Materials that are more than a colour (emissive, transparent, glass, custom shaders) are merged per
+ * material as before. Parts that cast a shadow and parts that do not are kept in separate meshes. Named meshes,
+ * instanced meshes, anything flagged `userData.dyn` or `noFreeze`, lights and joints keep their identity.
+ *
+ * Each merged geometry lists what it was merged from in `userData.parts` (triangles and original colour of every
+ * part, in order): the z-fighting audit (tools/test/coplanar-audit.mjs) compares triangles of different colours, and
+ * inside a merged mesh that is no longer a matter of comparing materials.
+ */
+export function flattenBaked(root: THREE.Object3D) {
+  root.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const by = new Map<string, { geos: THREE.BufferGeometry[]; parts: { tris: number; col: string }[]; mat: THREE.Material; cast: boolean }>();
+  const kill: THREE.Object3D[] = [];
+  const walk = (node: THREE.Object3D) => {
+    for (const c of [...node.children]) {
+      if (c.userData.dyn || c.userData.noFreeze) continue;
+      if (mergeable(c)) {
+        const geo = c.geometry.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, c.matrixWorld));
+        const src = c.material as THREE.Material, own = dedupeMaterial(src);
+        const baked = bakeable(src);
+        const m = baked ? bakedMaterial(src) : own;
+        const k = m.uuid + (c.castShadow ? '|cast' : '');
+        let g = by.get(k);
+        if (!g) { g = { geos: [], parts: [], mat: m, cast: c.castShadow }; by.set(k, g); }
+        const part = baked ? bakedGeo(geo, src) : plainGeo(geo, !!(src as THREE.MeshStandardMaterial).vertexColors);
+        const pc = (own as THREE.MeshStandardMaterial).color;
+        g.geos.push(part);
+        g.parts.push({ tris: part.attributes.position.count / 3, col: `${own.uuid}:${pc ? [pc.r, pc.g, pc.b].map((v) => v.toFixed(2)).join(',') : ''}` });
+        kill.push(c);
+      } else if (!(c as THREE.Mesh).isMesh) walk(c);
+    }
+  };
+  walk(root);
+  for (const k of kill) k.parent?.remove(k);
+  const prune = (node: THREE.Object3D) => { for (const c of [...node.children]) { prune(c); if (c.type === 'Group' && c.children.length === 0 && !c.userData.dyn) c.parent?.remove(c); } };
+  prune(root);
+  for (const g of by.values()) {
+    const merged = g.geos.length === 1 ? g.geos[0] : mergeGeometries(g.geos, false);
+    if (!merged) continue;
+    merged.userData.parts = g.parts;
+    const mesh = new THREE.Mesh(merged, g.mat);
+    mesh.castShadow = g.cast; mesh.receiveShadow = true;
+    root.add(mesh);
+  }
   return root;
 }

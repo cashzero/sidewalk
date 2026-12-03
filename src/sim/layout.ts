@@ -358,8 +358,81 @@ export function staticBlockers(): Blocker[] {
 
 // ---------------------------------------------------------------- Neighbourhood (render only)
 export interface CityBlock { x0: number; z0: number; x1: number; z1: number }
+/**
+ * Centre lines of the city streets (10 m carriageways): the two streets round the site (x = ±74, z = ±54, the ones
+ * vehicles drive on, inside MAP) and the outer ring one block further out (x = ±110, z = ±90), whose crossings with
+ * them are the map-edge junctions the off-site vehicles come in at.
+ */
+export const CITY_STREETS_X = [-110, -74, 74, 110];
+export const CITY_STREETS_Z = [-90, -54, 54, 90];
+/** Half width of a street's carriageway, and the 1 m verge between it and the kerb of a block. */
+export const CITY_STREET_HALF = 5;
+const CITY_VERGE = 1;
+/** Outer edge of the neighbourhood: every street runs out to it and the blocks of the outer ring end at it. */
+export const CITY_EDGE = { x: 164, z: 144 };
+/** The spans between the streets (and the edge) along one axis: the blocks' extent on it. */
+const citySpans = (streets: number[], edge: number) => {
+  const cuts = [-edge, ...streets.flatMap((c) => [c - CITY_STREET_HALF - CITY_VERGE, c + CITY_STREET_HALF + CITY_VERGE]), edge];
+  return Array.from({ length: cuts.length / 2 }, (_, k) => [cuts[2 * k], cuts[2 * k + 1]] as const);
+};
+const OUTER_RING: CityBlock[] = (() => {
+  const xs = citySpans(CITY_STREETS_X, CITY_EDGE.x), zs = citySpans(CITY_STREETS_Z, CITY_EDGE.z);
+  const out: CityBlock[] = [];
+  zs.forEach(([z0, z1], j) => xs.forEach(([x0, x1], i) => {
+    if (i === 0 || i === xs.length - 1 || j === 0 || j === zs.length - 1) out.push({ x0, z0, x1, z1 });
+  }));
+  return out;
+})();
+/** The blocks round the site, then the outer ring (in that order: the buildings' heights and styles follow it). */
 export const CITY_BLOCKS: CityBlock[] = [
   { x0: -104, z0: -84, x1: -80, z1: -60 }, { x0: -68, z0: -84, x1: 68, z1: -60 }, { x0: 80, z0: -84, x1: 104, z1: -60 },
   { x0: -104, z0: -48, x1: -80, z1: 48 }, { x0: 80, z0: -48, x1: 104, z1: 48 },
   { x0: -104, z0: 60, x1: -80, z1: 84 }, { x0: -68, z0: 60, x1: 68, z1: 84 }, { x0: 80, z0: 60, x1: 104, z1: 84 },
+  ...OUTER_RING,
+];
+/** Whether a block of CITY_BLOCKS is in the outer ring. */
+export const isOuterBlock = (b: CityBlock) => OUTER_RING.includes(b);
+
+/** A side of a block or a lot: its west (x0), east (x1), north (z0) or south (z1) edge. */
+export type CitySide = 'x0' | 'x1' | 'z0' | 'z1';
+export type CityUse = 'apartments' | 'rowHouses' | 'cornerShop' | 'supermarket' | 'offices' | 'park' | 'parking' | 'school' | 'police' | 'fire';
+/**
+ * One stretch of a block, along its long side (x when the block is at least as wide as it is deep): `len` metres of
+ * the block inside its 3.5 m pavement (the last part takes what is left), `floors` the range of storeys, `front` the
+ * street the row houses' arcades, the shops or the main door face, `shops` shopfronts on the apartments' street faces.
+ */
+export interface CityPart { use: CityUse; len?: number; floors?: [number, number]; front?: CitySide; shops?: boolean }
+/**
+ * What each block of CITY_BLOCKS holds (same order), as laid out in docs/SCENE.md section 7: low row houses, a car
+ * park and parks on the south and east, where the default camera looks across them at the site; taller buildings,
+ * the offices and the school to the north and west and in the outer ring.
+ */
+export const CITY_PLAN: CityPart[][] = [
+  // the blocks round the site
+  [{ use: 'apartments', floors: [9, 12], shops: true }],
+  [{ use: 'cornerShop', len: 9 }, { use: 'rowHouses', len: 48, floors: [4, 6], front: 'z1' }, { use: 'apartments', len: 22, floors: [8, 11], shops: true },
+    { use: 'rowHouses', floors: [4, 6], front: 'z1' }, { use: 'cornerShop', len: 9 }],
+  [{ use: 'cornerShop', len: 9 }, { use: 'rowHouses', floors: [3, 5], front: 'z1' }],
+  [{ use: 'cornerShop', len: 9 }, { use: 'rowHouses', len: 36, floors: [4, 6], front: 'x1' }, { use: 'apartments', floors: [7, 10], shops: true }],
+  [{ use: 'rowHouses', len: 40, floors: [3, 4], front: 'x0' }, { use: 'parking' }],
+  [{ use: 'apartments', floors: [5, 7], shops: true }],
+  [{ use: 'cornerShop', len: 9 }, { use: 'rowHouses', len: 74, floors: [3, 4], front: 'z0' }, { use: 'park' }],
+  [{ use: 'park' }],
+  // the outer ring
+  [{ use: 'offices', floors: [16, 20] }],
+  [{ use: 'apartments', floors: [8, 12] }],
+  [{ use: 'school', front: 'z1' }],
+  [{ use: 'apartments', floors: [6, 10] }],
+  [{ use: 'apartments', floors: [5, 11] }],
+  [{ use: 'offices', len: 22, floors: [14, 18] }, { use: 'apartments', floors: [6, 9] }],
+  [{ use: 'apartments', floors: [4, 8], shops: true }],
+  [{ use: 'apartments', len: 30, floors: [6, 10] }, { use: 'police', len: 26, floors: [3, 3], front: 'x1' }, { use: 'apartments', floors: [5, 9] }],
+  [{ use: 'apartments', len: 30, floors: [5, 9] }, { use: 'fire', len: 28, floors: [3, 3], front: 'x0' }, { use: 'rowHouses', floors: [3, 5], front: 'x0' }],
+  [{ use: 'apartments', floors: [5, 9] }],
+  [{ use: 'rowHouses', floors: [3, 5], front: 'z0' }],
+  [{ use: 'apartments', floors: [4, 9] }],
+  [{ use: 'apartments', floors: [4, 8] }],
+  [{ use: 'cornerShop', len: 9 }, { use: 'rowHouses', len: 60, floors: [3, 5], front: 'z0' }, { use: 'apartments', floors: [4, 8] }],
+  [{ use: 'parking', len: 18, front: 'z0' }, { use: 'supermarket', front: 'z0' }],
+  [{ use: 'apartments', floors: [3, 6] }],
 ];

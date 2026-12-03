@@ -47,13 +47,14 @@ npm run commands         # 沙盒操作快速煙霧測試
 | `tools/test/loadpath.mjs`、`pickcheck.mjs`（`npm run test:browser`，需開發伺服器） | 瀏覽器中 存檔 → 讀檔 → 新工地 後輸入只處理一次；游標靠近工人（12 px 內）時有高亮與名稱提示、點擊選中正確的人 |
 | `tools/test/flicker.mjs`（`npm run test:browser` 的一部分，需 GPU） | 暫停模擬、固定鏡頭，四個視角各連續 8 幀必須逐像素一致（只抓每幀變化的雜訊；z-fighting 在鏡頭不動時是穩定的，這裡看不到） |
 | `tools/test/renderbudget.mjs`（`npm run test:browser` 的一部分，無頭） | 渲染預算：各子系統與每台車的 draw call、陰影 pass、材質數、shader program 數不得超過門檻（門檻只降不升，見 `docs/RENDER.md`）；three 的陰影 PCF 雜訊修補與 N8AO 雜訊修補必須仍然生效 |
-| `tools/test/coplanar.mjs`（`npm run test:browser` 的一部分，無頭） | z-fighting 檢查：掃描整個場景所有網格的三角形，找出朝向相同、在同一平面（1 mm 內）且實際重疊的面（不同物件或不同顏色），每 2 遊戲小時檢查一次；必須 PASS |
+| `tools/test/coplanar.mjs`（`npm run test:browser` 的一部分，無頭） | z-fighting 檢查：掃描整個場景所有網格的三角形，找出朝向相同、在同一平面（1 mm 內）且實際重疊的面（不同物件或不同顏色），每 2 遊戲小時檢查一次；必須 PASS。檢查本身在 `coplanar-audit.mjs`，Node 測試也能直接呼叫；合併過的網格以 `geometry.userData.parts` 分辨原本的每一件 |
+| `environment-merge.test.ts` | 環境合併（`docs/RENDER.md` 階段 1）：環境的 draw call、陰影、三角面與材質門檻；頂點色齊全；環境內沒有共面；烘色前後漫射色相等；城市立面網格與 shader 修補的插入點 |
 | `tools/test/panflicker.mjs`（量測，需 GPU） | 鏡頭移動造成的閃爍：`MODE=pan` 整數像素平移後與位移後的首幀比對、`MODE=zoom` 微量縮放比對畫面中央、`MODE=sun` 鏡頭不動只推進太陽角度 |
 | `tools/test/boomcheck.ts`（量測） | 泵浦車布料桿、移動式吊車吊臂與吊物是否穿過已施工結構，依階段統計穿模秒數 |
 
 `run()` 每一步檢查：任務生命週期不倒退、任務與執行者雙向一致、庫存不為負、工作包依相依順序、完成的工作包每個構件都有旗標、整體進度不倒退；並偵測死鎖（排隊等候的鎖持有者長時間不變、或行進中卻不動）。
 
-診斷工具（`tools/test/`）：`explore.ts`（逐日進度/阻塞/等待）、`diag.ts`（卡住的機具在等什麼鎖、被誰擋）、`lockprof.ts`（鎖持有時間分解）、`matflow.ts`（材料流向快照）、`routes.ts`（失敗的路徑規劃）、`divergence.ts`（存讀檔第一個分歧欄位）、`trace.ts` / `pitcheck.ts` / `mccheck.ts`、`liftprobe.ts`（各吊車的吊次、忙碌率，以及移動式吊車的吊運塔吊是否也吊得到；見 `docs/TOWER_CRANE.md`）。
+診斷工具（`tools/test/`）：`explore.ts`（逐日進度/阻塞/等待）、`diag.ts`（卡住的機具在等什麼鎖、被誰擋）、`lockprof.ts`（鎖持有時間分解）、`matflow.ts`（材料流向快照）、`routes.ts`（失敗的路徑規劃）、`divergence.ts`（存讀檔第一個分歧欄位）、`trace.ts` / `pitcheck.ts` / `mccheck.ts`、`liftprobe.ts`（各吊車的吊次、忙碌率，以及移動式吊車的吊運塔吊是否也吊得到；見 `docs/TOWER_CRANE.md`）、`envprobe.ts`（不開瀏覽器，列出環境每個網格的 draw call、三角面與材質；見 `docs/RENDER.md`）。
 
 
 ## TODO
@@ -84,6 +85,7 @@ WSLg 的轉譯層每次 draw call 成本約為原生的 5–10 倍，建議在 W
 
 ```bash
 GPU=1 node tools/shot.mjs "?q=high" out.png 6000 1600 900   # WSLg 真實 GPU（畫面外視窗）
+# 輸出的 renderer 若是 llvmpipe，表示 Mesa 沒選到 d3d12（非互動式 shell 不會讀 ~/.bashrc）：前面加 GALLIUM_DRIVER=d3d12
 node tools/winperf.mjs 'C:\Users\<你>\AppData\Local\Temp\cstr-edge-perf' '?q=high,?q=low' 1600 900   # Windows Edge（暫存設定檔，量完自動關閉）
 UNLIMITED=1 node tools/winperf.mjs '<同上>' '?q=high,?q=low' 1600 900   # 解除 60 Hz 上限，看真正的餘裕
 node tools/test/renderbudget.mjs --json                        # 各子系統 draw call、陰影、材質數與預算（docs/RENDER.md）

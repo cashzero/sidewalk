@@ -1,7 +1,9 @@
 import * as THREE from 'three';
-import { M, mat, box, cyl, PAL, TEX, facadeTextures, bakeGrime, merge, flattenStatic } from './kit.ts';
-import { CITY_BLOCKS, PROPS, GATE_TILES, tileCx, tileCz, type PropDef } from '../sim/layout.ts';
-import { LOT, MAP } from '../sim/config.ts';
+import { M, mat, box, cyl, PAL, TEX, bakeGrime, merge, tint, flattenBaked } from './kit.ts';
+import { facadeGeometry, facadeMaterial } from './facade.ts';
+import { CityBuilder } from './city.ts';
+import { CITY_BLOCKS, CITY_EDGE, CITY_PLAN, CITY_STREETS_X, CITY_STREETS_Z, CITY_STREET_HALF, PROPS, GATE_TILES, tileCx, tileCz, type PropDef } from '../sim/layout.ts';
+import { LOT } from '../sim/config.ts';
 import { hash2, Rng } from '../core/rng.ts';
 import { soldierPileTop } from '../sim/pileRigGeometry.ts';
 import { LAG, forEachLaggingBox } from '../sim/lagging.ts';
@@ -19,6 +21,33 @@ function soldierPileGeometry() {
 }
 let soldierPile: THREE.BufferGeometry | undefined;
 
+/**
+ * A street tree's canopy: four overlapping icospheres (subdivided once). The faces of one that lie inside another are
+ * never seen, nor do they change the shadow, so they are left out: about a quarter of the triangles. A face is
+ * inside when all three corners are within the sphere inscribed in the other icosphere (0.934 of its radius).
+ */
+export function canopyGeometry(): THREE.BufferGeometry {
+  const blobs = [0, 1, 2, 3].map((k) => ({ r: 1.4 - k * 0.15, c: new THREE.Vector3(Math.cos(k * 2.1) * 0.7, 3.4 + k * 0.35, Math.sin(k * 2.1) * 0.7) }));
+  const v = new THREE.Vector3();
+  return merge(blobs.map(({ r, c }, i) => {
+    const s = new THREE.IcosahedronGeometry(r, 1).translate(c.x, c.y, c.z); // not indexed: three vertices per face
+    const p = s.attributes.position, faces: number[] = [];
+    for (let f = 0; f < p.count / 3; f++) {
+      const buried = blobs.some((o, j) => j !== i && [0, 1, 2].every((n) => v.fromBufferAttribute(p, f * 3 + n).distanceTo(o.c) < o.r * 0.93));
+      if (!buried) faces.push(f);
+    }
+    const out = new THREE.BufferGeometry();
+    for (const [name, a] of Object.entries(s.attributes) as [string, THREE.BufferAttribute][]) {
+      const arr = new Float32Array(faces.length * 3 * a.itemSize);
+      faces.forEach((f, n) => arr.set((a.array as Float32Array).subarray(f * 3 * a.itemSize, (f + 1) * 3 * a.itemSize), n * 3 * a.itemSize));
+      out.setAttribute(name, new THREE.BufferAttribute(arr, a.itemSize));
+    }
+    return out;
+  }));
+}
+/** Timber lagging comes in two shades (alternate planks); the pit-edge rail is red and white. */
+const LAG_A = 0x9c7750, LAG_B = 0x846240, RAIL_RED = 0xd2382f, RAIL_WHITE = 0xf2f2ee;
+
 export class Environment {
   group = new THREE.Group();
   nightMats: { m: THREE.MeshStandardMaterial; k: number }[] = [];
@@ -29,7 +58,7 @@ export class Environment {
   /** Dynamic deep-pit soldier piles, lagging planks and edge guardrails (rebuilt when Pit.wallVer changes). */
   private pitWallGroup = new THREE.Group();
   private pitWallVer = '';
-  private pitWallMats?: { pile: THREE.Material; lagA: THREE.Material; lagB: THREE.Material; wedge: THREE.Material; railR: THREE.Material; railW: THREE.Material };
+  private pitWallMats?: { pile: THREE.Material; lag: THREE.Material; lagActive: THREE.Material; wedge: THREE.Material; rail: THREE.Material };
   /** Actively sliding timber lagging planks (updated per-frame without rebuilding merged pit geometry). */
   private activeLagMesh?: THREE.InstancedMesh;
   private activeLagM4 = new THREE.Matrix4();
@@ -41,8 +70,8 @@ export class Environment {
   build(w: World) {
     const g = this.group;
     // ---------------------------------------------------------- ground & roads
-    // city ground with the construction lot cut out (excavations must stay visible)
-    const W = (MAP.x1 - MAP.x0) / 2 + 100, H = (MAP.z1 - MAP.z0) / 2 + 100;
+    // city ground, 40 m past the edge of the city, with the construction lot cut out (excavations must stay visible)
+    const W = CITY_EDGE.x + 40, H = CITY_EDGE.z + 40;
     const shape = new THREE.Shape([new THREE.Vector2(-W, -H), new THREE.Vector2(W, -H), new THREE.Vector2(W, H), new THREE.Vector2(-W, H)]);
     shape.holes.push(new THREE.Path([new THREE.Vector2(LOT.x0, -LOT.z0), new THREE.Vector2(LOT.x0, -LOT.z1), new THREE.Vector2(LOT.x1, -LOT.z1), new THREE.Vector2(LOT.x1, -LOT.z0)]));
     const gg = new THREE.ShapeGeometry(shape);
@@ -53,17 +82,20 @@ export class Environment {
     ground.rotation.x = -Math.PI / 2; ground.position.y = -0.05; ground.receiveShadow = true;
     g.add(ground);
     const asphalt = mat({ color: 0xffffff, rough: 0.92, map: TEX.asphalt() });
-    asphalt.map = asphalt.map!.clone(); asphalt.map.repeat.set(1, 1); asphalt.map.needsUpdate = true;
-    const roadW = 10;
-    const strips: [number, number, number, number][] = [
-      [MAP.x0 - 60, -54 - roadW / 2, MAP.x1 + 60, -54 + roadW / 2], [MAP.x0 - 60, 54 - roadW / 2, MAP.x1 + 60, 54 + roadW / 2],
-      [-74 - roadW / 2, MAP.z0 - 60, -74 + roadW / 2, MAP.z1 + 60], [74 - roadW / 2, MAP.z0 - 60, 74 + roadW / 2, MAP.z1 + 60],
-    ];
-    for (const [x0, z0, x1, z1] of strips) {
-      const geo = new THREE.PlaneGeometry(x1 - x0, z1 - z0); geo.rotateX(-Math.PI / 2);
-      const uv = geo.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (x1 - x0) / 14, uv.getY(i) * (z1 - z0) / 14);
-      const m = new THREE.Mesh(geo, asphalt); m.position.set((x0 + x1) / 2, 0.0, (z0 + z1) / 2); m.receiveShadow = true; g.add(m);
-    }
+    // The streets are cut at every crossing into pieces that meet edge to edge, corner on corner: the crossings
+    // belong to the east-west streets and the north-south ones stop at them (two strips laid across each other
+    // would be coplanar there, and a strip edge ending part-way along another leaves pixel cracks). The texture
+    // is mapped in world space (one tile per 14 m), so it runs on unbroken across the cuts.
+    const road = (x0: number, z0: number, x1: number, z1: number) => {
+      const geo = new THREE.PlaneGeometry(x1 - x0, z1 - z0).rotateX(-Math.PI / 2).translate((x0 + x1) / 2, 0, (z0 + z1) / 2);
+      const p = geo.attributes.position, uv = geo.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, p.getX(i) / 14, -p.getZ(i) / 14);
+      const m = new THREE.Mesh(geo, asphalt); m.receiveShadow = true; g.add(m);
+    };
+    const cuts = (streets: number[], edge: number) => [-edge, ...streets.flatMap((c) => [c - CITY_STREET_HALF, c + CITY_STREET_HALF]), edge];
+    const cx = cuts(CITY_STREETS_X, CITY_EDGE.x), cz = cuts(CITY_STREETS_Z, CITY_EDGE.z);
+    for (const zc of CITY_STREETS_Z) for (let k = 0; k + 1 < cx.length; k++) road(cx[k], zc - CITY_STREET_HALF, cx[k + 1], zc + CITY_STREET_HALF);
+    for (const xc of CITY_STREETS_X) for (let k = 0; k + 1 < cz.length; k += 2) road(xc - CITY_STREET_HALF, cz[k], xc + CITY_STREET_HALF, cz[k + 1]);
     // driveways to gates
     for (const gt of GATE_TILES) {
       const x = tileCx(gt.i), z = tileCz(gt.j);
@@ -77,8 +109,8 @@ export class Environment {
     this.streetFurniture();
     this.hoarding();
     for (const p of PROPS) this.prop(p);
-    // collapse thousands of static parts into one mesh per material
-    flattenStatic(this.group);
+    // collapse thousands of static parts into one mesh per surface class (colours go into the vertices)
+    flattenBaked(this.group);
     // dynamic deep-pit retaining walls stay separate so driven piles & lagging update live
     this.pitWallGroup.userData.dyn = true;
     this.group.add(this.pitWallGroup);
@@ -88,21 +120,26 @@ export class Environment {
   private markings() {
     const white = mat({ color: PAL.line, rough: 0.6 }), yellow = mat({ color: PAL.lineYellow, rough: 0.6 });
     const geos: THREE.BufferGeometry[] = [], ygeos: THREE.BufferGeometry[] = [];
-    // yellow lines sit 4 mm above the white ones: where a centre line runs into a zebra crossing they would be coplanar
-    const add = (arr: THREE.BufferGeometry[], x: number, z: number, w: number, d: number) => { const b = new THREE.BoxGeometry(w, 0.02, d); b.translate(x, arr === ygeos ? 0.024 : 0.02, z); arr.push(b); };
-    const inter = (v: number) => [-74, 74, -54, 54].some((c) => Math.abs(v - c) < 7.5);
-    for (const zc of [-54, 54]) for (let x = MAP.x0 - 50; x < MAP.x1 + 50; x += 6) {
-      if (inter(x)) continue;
-      add(ygeos, x + 1.5, zc - 0.12, 3, 0.12); add(ygeos, x + 1.5, zc + 0.12, 3, 0.12);
-      add(geos, x + 1.5, zc - 4.4, 6, 0.15); add(geos, x + 1.5, zc + 4.4, 6, 0.15);
+    // Painted lines are flat strips 3 cm above the asphalt (only their top ever shows: as 2 cm boxes they cost six
+    // times the triangles). Yellow lines sit 4 mm above the white ones: where a centre line runs into a zebra
+    // crossing they would be coplanar.
+    const add = (arr: THREE.BufferGeometry[], x: number, z: number, w: number, d: number) => arr.push(new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2).translate(x, arr === ygeos ? 0.034 : 0.03, z));
+    // each street is painted in runs between its crossings (and the edge of the city), stopping clear of the zebras:
+    // solid white lane edges, the double yellow centre line in 3 m dashes every 6 m
+    const runs = (crossings: number[], edge: number) => {
+      const c = [-edge + 1, ...crossings.flatMap((v) => [v - 9, v + 9]), edge - 1];
+      return Array.from({ length: c.length / 2 }, (_, k) => [c[2 * k], c[2 * k + 1]] as const);
+    };
+    for (const zc of CITY_STREETS_Z) for (const [a, b] of runs(CITY_STREETS_X, CITY_EDGE.x)) {
+      add(geos, (a + b) / 2, zc - 4.4, b - a, 0.15); add(geos, (a + b) / 2, zc + 4.4, b - a, 0.15);
+      for (let x = a; x + 3 <= b; x += 6) { add(ygeos, x + 1.5, zc - 0.12, 3, 0.12); add(ygeos, x + 1.5, zc + 0.12, 3, 0.12); }
     }
-    for (const xc of [-74, 74]) for (let z = MAP.z0 - 50; z < MAP.z1 + 50; z += 6) {
-      if (inter(z)) continue;
-      add(ygeos, xc - 0.12, z + 1.5, 0.12, 3); add(ygeos, xc + 0.12, z + 1.5, 0.12, 3);
-      add(geos, xc - 4.4, z + 1.5, 0.15, 6); add(geos, xc + 4.4, z + 1.5, 0.15, 6);
+    for (const xc of CITY_STREETS_X) for (const [a, b] of runs(CITY_STREETS_Z, CITY_EDGE.z)) {
+      add(geos, xc - 4.4, (a + b) / 2, 0.15, b - a); add(geos, xc + 4.4, (a + b) / 2, 0.15, b - a);
+      for (let z = a; z + 3 <= b; z += 6) { add(ygeos, xc - 0.12, z + 1.5, 0.12, 3); add(ygeos, xc + 0.12, z + 1.5, 0.12, 3); }
     }
-    // zebra crossings at the 4 intersections
-    for (const [cx, cz] of [[-74, -54], [74, -54], [-74, 54], [74, 54]]) {
+    // zebra crossings on every arm of every junction
+    for (const cz of CITY_STREETS_Z) for (const cx of CITY_STREETS_X) {
       for (let k = -4; k <= 4; k++) {
         add(geos, cx + k * 1.0, cz - 7.2, 0.55, 2.6); add(geos, cx + k * 1.0, cz + 7.2, 0.55, 2.6);
         add(geos, cx - 7.2, cz + k * 1.0, 2.6, 0.55); add(geos, cx + 7.2, cz + k * 1.0, 2.6, 0.55);
@@ -115,7 +152,6 @@ export class Environment {
 
   private sidewalks() {
     const sw = mat({ color: PAL.sidewalk, rough: 0.9, map: TEX.paver() });
-    sw.map = sw.map!.clone(); sw.map.repeat.set(1, 1); sw.map.needsUpdate = true;
     const curbM = mat({ color: PAL.curb, rough: 0.85 });
     const add = (x0: number, z0: number, x1: number, z1: number) => {
       const geo = new THREE.BoxGeometry(x1 - x0, 0.16, z1 - z0);
@@ -128,113 +164,99 @@ export class Environment {
     add(-69, 44, 69, 49); add(-69, -44, -64, 44);
     add(64, -44, 69, 44);
     // around city blocks
-    for (const b of CITY_BLOCKS) add(Math.max(b.x0, MAP.x0 - 60), Math.max(b.z0, MAP.z0 - 60), Math.min(b.x1, MAP.x1 + 60), Math.min(b.z1, MAP.z1 + 60));
+    for (const b of CITY_BLOCKS) add(b.x0, b.z0, b.x1, b.z1);
   }
 
+  /** What the neighbourhood's builder left for the street furniture: park and school trees, driveways to keep clear. */
+  private city?: CityBuilder;
   private cityBuildings() {
-    const roofM = mat({ color: 0x5d6168, rough: 0.85, map: TEX.concrete() });
-    const parapetM = mat({ color: 0x8a8d92, rough: 0.8 });
-    const acM = mat({ color: 0xd8d9d6, rough: 0.5, metal: 0.3 });
-    let seed = 1;
-    for (const b of CITY_BLOCKS) {
-      // carve block into lots
-      const inset = 3.5;
-      const x0 = b.x0 + inset, x1 = b.x1 - inset, z0 = b.z0 + inset, z1 = b.z1 - inset;
-      const lotsX = Math.max(1, Math.round((x1 - x0) / 22)), lotsZ = Math.max(1, Math.round((z1 - z0) / 20));
-      for (let i = 0; i < lotsX; i++) for (let k = 0; k < lotsZ; k++) {
-        seed++;
-        const lx0 = x0 + ((x1 - x0) / lotsX) * i + 1, lx1 = x0 + ((x1 - x0) / lotsX) * (i + 1) - 1;
-        const lz0 = z0 + ((z1 - z0) / lotsZ) * k + 1, lz1 = z0 + ((z1 - z0) / lotsZ) * (k + 1) - 1;
-        const wdt = lx1 - lx0, dep = lz1 - lz0;
-        if (wdt < 6 || dep < 6) continue;
-        const floors = 3 + Math.floor(hash2(seed, 1) * 9);
-        const fh = 3.2;
-        const H = floors * fh;
-        const style = Math.floor(hash2(seed, 2) * 6);
-        const tx = facadeTextures(seed, Math.max(2, Math.round(wdt / 3.4)), floors, style);
-        const fm = new THREE.MeshStandardMaterial({ map: tx.map, roughness: 0.75, metalness: 0.05, emissive: 0xffffff, emissiveMap: tx.emissive, emissiveIntensity: 0 });
-        this.nightMats.push({ m: fm, k: 1.3 });
-        const tx2 = facadeTextures(seed + 500, Math.max(2, Math.round(dep / 3.4)), floors, style);
-        const fm2 = new THREE.MeshStandardMaterial({ map: tx2.map, roughness: 0.75, emissive: 0xffffff, emissiveMap: tx2.emissive, emissiveIntensity: 0 });
-        this.nightMats.push({ m: fm2, k: 1.3 });
-        const geo = new THREE.BoxGeometry(wdt, H, dep);
-        const bm = new THREE.Mesh(geo, [fm2, fm2, roofM, roofM, fm, fm]);
-        bm.position.set((lx0 + lx1) / 2, H / 2, (lz0 + lz1) / 2);
-        bm.castShadow = true; bm.receiveShadow = true;
-        this.group.add(bm);
-        // parapet & rooftop clutter
-        const top = H;
-        this.group.add(box(wdt, 0.6, 0.25, parapetM, { x: bm.position.x, y: top + 0.3, z: lz0 + 0.12 }), box(wdt, 0.6, 0.25, parapetM, { x: bm.position.x, y: top + 0.3, z: lz1 - 0.12 }));
-        this.group.add(box(0.25, 0.6, dep, parapetM, { x: lx0 + 0.12, y: top + 0.3, z: bm.position.z }), box(0.25, 0.6, dep, parapetM, { x: lx1 - 0.12, y: top + 0.3, z: bm.position.z }));
-        const nAc = 2 + Math.floor(hash2(seed, 3) * 5);
-        for (let a = 0; a < nAc; a++) {
-          const ax = lx0 + 1.5 + hash2(seed, a + 10) * (wdt - 3), az = lz0 + 1.5 + hash2(seed, a + 20) * (dep - 3);
-          this.group.add(box(1.2, 0.8, 0.9, acM, { x: ax, y: top + 0.4, z: az, r: 0.05 }));
-          this.group.add(cyl(0.3, 0.3, 0.05, M().dark, { x: ax, y: top + 0.83, z: az }));
-        }
-        if (hash2(seed, 4) > 0.5) this.group.add(cyl(1.0, 1.0, 1.8, mat({ color: 0x3a74c8, rough: 0.5 }), { x: lx1 - 2.5, y: top + 1.6, z: lz1 - 2.5 }), box(2.2, 0.7, 2.2, M().dark, { x: lx1 - 2.5, y: top + 0.35, z: lz1 - 2.5 }));
-        if (hash2(seed, 5) > 0.4) {
-          // ground-floor shop awning facing the street (towards the site)
-          const cz = (lz0 + lz1) / 2, cx = (lx0 + lx1) / 2;
-          const facingZ = Math.abs(cz) > Math.abs(cx) * 0.6;
-          const aw = mat({ color: [0xc8473a, 0x2f6fb0, 0x3b8a55, 0xe0a33a][seed % 4], rough: 0.7 });
-          if (facingZ) { const zz = cz < 0 ? lz1 + 0.6 : lz0 - 0.6; this.group.add(box(wdt * 0.8, 0.12, 1.3, aw, { x: cx, y: 3.1, z: zz, rx: cz < 0 ? 0.25 : -0.25 })); }
-        }
-      }
-    }
+    const city = new CityBuilder();
+    city.build(CITY_BLOCKS, CITY_PLAN);
+    this.group.add(city.group);
+    const fm = facadeMaterial();
+    this.nightMats.push({ m: fm, k: 1.3 });
+    const facades = new THREE.Mesh(facadeGeometry(city.walls), fm);
+    facades.name = 'city-facades'; // named: stays out of the per-class merge
+    facades.castShadow = true; facades.receiveShadow = true;
+    this.group.add(facades);
+    this.city = city;
   }
 
   private streetFurniture() {
-    // trees
-    const trunkG = new THREE.CylinderGeometry(0.15, 0.22, 2.6, 6); trunkG.translate(0, 1.3, 0);
-    const canopyParts: THREE.BufferGeometry[] = [];
-    for (let k = 0; k < 4; k++) { const s = new THREE.IcosahedronGeometry(1.4 - k * 0.15, 1); s.translate(Math.cos(k * 2.1) * 0.7, 3.4 + k * 0.35, Math.sin(k * 2.1) * 0.7); canopyParts.push(s); }
-    const canopyG = merge(canopyParts);
+    // trees: open-ended trunks (the foot is under the pavement, the top inside the canopy)
+    const trunkG = new THREE.CylinderGeometry(0.15, 0.22, 2.6, 6, 1, true); trunkG.translate(0, 1.3, 0);
+    const canopyG = canopyGeometry();
+    // rows 7.5 m either side of a street's centre line: on the site's pavement, or 1.5 m inside the kerb of a block.
+    // The two streets round the site have one every 9 m (listed first and in this order: each tree's size, turn and
+    // shade follow its index).
     const pos: [number, number][] = [];
     for (let x = -100; x <= 100; x += 9) { if (Math.abs(x - 22) < 6 || Math.abs(x + 74) < 8 || Math.abs(x - 74) < 8) continue; pos.push([x, -46.5], [x, 46.5], [x, -61.5], [x, 61.5]); }
     for (let z = -80; z <= 80; z += 9) { if (Math.abs(z + 54) < 8 || Math.abs(z - 54) < 8) continue; pos.push([-66.5, z], [66.5, z], [-81.5, z], [81.5, z]); }
     const filtered = pos.filter(([x, z]) => !(x > -64 && x < 64 && z > -44 && z < 44));
-    const trunk = new THREE.InstancedMesh(trunkG, mat({ color: 0x6b4f3a, rough: 0.9 }), filtered.length);
+    // The outer ring, and those two streets where they run on past it to the edge of the city: one every 18 m (a
+    // tree is about 300 triangles, and a row every 9 m out there would take the scenery past its budget).
+    const clear = (v: number, crossings: number[]) => crossings.every((c) => Math.abs(v - c) >= 8);
+    const every18 = (edge: number) => { const out: number[] = []; for (let v = 9; v <= edge - 2; v += 18) out.push(-v, v); return out; };
+    const ringX = Math.max(...CITY_STREETS_X), ringZ = Math.max(...CITY_STREETS_Z);
+    for (const zc of CITY_STREETS_Z) for (const x of every18(CITY_EDGE.x)) {
+      if (clear(x, CITY_STREETS_X) && !(Math.abs(zc) < ringZ && Math.abs(x) < ringX)) filtered.push([x, zc - 7.5], [x, zc + 7.5]);
+    }
+    for (const xc of CITY_STREETS_X) for (const z of every18(CITY_EDGE.z)) {
+      if (clear(z, CITY_STREETS_Z) && !(Math.abs(xc) < ringX && Math.abs(z) < ringZ)) filtered.push([xc - 7.5, z], [xc + 7.5, z]);
+    }
+    // none on a driveway or in front of a gateway; then the trees of the parks and the school grounds
+    const keepOut = this.city?.keepOut ?? [];
+    const free = ([x, z]: [number, number]) => !keepOut.some((r) => x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1);
+    filtered.splice(0, filtered.length, ...filtered.filter(free), ...(this.city?.trees ?? []));
+    // canopies are instanced (one colour per tree); trunks and lamp posts are plain static parts and end up in the
+    // merged scenery, where they cost no draw call of their own
+    const trunkM = mat({ color: 0x6b4f3a, rough: 0.9 });
     const canopy = new THREE.InstancedMesh(canopyG, mat({ color: PAL.tree, rough: 0.85 }), filtered.length);
     const m4 = new THREE.Matrix4(), col = new THREE.Color();
     filtered.forEach(([x, z], i) => {
-      const s = 0.8 + hash2(i, 3) * 0.45;
-      m4.makeRotationY(hash2(i, 4) * 6).scale(new THREE.Vector3(s, s, s)).setPosition(x, 0.1, z);
-      trunk.setMatrixAt(i, m4); canopy.setMatrixAt(i, m4);
+      const s = 0.8 + hash2(i, 3) * 0.45, yaw = hash2(i, 4) * 6;
+      m4.makeRotationY(yaw).scale(new THREE.Vector3(s, s, s)).setPosition(x, 0.1, z);
+      canopy.setMatrixAt(i, m4);
       canopy.setColorAt(i, col.setHSL(0.25 + hash2(i, 5) * 0.06, 0.38, 0.36 + hash2(i, 6) * 0.1));
+      const trunk = new THREE.Mesh(trunkG, trunkM);
+      trunk.position.set(x, 0.1, z); trunk.rotation.y = yaw; trunk.scale.setScalar(s); trunk.castShadow = true;
+      this.group.add(trunk);
     });
-    trunk.castShadow = canopy.castShadow = true; canopy.receiveShadow = true;
-    this.group.add(trunk, canopy);
-    // street lamps (skip cross-streets, intersection corners, and the north site gate driveway)
+    canopy.castShadow = true; canopy.receiveShadow = true;
+    this.group.add(canopy);
+    // street lamps 20 cm outside both edges of every street, the arm out over it: every 24 m on the site's side, the
+    // far side staggered by 12 m; none at a junction, nor at the site gate's driveway
     const lampPos: [number, number, number][] = [];
-    for (let x = -96; x <= 96; x += 24) {
-      if (Math.abs(x + 74) >= 8 && Math.abs(x - 74) >= 8) {
-        if (Math.abs(x - 22) >= 6) lampPos.push([x, -48.8, Math.PI]);
-        lampPos.push([x, 48.8, 0]);
-      }
-      if (Math.abs(x + 12 + 74) >= 8 && Math.abs(x + 12 - 74) >= 8) {
-        lampPos.push([x + 12, -59.2, 0], [x + 12, 59.2, Math.PI]);
+    const every24 = (first: number, edge: number) => { const out: number[] = []; for (let v = first - 24 * Math.floor((first + edge - 4) / 24); v <= edge - 4; v += 24) out.push(v); return out; };
+    for (const zc of CITY_STREETS_Z) {
+      const toSite = -Math.sign(zc);
+      for (const [first, s] of [[-96, toSite], [-84, -toSite]]) for (const x of every24(first, CITY_EDGE.x)) {
+        const z = zc + s * (CITY_STREET_HALF + 0.2);
+        if (clear(x, CITY_STREETS_X) && free([x, z]) && !(Math.abs(x - 22) < 6 && Math.abs(z + 48.8) < 0.1)) lampPos.push([x, z, s > 0 ? Math.PI : 0]);
       }
     }
-    for (let z = -72; z <= 72; z += 24) {
-      if (Math.abs(z + 54) >= 8 && Math.abs(z - 54) >= 8) {
-        lampPos.push([-68.8, z, -Math.PI / 2], [68.8, z, Math.PI / 2]);
-      }
-      if (Math.abs(z + 12 + 54) >= 8 && Math.abs(z + 12 - 54) >= 8) {
-        lampPos.push([-79.2, z + 12, Math.PI / 2], [79.2, z + 12, -Math.PI / 2]);
+    for (const xc of CITY_STREETS_X) {
+      const toSite = -Math.sign(xc);
+      for (const [first, s] of [[-72, toSite], [-60, -toSite]]) for (const z of every24(first, CITY_EDGE.z)) {
+        const x = xc + s * (CITY_STREET_HALF + 0.2);
+        if (clear(z, CITY_STREETS_Z) && free([x, z])) lampPos.push([x, z, s > 0 ? -Math.PI / 2 : Math.PI / 2]);
       }
     }
     const poleG = merge([new THREE.CylinderGeometry(0.08, 0.11, 7, 6).translate(0, 3.5, 0), new THREE.BoxGeometry(0.1, 0.1, 1.6).translate(0, 6.95, 0.75)]);
     const headG = new THREE.BoxGeometry(0.35, 0.14, 0.6).translate(0, 6.85, 1.5);
-    const pole = new THREE.InstancedMesh(poleG, mat({ color: 0x5b6067, rough: 0.5, metal: 0.6 }), lampPos.length);
+    const poleM = mat({ color: 0x5b6067, rough: 0.5, metal: 0.6 });
     const headMat = mat({ color: 0xdddddd, emissive: 0xffd9a0, ei: 0, rough: 0.3 });
     this.nightMats.push({ m: headMat, k: 3 });
     const head = new THREE.InstancedMesh(headG, headMat, lampPos.length);
-    lampPos.forEach(([x, z, r], i) => { m4.makeRotationY(r).setPosition(x, 0.1, z); pole.setMatrixAt(i, m4); head.setMatrixAt(i, m4); });
-    pole.castShadow = true;
-    this.group.add(pole, head);
-    // traffic lights at intersections
-    for (const [cx, cz] of [[-74, -54], [74, -54], [-74, 54], [74, 54]]) for (const [dx, dz] of [[-6, -6], [6, 6]]) {
+    lampPos.forEach(([x, z, r], i) => {
+      m4.makeRotationY(r).setPosition(x, 0.1, z); head.setMatrixAt(i, m4);
+      const pole = new THREE.Mesh(poleG, poleM);
+      pole.position.set(x, 0.1, z); pole.rotation.y = r; pole.castShadow = true;
+      this.group.add(pole);
+    });
+    this.group.add(head);
+    // traffic lights on two corners of every junction
+    for (const cz of CITY_STREETS_Z) for (const cx of CITY_STREETS_X) for (const [dx, dz] of [[-6, -6], [6, 6]]) {
       const tl = new THREE.Group(); tl.position.set(cx + dx, 0.1, cz + dz);
       tl.add(cyl(0.1, 0.1, 4.5, M().dark, { y: 2.25 }), box(0.35, 1.0, 0.3, M().dark, { y: 4.2 }));
       tl.add(box(0.2, 0.2, 0.05, mat({ color: 0x20c040, emissive: 0x20ff40, ei: 0.8 }), { y: 3.95, z: 0.16 }));
@@ -261,13 +283,15 @@ export class Environment {
     run(LOT.x0, LOT.z0, LOT.x0, LOT.z1, Math.PI / 2);
     // (15 cm short of both corners: clear of the end posts of the north and south runs)
     run(LOT.x1, LOT.z0 + 0.15, LOT.x1, LOT.z1 - 0.15, Math.PI / 2);
-    const panel = new THREE.InstancedMesh(panelG, mat({ color: 0xeeeeea, rough: 0.6, map: TEX.detail() }), spots.length);
-    const band = new THREE.InstancedMesh(bandG, mat({ color: 0x2f6fb0, rough: 0.5 }), spots.length);
-    const post = new THREE.InstancedMesh(postG, M().dark, spots.length);
-    const m4 = new THREE.Matrix4(), sc = new THREE.Vector3();
-    spots.forEach(([x, z, r, s], i) => { m4.makeRotationY(r).scale(sc.set(s, 1, 1)).setPosition(x, 0, z); panel.setMatrixAt(i, m4); band.setMatrixAt(i, m4); post.setMatrixAt(i, m4); });
-    panel.castShadow = band.castShadow = true; panel.receiveShadow = true;
-    this.group.add(panel, band, post);
+    // plain static parts: they are merged with the rest of the scenery (the posts throw no shadow, as before)
+    const panelM = mat({ color: 0xeeeeea, rough: 0.6, map: TEX.detail() }), bandM = mat({ color: 0x2f6fb0, rough: 0.5 });
+    for (const [x, z, r, s] of spots) {
+      for (const [geo, m, cast] of [[panelG, panelM, true], [bandG, bandM, true], [postG, M().dark, false]] as const) {
+        const part = new THREE.Mesh(geo, m);
+        part.position.set(x, 0, z); part.rotation.y = r; part.scale.set(s, 1, 1); part.castShadow = cast; part.receiveShadow = true;
+        this.group.add(part);
+      }
+    }
     // gates: open sliding panels + barrier arms
     for (const gt of GATE_TILES) {
       const x = tileCx(gt.i), z = tileCz(gt.j);
@@ -282,7 +306,12 @@ export class Environment {
       const armPivot = new THREE.Group(); armPivot.position.set(-4.0, 1.0, -1.5);
       armPivot.add(box(0.4, 1.0, 0.4, mat({ color: 0xf2c22b, rough: 0.5 }), { y: -0.5 }));
       const arm = new THREE.Group(); arm.position.y = 0.05; arm.userData.dyn = true; armPivot.add(arm);
-      for (let k = 0; k < 8; k++) arm.add(box(0.9, 0.1, 0.1, mat({ color: k % 2 ? 0xd2382f : 0xf5f5f2, rough: 0.5 }), { x: 0.45 + k * 0.9 }));
+      // eight red and white lengths in one mesh (it swings, so it stays out of the merged scenery)
+      const stripes = new THREE.Mesh(
+        merge(Array.from({ length: 8 }, (_, k) => tint(new THREE.BoxGeometry(0.9, 0.1, 0.1).translate(0.45 + k * 0.9, 0, 0), k % 2 ? 0xd2382f : 0xf5f5f2)), true),
+        mat({ color: 0xffffff, rough: 0.5, vc: true }));
+      stripes.castShadow = true; stripes.receiveShadow = true;
+      arm.add(stripes);
       gate.add(armPivot);
       this.barriers.push({ arm, gate: { i: gt.i, j: gt.j }, gx, gz });
       this.group.add(gate);
@@ -350,7 +379,7 @@ export class Environment {
       case 'rebarShed': {
         const W = p.w!, D = p.d!, H = p.h!;
         for (const sx of [-1, 1]) for (let k = 0; k <= 3; k++) g.add(box(0.25, H, 0.25, mm.steel, { x: (sx * W) / 2, y: H / 2, z: -D / 2 + k * (D / 3) }));
-        const roof = mat({ color: 0x9fb4c4, rough: 0.5, metal: 0.4, side: THREE.DoubleSide });
+        const roof = mat({ color: 0x9fb4c4, rough: 0.5, metal: 0.4 });
         g.add(box(W + 1, 0.12, D + 1, roof, { y: H + 0.3, rz: 0.06 }));
         g.add(box(5, 0.9, 1.2, mm.steel, { x: -3, y: 0.45, z: 1 }), box(1.2, 1.0, 1.0, mat({ color: 0x3a74c8, rough: 0.5 }), { x: 2, y: 0.5, z: 1 }));
         for (let k = 0; k < 6; k++) g.add(cyl(0.04, 0.04, 9, mat({ color: PAL.rebar, rough: 0.7, metal: 0.4 }), { rz: Math.PI / 2, x: 0, y: 0.95 + (k % 2) * 0.06, z: -2.5 + k * 0.08, seg: 4 }));
@@ -409,7 +438,7 @@ export class Environment {
       case 'cones': for (let k = 0; k < 5; k++) { const c = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.7, 10), mat({ color: 0xef6a1a, rough: 0.5 })); c.position.set(k * 1.2 - 2.4, 0.35, 0); c.castShadow = true; g.add(c); } break;
       case 'signBoard': g.add(box(3.2, 1.8, 0.1, mat({ color: 0x2f6fb0, rough: 0.5 }), { y: 2.0 }), box(0.1, 2.2, 0.1, mm.dark, { x: -1.4, y: 1.1, z: -0.105 }), box(0.1, 2.2, 0.1, mm.dark, { x: 1.4, y: 1.1, z: -0.105 }), /* posts behind the board */ box(2.8, 0.3, 0.12, mat({ color: 0xf4f4f0, rough: 0.5 }), { y: 2.5 }), box(2.8, 0.18, 0.12, mat({ color: 0xf2c22b, rough: 0.5 }), { y: 1.8 })); break;
       case 'bench': g.add(box(2.0, 0.08, 0.5, mat({ color: PAL.wood, rough: 0.8 }), { y: 0.45 }), box(0.1, 0.45, 0.4, mm.dark, { x: -0.8, y: 0.22 }), box(0.1, 0.45, 0.4, mm.dark, { x: 0.8, y: 0.22 })); break;
-      case 'meetingArea': g.add(box(4, 0.08, 3, mat({ color: 0x2f6fd0, rough: 0.6, side: THREE.DoubleSide }), { y: 2.6 })); for (const [x, z] of [[-1.9, -1.4], [1.9, -1.4], [-1.9, 1.4], [1.9, 1.4]]) g.add(box(0.08, 2.6, 0.08, mm.steel, { x, y: 1.3, z })); break;
+      case 'meetingArea': g.add(box(4, 0.08, 3, mat({ color: 0x2f6fd0, rough: 0.6 }), { y: 2.6 })); for (const [x, z] of [[-1.9, -1.4], [1.9, -1.4], [-1.9, 1.4], [1.9, 1.4]]) g.add(box(0.08, 2.6, 0.08, mm.steel, { x, y: 1.3, z })); break;
     }
     bakeGrime(g, 1.5, 0.22, Math.floor(p.x * 7 + p.z));
     g.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = true; o.receiveShadow = true; } });
@@ -430,19 +459,19 @@ export class Environment {
       const lagTex = TEX.timberLagging();
       this.pitWallMats = {
         pile: mat({ color: 0x5b6168, rough: 0.5, metal: 0.6 }),
-        lagA: mat({ color: 0x9c7750, rough: 0.88, map: lagTex }),
-        lagB: mat({ color: 0x846240, rough: 0.90, map: lagTex }),
+        // the two shades of timber (LAG_A, LAG_B) and the red and white rails are vertex colours on one material each
+        lag: mat({ color: 0xffffff, rough: 0.89, map: lagTex, vc: true }),
+        lagActive: mat({ color: LAG_A, rough: 0.88, map: lagTex }),
         wedge: mat({ color: 0xc8a36e, rough: 0.85, map: TEX.plywood() }),
-        railR: mat({ color: 0xd2382f, rough: 0.6 }),
-        railW: mat({ color: 0xf2f2ee, rough: 0.6 }),
+        rail: mat({ color: 0xffffff, rough: 0.6, vc: true }),
       };
-      this.activeLagMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.pitWallMats.lagA, 8);
+      this.activeLagMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.pitWallMats.lagActive, 8);
       this.activeLagMesh.castShadow = true; this.activeLagMesh.receiveShadow = true;
       this.activeLagMesh.count = 0; this.activeLagMesh.frustumCulled = false;
       this.activeLagMesh.name = 'pit:activeLagging';
       this.group.add(this.activeLagMesh);
     }
-    const { pile: pileM, lagA, lagB, wedge: wedgeM, railR: railM, railW } = this.pitWallMats;
+    const { pile: pileM, lag: lagM, wedge: wedgeM, rail: railM } = this.pitWallMats;
     const pg: THREE.BufferGeometry[] = [], lgA: THREE.BufferGeometry[] = [], lgB: THREE.BufferGeometry[] = [], wgWedge: THREE.BufferGeometry[] = [], rg: THREE.BufferGeometry[] = [], wg: THREE.BufferGeometry[] = [];
     for (const pit of Object.values(w.earth.pits)) {
       if (pit.shallow) continue;
@@ -500,13 +529,15 @@ export class Environment {
         }
       }
     }
-    const add = (gs: THREE.BufferGeometry[], m: THREE.Material) => {
+    const add = (gs: THREE.BufferGeometry[], m: THREE.Material, colours = false) => {
       if (!gs.length) return;
-      const mesh = new THREE.Mesh(merge(gs), m);
+      const mesh = new THREE.Mesh(merge(gs, colours), m);
       mesh.castShadow = true; mesh.receiveShadow = true;
       this.pitWallGroup.add(mesh);
     };
-    add(pg, pileM); add(lgA, lagA); add(lgB, lagB); add(wgWedge, wedgeM); add(rg, railM); add(wg, railW);
+    add(pg, pileM); add(wgWedge, wedgeM);
+    add([...lgA.map((g) => tint(g, LAG_A)), ...lgB.map((g) => tint(g, LAG_B))], lagM, true);
+    add([...rg.map((g) => tint(g, RAIL_RED)), ...wg.map((g) => tint(g, RAIL_WHITE))], railM, true);
   }
 
   /** Update smoothly descending in-progress timber lagging planks every frame. */
