@@ -9,8 +9,8 @@ import { MATERIALS, type Material, type Trade } from '../sim/config.ts';
 const MAX = 160;
 /** Distance covered by one full gait cycle (two steps), m. */
 const STRIDE = 1.3;
-const HAT: Record<Trade, number> = { laborer: 0xf2c22b, rebar: 0xf08a24, carpenter: 0xffffff, concrete: 0x3b7fd6, facade: 0xe24c3a, mep: 0x39a35a };
-const VEST: Record<Trade, number> = { laborer: 0xf3e33a, rebar: 0xf47a1f, carpenter: 0xf47a1f, concrete: 0xc7f03a, facade: 0xf3e33a, mep: 0xc7f03a };
+const HAT: Record<Trade, number> = { laborer: 0xf2c22b, rebar: 0xf08a24, carpenter: 0xffffff, concrete: 0x3b7fd6, facade: 0xe24c3a, mep: 0x39a35a, erector: 0x1f2f4a };
+const VEST: Record<Trade, number> = { laborer: 0xf3e33a, rebar: 0xf47a1f, carpenter: 0xf47a1f, concrete: 0xc7f03a, facade: 0xf3e33a, mep: 0xc7f03a, erector: 0xff6a00 };
 const SKIN = [0xe0b48f, 0xc99a74, 0xa87652, 0xd6a882];
 
 interface Part { mesh: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>; geos: WorkerGeometries }
@@ -314,14 +314,15 @@ export class WorkerView {
       const step = Math.hypot(x - g.x, z - g.z);
       g.x = x; g.z = z;
       const spd = fdt > 0 ? step / fdt : 0;
-      const walking = anim !== 'climb' && step > 1e-4 && step < 3;
+      const onLadder = anim === 'climb' || anim === 'ladder';
+      const walking = !onLadder && step > 1e-4 && step < 3;
       g.amp += ((walking ? Math.min(1, spd / 0.9) : 0) - g.amp) * Math.min(1, fdt * 8);
       if (walking) g.ph += Math.min(step / STRIDE, 0.22) * Math.PI * 2;
       this.gait.set(wk.id, g);
-      const useCart = !!wk.carry && !wk.inHoist && !wk.hoistReq && anim !== 'climb';
+      const useCart = !!wk.carry && !wk.inHoist && !wk.hoistReq && !onLadder;
       // pose parameters
       let lean = 0, crouch = 0, shL = 0, shR = 0, elL = -0.2, elR = -0.2, hipL = 0, hipR = 0, knL = 0, knR = 0, armOutL = 0.12, armOutR = 0.12, bob = 0, headP = 0;
-      if (g.amp > 0.05 && anim !== 'climb') {
+      if (g.amp > 0.05 && !onLadder) {
         // left leg at phase φ, right leg at φ + π: hip swing sin φ, knee flexes during the swing (hip moving
         // forward), body highest at mid-stance, arms counter-swing
         const k = g.amp, sn = Math.sin(g.ph), cs = Math.cos(g.ph);
@@ -363,6 +364,8 @@ export class WorkerView {
         case 'sit': crouch = 0.45; hipL = hipR = -1.5; knL = knR = 1.5; shL = shR = -0.4; elL = elR = -0.9; break;
         case 'sweep': lean = 0.25; shL = shR = -0.9 + Math.sin(ph * 1.1) * 0.5; elL = elR = -0.4; break;
         case 'climb': { const s = Math.sin(ph * 1.3); hipL = -0.6 + s * 0.5; hipR = -0.6 - s * 0.5; knL = 0.9 - s * 0.4; knR = 0.9 + s * 0.4; shL = -0.5 + s * 0.3; shR = -0.5 - s * 0.3; break; }
+        // up or down a vertical ladder, facing the rungs: hands over hand, feet step for step
+        case 'ladder': { const s = Math.sin(ph * 1.5); hipL = -0.8 + s * 0.45; hipR = -0.8 - s * 0.45; knL = 1.15 - s * 0.45; knR = 1.15 + s * 0.45; shL = -2.65 + s * 0.35; shR = -2.65 - s * 0.35; elL = elR = -0.55; armOutL = armOutR = 0.05; lean = 0.1; headP = -0.2; break; }
         case 'carry':
           if (useCart) { shL = shR = -0.92; elL = elR = -0.38; lean = 0.14; }
           else if (wk.carry === 'mep' || wk.carry === 'blocks') { shL = shR = -1.1; elL = elR = -0.85; lean = -0.04; }

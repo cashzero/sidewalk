@@ -3,6 +3,8 @@ import type { World } from '../world.ts';
 import type { Task } from '../tasks.ts';
 import { Vehicle } from '../vehicle.ts';
 import { TOWER_CRANE, PAD_SIZE, zoneById } from '../layout.ts';
+import { TC, CAGE, HANDOVER_BOTTOM, LOAD_SLACK, ASM, ASM_ALL, slewHeight, partCode, mobileRated, liftWeight, type CraneType, type PartKind } from '../craneGeometry.ts';
+import { liftRefusal, partById, partLiftEnds, runOp, type CraneOp, type PartRec, type TieRec } from '../craneWorks.ts';
 import { angleDiff, approach, clamp, wrapAngle } from '../../core/math.ts';
 import { MATERIALS, type Material, WIND_CRANE_LIMIT, TS } from '../config.ts';
 import { BED, CRANE_HOOK, STAGE_SLOTS, UNIT_GEOM, bedUnit, craneLoadDrop, padUnit, stageUnit, topOfLastStack } from '../cargo.ts';
@@ -73,40 +75,100 @@ export function liftPoint(
 
 interface LiftState { phase: string; t: number }
 
-/** Shared lift sequencing for both crane types. Returns hook target and progress. */
-abstract class LiftLogic {
-  abstract hookPos(): { x: number; y: number; z: number };
+/**
+ * Both ends of a lift and the hook drop: pick-up and set-down poses of the load's bottom centre, and the height of the
+ * hook origin above that bottom. Material lifts come from src/sim/cargo.ts; crane parts (docs/TOWER_CRANE.md) from the
+ * part registry (truck bed, crane pad, or an explicit pose for parts going onto / coming off the crane).
+ */
+export function liftEnds(w: World, t: Task, units: number, hook: 'tower' | 'mobile') {
+  if (t.d.part) {
+    const pe = partLiftEnds(w, t);
+    return pe ? { from: pe.from, to: pe.to, drop: pe.drop } : null;
+  }
+  const mat = t.d.mat as CraneLoadMat;
+  const from = liftPoint(w, t.d.from, mat, units, 'pick'), to = liftPoint(w, t.d.to, mat, units, 'drop');
+  if (!from || !to) return null;
+  const h = CRANE_HOOK[hook];
+  return { from, to, drop: craneLoadDrop(mat, units, h.eyeY, h.minDrop) };
 }
-void LiftLogic;
 
 export class TowerCrane extends Entity {
-  height = TOWER_CRANE.height;
-  jib = TOWER_CRANE.jib;
+  jib = TC.jib;
   slew = -1.2; trolley = 26; hookY = 30;
   slewV = 0; trolV = 0; hookV = 0;
-  lift: LiftState = { phase: '', t: 0 };
+  lift: LiftState & { v?: number } = { phase: '', t: 0 };
   loadMat: CraneLoadMat | '' = '';
   loadUnits = 0;
+  /** Crane part on the hook (docs/TOWER_CRANE.md), drawn from the part code instead of a material. */
+  loadPart: PartKind | '' = '';
   loadYaw = 0;
   slingT = 0;
   slingMat: CraneLoadMat | '' = '';
   slingUnits = 0;
+  slingPart: PartKind | '' = '';
+  /** Length of the part in the slings / on the hook (tie rods are made to measure; 0 = the kind's length). */
+  slingLen = 0; loadLen = 0;
   holdX = 0; holdY = 0; holdZ = 0; holdYaw = 0;
+  /** Type, top of the foundation (or climbing base frame) the mast stands on, mast sections (the base section counted). */
+  ctype: CraneType = 'tied';
+  baseY: number = TC.base;
+  sections = 10;
+  /** Slewing-support height: the top of the mast, rising continuously while the cage is jacked up. */
+  slewY = slewHeight(10);
+  /** Heading of the jacking side (introduction rails); the jib is locked this way while jacking. */
+  jackDir = 0;
+  /** Jacking cylinder extension (m) — its foot rests on a mast step, its head carries the cage. */
+  cyl = 0;
+  /** Section on the introduction trolley: part code (0 none), radius from the mast axis, bottom below the slewing support. */
+  insK = 0; insR: number = CAGE.introR; insD: number = HANDOVER_BOTTOM;
+  /** Load on the hook drawn in towards its fixing (collar halves, tie rods): offset (m) and its heading. */
+  pull = 0; pullYaw = 0;
+  /** Shortest trolley radius for the current lift (assembly lifts beside the mast go closer in). */
+  rMin: number = TC.trolleyMin;
+  /** Ties in place (slab level of the host edge beam, installed parts as TIE bits). */
+  ties: TieRec[] = [];
+  /** Erection state (ASM bits): what of the crane stands; 0 before erection begins, ASM_ALL when it works. */
+  asm: number = ASM_ALL;
+  /** Loose crane parts: on trucks, on the crane pad, on a hook (docs/TOWER_CRANE.md §5). */
+  parts: PartRec[] = [];
+  nextPart = 1;
+  /** The operation under way (jacking, tying, erection, climbing, dismantling), or null. */
+  op: CraneOp | null = null;
+  /** Why no jacking starts although the structure needs more height ('needTie', 'final'; set by the planner). */
+  block = '';
+  nextOp = 1;
   constructor() {
     super();
     this.kind = 'towerCrane'; this.name = '塔式起重機 TC-1';
     this.x = TOWER_CRANE.x; this.z = TOWER_CRANE.z; this.rented = true;
     this.halfL = 3; this.halfW = 3;
-    this.j = [this.slew, this.trolley, this.hookY, 0, 0, 0, 0, 0, 0];
+    this.j = [this.slew, this.trolley, this.hookY, 0, 0, 0, 0, 0, 0, this.slewY, this.sections, 0, this.insR, this.insD, 0, 0, 0, this.asm, this.baseY, 0];
   }
-  reach(p: { x: number; z: number }) { const d = Math.hypot(p.x - this.x, p.z - this.z); return d >= 4 && d <= this.jib - 1; }
-  override available(w: World) { return this.taskId === 0 && w.isWorkTime() && w.weather.wind < WIND_CRANE_LIMIT; }
+  /** Saves from before the crane could grow: a free-standing crane at its old full height. */
+  restoreLegacy() {
+    this.ctype = 'free'; this.baseY = TC.base; this.sections = 20; this.slewY = slewHeight(20); this.asm = ASM_ALL;
+    this.ties = []; this.parts = []; this.op = null; this.jackDir = 0; this.cyl = 0; this.insK = 0; this.loadPart = ''; this.slingPart = '';
+    delete (this as { height?: number }).height;     // old saves stored a fixed overall height
+    this.syncJ(); this.snapshot();
+  }
+  /** Erected and working (not being erected or taken down past its working state). */
+  operational() { return (this.asm & ASM_ALL) === ASM_ALL && !this.removed; }
+  reach(p: { x: number; z: number }, rMin: number = TC.trolleyMin) { const d = Math.hypot(p.x - this.x, p.z - this.z); return d >= rMin && d <= this.jib - 1; }
+  override available(w: World) { return this.operational() && this.taskId === 0 && w.isWorkTime() && w.weather.wind < WIND_CRANE_LIMIT; }
   canTake(w: World, t: Task) {
-    if (t.type !== 'lift' || !liftLandingsOpen(w, t)) return false;
-    const a = liftPoint(w, t.d.from, t.d.mat, t.d.units, 'pick'), b = liftPoint(w, t.d.to, t.d.mat, t.d.units, 'drop');
-    return !!a && !!b && this.reach(a) && this.reach(b);
+    if (t.type !== 'lift') return false;
+    if (t.d.op) { if (!this.op || this.op.id !== t.d.op) return false; }
+    else if (!liftLandingsOpen(w, t)) return false;
+    const ends = liftEnds(w, t, t.d.units || 1, 'tower');
+    if (!ends) return false;
+    const rMin = t.d.op ? TC.trolleyAsm : TC.trolleyMin;
+    if (!this.reach(ends.from, rMin) || !this.reach(ends.to, rMin)) return false;
+    return !liftRefusal(w, this, t, ends);
   }
-  onAssign(w: World, t: Task) { this.lift = { phase: 'toPick', t: 0 }; this.slingT = 0; this.slingMat = ''; this.slingUnits = 0; t.state = 'travelling'; w.logistics.onLiftAssigned(t); }
+  onAssign(w: World, t: Task) {
+    this.lift = { phase: 'toPick', t: 0 }; this.slingT = 0; this.slingMat = ''; this.slingUnits = 0; this.slingPart = '';
+    t.state = 'travelling'; w.logistics.onLiftAssigned(t);
+  }
   hookWorld() { return { x: this.x + Math.sin(this.slew) * this.trolley, y: this.hookY, z: this.z + Math.cos(this.slew) * this.trolley }; }
 
   /** Drive joints toward a hook target. Returns true when within tolerance. */
@@ -116,57 +178,107 @@ export class TowerCrane extends Entity {
     this.loadYaw = wrapAngle(this.loadYaw + clamp(e, -SWIVEL_V * dt, SWIVEL_V * dt));
     return Math.abs(angleDiff(this.loadYaw, yaw)) < 0.015;
   }
-  private drive(dt: number, tx: number, ty: number, tz: number, hoistFirst: boolean): boolean {
+  drive(dt: number, tx: number, ty: number, tz: number, hoistFirst: boolean): boolean {
     const dx = tx - this.x, dz = tz - this.z;
-    const tSlew = Math.atan2(dx, dz), tR = clamp(Math.hypot(dx, dz), 4, this.jib - 1);
-    const eS = angleDiff(this.slew, tSlew), eR = tR - this.trolley, eY = ty - this.hookY;
+    const tSlew = Math.atan2(dx, dz);
+    let tR = clamp(Math.hypot(dx, dz), this.rMin, this.jib - 1);
+    const eS = angleDiff(this.slew, tSlew);
+    const eY = Math.min(ty, this.slewY - TC.hookTop) - this.hookY;
     const canTravel = !hoistFirst || this.hookY > Math.min(ty, this.clearY) - 1.0 || eY < 0;
+    // the hoist rope must never sweep into the introduction rails under the jib on the jacking side (mast-local
+    // |x| = railX, out to beamEnd): close in, slew towards or across them only once the trolley is out past their end
+    let slewOk = canTravel;
+    if (this.ctype !== 'climb' && (this.asm & ASM.cage) && Math.abs(eS) > 0.02) {
+      const off = angleDiff(this.jackDir, this.slew), lx = this.trolley * Math.sin(off), lz = this.trolley * Math.cos(off);
+      // look ahead by the stopping distance of the slew
+      const ahead = (this.slewV * this.slewV) / (2 * 0.16) + 0.03;
+      const lx2 = this.trolley * Math.sin(off + Math.sign(eS) * ahead);
+      const inside = lz > -0.5 && lz < CAGE.beamEnd + 0.4;
+      const between = Math.abs(lx) < CAGE.railX;
+      if (inside && (between || (Math.abs(lx2) < CAGE.railX + 0.25 && Math.abs(lx2) < Math.abs(lx)))) {
+        slewOk = false;
+        tR = Math.max(tR, CAGE.beamEnd + 0.8);
+      }
+    }
+    const eR = tR - this.trolley;
     // velocity profiles with acceleration limits
     const prof = (e: number, vmax: number, a: number) => Math.sign(e) * Math.min(vmax, Math.sqrt(2 * a * 0.8 * Math.abs(e)));
-    const vS = canTravel ? prof(eS, 0.4, 0.16) : 0;
+    const vS = slewOk ? prof(eS, 0.4, 0.16) : 0;
     this.slewV = approach(this.slewV, vS, 0.16 * dt);
+    if (!slewOk && Math.abs(this.slewV) < 0.002) this.slewV = 0;
     const vR = canTravel ? prof(eR, 3.0, 1.3) : 0;
     this.trolV = approach(this.trolV, vR, 1.3 * dt);
     const vY = prof(eY, 4.8, 2.4);
     this.hookV = approach(this.hookV, vY, 2.4 * dt);
     this.slew = wrapAngle(this.slew + this.slewV * dt);
-    this.trolley += this.trolV * dt;
-    this.hookY += this.hookV * dt;
+    this.trolley = Math.max(this.rMin - 0.05, this.trolley + this.trolV * dt);
+    this.hookY = Math.min(this.slewY - TC.hookTop, this.hookY + this.hookV * dt);
     return Math.abs(eS) < 0.008 && Math.abs(eR) < 0.10 && Math.abs(eY) < 0.08;
   }
-  safeY(w: World) { this.clearY = Math.max(8, w.maxStructureY() + 2.5); return Math.max(14, w.maxStructureY() + 6.5); }
+  /** Travel height for the hook: clear of the structure, never above the top of its travel under the jib. */
+  safeY(w: World) {
+    const top = this.slewY - TC.hookTop;
+    this.clearY = Math.min(top - 1, Math.max(8, w.maxStructureY() + 2.5));
+    return Math.min(top, Math.max(14, w.maxStructureY() + 6.5));
+  }
 
   override update(w: World, dt: number) {
     const t = this.taskId ? w.tasks.get(this.taskId) : undefined;
-    if (!t) {
-      // idle: park hook high, slow drift to rest
-      this.slingT = 0; this.slingMat = ''; this.slingUnits = 0;
-      this.drive(dt, this.x + Math.sin(this.slew) * this.trolley, this.safeY(w), this.z + Math.cos(this.slew) * this.trolley, false);
+    const drove = this.op ? runOp(w, this, dt) : false;
+    if (!this.operational()) {
+      // being erected or taken down: no lifts; the hook stays where the erection / dismantling left it
+      this.wait = '';
+      this.setState(this.op ? 'craneOp' : 'idle');
+    } else if (!t) {
+      // idle: park hook high, slow drift to rest (held by its own operation: stays parked in balance)
+      if (this.op?.hold && !drove) { this.slewV = 0; this.trolV = 0; this.hookV = 0; }
+      else if (!drove) {
+        this.slingT = 0; this.slingMat = ''; this.slingUnits = 0; this.slingPart = '';
+        this.rMin = TC.trolleyMin;
+        this.drive(dt, this.x + Math.sin(this.slew) * this.trolley, this.safeY(w), this.z + Math.cos(this.slew) * this.trolley, false);
+      }
       this.wait = w.weather.wind >= WIND_CRANE_LIMIT ? 'weather' : '';
-      this.setState(this.wait ? 'windHold' : 'idle');
+      this.setState(this.wait ? 'windHold' : this.op?.hold ? 'craneOp' : 'idle');
     } else {
       this.runLift(w, t, dt);
       this.hoursWorked += dt / 60 / TS;
     }
-    this.j[0] = this.slew; this.j[1] = this.trolley; this.j[2] = this.hookY;
-    this.j[3] = MAT_CODE(this.loadMat); this.j[4] = this.loadUnits;
-    this.j[5] = this.loadYaw; this.j[6] = this.slingT;
-    this.j[7] = MAT_CODE(this.slingMat); this.j[8] = this.slingUnits;
+    // the crane's own works waiting (parts on the way, the crew, a break, wind): the crane waits with them
+    if (this.op && !this.taskId) {
+      const ow = this.op.wait;
+      if (ow === 'parts' || ow === 'crew' || ow === 'break') this.wait = ow === 'parts' ? 'craneParts' : ow === 'crew' ? 'craneCrew' : 'craneBreak';
+      else if (ow === 'weather') this.wait = 'weather';
+    }
+    this.syncJ();
   }
+  syncJ() {
+    this.j[0] = this.slew; this.j[1] = this.trolley; this.j[2] = this.hookY;
+    this.j[3] = this.loadPart ? partCode(this.loadPart) : MAT_CODE(this.loadMat); this.j[4] = this.loadPart ? 1 : this.loadUnits;
+    this.j[5] = this.loadYaw; this.j[6] = this.slingT;
+    this.j[7] = this.slingPart ? partCode(this.slingPart) : MAT_CODE(this.slingMat); this.j[8] = this.slingPart ? 1 : this.slingUnits;
+    this.j[9] = this.slewY; this.j[10] = this.sections; this.j[11] = this.cyl;
+    this.j[12] = this.insR; this.j[13] = this.insD; this.j[14] = this.insK;
+    this.j[15] = this.pull; this.j[16] = this.pullYaw; this.j[17] = this.asm; this.j[18] = this.baseY;
+    this.j[19] = this.loadPart ? this.loadLen : this.slingLen;
+  }
+  private clearSling() { this.slingT = 0; this.slingMat = ''; this.slingUnits = 0; this.slingPart = ''; this.slingLen = 0; }
   runLift(w: World, t: Task, dt: number) {
     const L = this.lift; L.t += dt;
-    const mat = t.d.mat as CraneLoadMat;
+    const mat = (t.d.mat || '') as CraneLoadMat;
+    const part = t.d.part ? (partById(this, t.d.part)?.k ?? t.d.pk ?? '') : '';
     const units = this.loadUnits || t.d.units || 1;
-    const from = liftPoint(w, t.d.from, mat, units, 'pick'), to = liftPoint(w, t.d.to, mat, units, 'drop');
-    if (!from || !to) { this.slingT = 0; this.slingMat = ''; this.slingUnits = 0; w.logistics.liftFailed(t); return; }
-    const drop = craneLoadDrop(mat, units, CRANE_HOOK.tower.eyeY, CRANE_HOOK.tower.minDrop);
+    const ends = liftEnds(w, t, units, 'tower');
+    if (!ends) { this.clearSling(); this.loadPart = ''; w.logistics.liftFailed(t); return; }
+    const { from, to, drop } = ends;
     const safe = this.safeY(w);
-    this.setState(L.phase);
+    this.rMin = t.d.op ? TC.trolleyAsm : TC.trolleyMin;
+    const via = t.d.via as { x: number; y: number; z: number } | undefined;
+    this.setState(L.phase === 'held' ? 'craneOp' : L.phase);
     switch (L.phase) {
       case 'toPick':
-        this.slingT = 0; this.slingMat = ''; this.slingUnits = 0;
+        this.clearSling();
         this.swivelTo(dt, from.yaw);
-        if (this.drive(dt, from.x, Math.max(safe, from.y + drop + 2.5), from.z, true)) { L.phase = 'lowerPick'; L.t = 0; }
+        if (this.drive(dt, from.x, Math.max(safe, Math.min(from.y + drop + 2.5, this.slewY - TC.hookTop)), from.z, true)) { L.phase = 'lowerPick'; L.t = 0; }
         break;
       case 'lowerPick':
         this.swivelTo(dt, from.yaw);
@@ -182,12 +294,13 @@ export class TowerCrane extends Entity {
       case 'rigging': {
         const aligned = this.swivelTo(dt, from.yaw);
         const atPick = this.drive(dt, from.x, from.y + drop, from.z, false);
-        this.slingMat = mat; this.slingUnits = units;
+        if (part) { this.slingPart = part; this.slingLen = partById(this, t.d.part)?.len ?? 0; } else { this.slingMat = mat; this.slingUnits = units; }
         this.slingT = Math.min(1, L.t / 2.6);
         if (L.t >= 2.8 && atPick && aligned) {
           this.slingT = 1;
           const got = w.logistics.pickLoad(t);
-          this.loadMat = mat; this.loadUnits = got; this.slingUnits = got;
+          if (part) { this.loadPart = part; this.loadLen = this.slingLen; }
+          else { this.loadMat = mat; this.loadUnits = got; this.slingUnits = got; }
           L.phase = 'hoist'; L.t = 0; t.state = 'executing';
           w.logistics.riggerDone(t);
         }
@@ -196,12 +309,27 @@ export class TowerCrane extends Entity {
       case 'hoist':
         this.slingT = 1;
         this.swivelTo(dt, to.yaw);
-        if (this.drive(dt, from.x, Math.max(safe, to.y + drop + 2.5), from.z, false) || this.hookY > safe - 0.5) { L.phase = 'toDrop'; L.t = 0; }
+        if (this.drive(dt, from.x, Math.max(safe, Math.min(to.y + drop + 2.5, this.slewY - TC.hookTop)), from.z, false) || this.hookY > safe - 0.5) { L.phase = via ? 'toVia' : 'toDrop'; L.t = 0; }
+        break;
+      case 'toVia':
+        this.slingT = 1;
+        this.swivelTo(dt, to.yaw);
+        if (this.drive(dt, via!.x, Math.max(safe, via!.y), via!.z, true)) { L.phase = 'downVia'; L.t = 0; }
+        break;
+      case 'downVia':
+        this.slingT = 1;
+        this.swivelTo(dt, to.yaw);
+        if (this.drive(dt, via!.x, via!.y, via!.z, false)) { L.phase = 'acrossVia'; L.t = 0; }
+        break;
+      case 'acrossVia':
+        this.slingT = 1;
+        this.swivelTo(dt, to.yaw);
+        if (this.drive(dt, to.x, via!.y, to.z, false)) { L.phase = 'lowerDrop'; L.t = 0; }
         break;
       case 'toDrop':
         this.slingT = 1;
         this.swivelTo(dt, to.yaw);
-        if (this.drive(dt, to.x, Math.max(safe, to.y + drop + 2.5), to.z, true)) { L.phase = 'lowerDrop'; L.t = 0; }
+        if (this.drive(dt, to.x, Math.max(safe, Math.min(to.y + drop + 2.5, this.slewY - TC.hookTop)), to.z, true)) { L.phase = 'lowerDrop'; L.t = 0; }
         break;
       case 'lowerDrop': {
         this.slingT = 1;
@@ -210,24 +338,44 @@ export class TowerCrane extends Entity {
         if (atDrop && aligned) {
           // Hand off at exact aligned landing pose (0 m / 0° jump), then unwrap slings during release
           this.holdX = to.x; this.holdY = to.y + drop; this.holdZ = to.z; this.holdYaw = to.yaw;
+          if (t.d.hold) { L.phase = 'held'; L.t = 0; t.state = 'completing'; break; }
           w.logistics.dropLoad(t, this.loadUnits);
-          this.loadMat = ''; this.loadUnits = 0;
+          this.loadMat = ''; this.loadUnits = 0; this.loadPart = '';
           L.phase = 'release'; L.t = 0; t.state = 'completing';
         }
         break;
       }
+      case 'held':
+        // an assembly lift: the crane holds the part in place while the crew takes it over (introduction trolley,
+        // collar halves and rods drawn in and pinned); the operation lets go by setting t.d.rel
+        this.swivelTo(dt, this.holdYaw);
+        this.drive(dt, this.holdX, this.holdY, this.holdZ, false);
+        if (t.d.rel) {
+          w.logistics.dropLoad(t, 1);
+          this.loadMat = ''; this.loadUnits = 0; this.loadPart = '';
+          L.phase = 'release'; L.t = 0;
+        }
+        break;
       case 'release':
         this.swivelTo(dt, this.holdYaw);
         this.drive(dt, this.holdX, this.holdY, this.holdZ, false);
         this.slingT = Math.max(0, 1 - L.t / 1.5);
         if (L.t >= 1.7) {
-          this.slingT = 0; this.slingMat = ''; this.slingUnits = 0;
+          this.clearSling(); this.pull = 0;
           L.phase = 'clear'; L.t = 0;
         }
         break;
-      case 'clear':
-        if (this.drive(dt, this.holdX, this.holdY + 3.5, this.holdZ, false) || L.t > 3) { L.phase = ''; w.tasks.complete(w, t); this.setState('idle'); }
+      case 'clear': {
+        // assembly lifts may first draw the hook out (radially, at its height) away from what it just placed
+        if (t.d.clearR && !L.v) {
+          const a = Math.atan2(this.holdX - this.x, this.holdZ - this.z);
+          if (this.drive(dt, this.x + Math.sin(a) * t.d.clearR, this.holdY, this.z + Math.cos(a) * t.d.clearR, false)) { L.v = 1; L.t = 0; }
+          break;
+        }
+        const cx = t.d.clearR ? this.hookWorld().x : this.holdX, cz = t.d.clearR ? this.hookWorld().z : this.holdZ;
+        if (this.drive(dt, cx, Math.min(this.holdY + 3.5, this.slewY - TC.hookTop), cz, false) || L.t > 3) { L.phase = ''; w.tasks.complete(w, t); this.setState('idle'); }
         break;
+      }
     }
   }
 }
@@ -258,12 +406,15 @@ export class MobileCrane extends Vehicle {
   override available(w: World) { return this.active && this.taskId === 0 && this.state === 'ready' && w.isWorkTime() && w.weather.wind < WIND_CRANE_LIMIT; }
   reach(p: { x: number; z: number }) { const c = this.pivot3(); const d = Math.hypot(p.x - c.x, p.z - c.z); return d >= 3.5 && d <= this.reachMax; }
   canTake(w: World, t: Task) {
-    if (t.type !== 'lift' || !liftLandingsOpen(w, t)) return false;
+    if (t.type !== 'lift' || t.d.part || !liftLandingsOpen(w, t)) return false;
     const a = liftPoint(w, t.d.from, t.d.mat, t.d.units, 'pick'), b = liftPoint(w, t.d.to, t.d.mat, t.d.units, 'drop');
     if (!a || !b || !this.reach(a) || !this.reach(b)) return false;
+    const c = this.pivot3();
+    const maxR = Math.max(Math.hypot(a.x - c.x, a.z - c.z), Math.hypot(b.x - c.x, b.z - c.z));
+    if (liftWeight(t.d.mat, t.d.units || 1) > mobileRated(maxR) * LOAD_SLACK.factor) return false;
     // the boom must pass over whatever stands between the crane and each end
     const ok = (p: { x: number; y: number; z: number }) => {
-      const c = this.pivot3(), r = Math.hypot(p.x - c.x, p.z - c.z);
+      const r = Math.hypot(p.x - c.x, p.z - c.z);
       const tip = Math.max(p.y + 6, c.y + 6, this.clearTip(w, Math.atan2(p.x - c.x, p.z - c.z), r));
       return Math.hypot(r, tip - c.y) + 0.5 <= MC_BOOM_MAX;
     };
@@ -363,7 +514,13 @@ export class MobileCrane extends Vehicle {
         break;
       case 'setup':
         this.out = Math.min(1, this.out + dt / 7);
-        if (this.out >= 1) { this.driveBoom(dt, this.hookWorld().x, this.tipY() - 3, this.hookWorld().z, w); if (this.stateT > 10) this.setState('ready'); }
+        if (this.out >= 1) {
+          // hold the hook where it is (at least 6 m up): a target relative to the tip (tipY() - 3) asked for a tip
+          // 0.8 m above the current one every step, so the boom kept growing while it set up
+          const h = this.hookWorld();
+          this.driveBoom(dt, h.x, Math.max(this.hookY, 6), h.z, w);
+          if (this.stateT > 10) this.setState('ready');
+        }
         break;
       case 'ready': {
         if (this.homeZone() !== this.zoneId && !this.taskId) { this.setState('stow'); break; }
@@ -375,7 +532,7 @@ export class MobileCrane extends Vehicle {
           this.idleFor += dt;
           const h = this.hookWorld(), c = this.pivot3();
           if (this.idleFor > 20) this.driveBoom(dt, c.x + Math.sin(this.yaw) * 9, this.y + 3, c.z + Math.cos(this.yaw) * 9, w);
-          else this.driveBoom(dt, h.x, Math.max(this.tipY() - 3, 6), h.z, w);
+          else this.driveBoom(dt, h.x, Math.max(this.hookY, 6), h.z, w);
           this.wait = '';
         }
         break;

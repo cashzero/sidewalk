@@ -22,10 +22,12 @@ export const GRID_H = LOT.z1 - LOT.z0;   // 88
 export const LANE_OFFSET_CITY = 1.9;
 export const LANE_OFFSET_SITE = 1.5;
 
-export type Trade = 'laborer' | 'rebar' | 'carpenter' | 'concrete' | 'facade' | 'mep';
+/** 'erector': the tower-crane erection crew, a subcontract that comes for each crane job and leaves (not hired in the
+ *  sandbox, so not in TRADES). */
+export type Trade = 'laborer' | 'rebar' | 'carpenter' | 'concrete' | 'facade' | 'mep' | 'erector';
 export const TRADES: Trade[] = ['laborer', 'rebar', 'carpenter', 'concrete', 'facade', 'mep'];
 export const TRADE_LABEL: Record<Trade, string> = {
-  laborer: '普工', rebar: '鋼筋工', carpenter: '模板工', concrete: '混凝土工', facade: '外牆工', mep: '水電工',
+  laborer: '普工', rebar: '鋼筋工', carpenter: '模板工', concrete: '混凝土工', facade: '外牆工', mep: '水電工', erector: '塔吊安裝工',
 };
 
 export type Material = 'rebar' | 'formwork' | 'facade' | 'mep' | 'blocks';
@@ -56,8 +58,17 @@ export const LOADER_BUCKET = 3.0;
 
 /** Day wage, paid for every day a worker comes to site (a night shift is paid as another day at NIGHT_WAGE_FACTOR). */
 export const WAGE_PER_DAY: Record<Trade, number> = {
-  laborer: 260, rebar: 360, carpenter: 360, concrete: 340, facade: 400, mep: 420,
+  laborer: 260, rebar: 360, carpenter: 360, concrete: 340, facade: 400, mep: 420, erector: 0,
 };
+/**
+ * Tower-crane work, paid as subcontracts when each job starts (the erection crew's wages are included; docs/TOWER_CRANE.md
+ * §8): erection / dismantling, a jacking per section added or removed, a tie installed or removed, an internal climb.
+ * Crane parts (sections, ties, climbing gear) are rented and paid when delivered; transport per truck.
+ */
+export const CRANE_FEE = {
+  erect: 68000, dismantle: 52000, jackSection: 3200, tie: 9800, untie: 6200, climb: 14000,
+  sectionRent: 1800, tieRent: 5200, climbGear: 9600, truck: 1400, patch: 900, closure: 2600,
+} as const;
 export const NIGHT_WAGE_FACTOR = 1.3;
 export const RECRUIT_FEE = 600;
 
@@ -97,3 +108,6 @@ export const CURE_RAFT = 240;
 export const CURE_WALL = 180;
 
 export const WIND_CRANE_LIMIT = 13;        // m/s
+/** Tower-crane erection, jacking, ties and dismantling stop above this wind (Beaufort 4); a section or a tie part
+ *  already under way is finished and bolted first (docs/TOWER_CRANE.md §5). */
+export const WIND_JACK_LIMIT = 8.3;        // m/s

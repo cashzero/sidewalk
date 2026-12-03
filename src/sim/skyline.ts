@@ -4,6 +4,8 @@
 import type { World } from './world.ts';
 import { type Building, type Elem, F } from './building.ts';
 import { scaffoldElemTop } from './scaffold.ts';
+import type { TowerCrane } from './agents/cranes.ts';
+import { TC, CAGE, TIE, ASM, rodDistance, tieGeom, unrot } from './craneGeometry.ts';
 
 const PAD = 2;           // index margin around the footprint (scaffold sits ~1 m outside)
 const NONE = -Infinity;
@@ -65,9 +67,60 @@ function indexOf(b: Building): Index {
   return ix;
 }
 
-/** Highest built point over ground point (x, z) across all buildings; -Infinity where nothing stands. */
-export function structTop(w: World, x: number, z: number): number {
+/** The site's tower crane while any of it stands (docs/TOWER_CRANE.md §8). */
+function standingCrane(w: World): TowerCrane | undefined {
+  for (const e of w.list) if (e.kind === 'towerCrane' && !e.removed) return (e as TowerCrane).asm ? e as TowerCrane : undefined;
+  return undefined;
+}
+/**
+ * Top of the tower crane over ground point (x, z): its mast with the jacking cage up to the top of the slewing parts,
+ * its foundation block, and the tie rods in place (docs/TOWER_CRANE.md §8). Booms keep above or away from them.
+ */
+export function craneTop(w: World, x: number, z: number, tc = standingCrane(w)): number {
+  if (!tc) return NONE;
   let top = NONE;
+  const m = Math.max(Math.abs(x - tc.x), Math.abs(z - tc.z));
+  if (m < CAGE.deckOut + 0.25) top = tc.slewY + 3.2;
+  else if (tc.ctype !== 'climb' && m < TC.foot + 0.1) top = tc.baseY;
+  // introduction rails projecting out on the jacking side under the slewing support (open centre slot for the hoist rope)
+  if (tc.ctype !== 'climb' && (tc.asm & ASM.cage)) {
+    const loc = unrot(tc.jackDir, x - tc.x, z - tc.z);
+    if (loc.z >= -CAGE.post && loc.z <= CAGE.beamEnd + 0.25 && Math.abs(Math.abs(loc.x) - CAGE.railX) <= 0.22) {
+      top = Math.max(top, tc.slewY + 0.3);
+    }
+  }
+  const host = tc.ties.length ? w.bmap[w.site.crane.host] : undefined;
+  if (host) for (const t of tc.ties) {
+    const bits = [TIE.rod0, TIE.rod1, TIE.rod2];
+    if (!(t.st & (bits[0] | bits[1] | bits[2] | TIE.collarA | TIE.collarB))) continue;
+    const g = tieGeom(host, t.lv, tc.x, tc.z);
+    for (const [i, r] of g.rods.entries()) if (t.st & bits[i] && rodDistance(r, x, z) < 0.3) top = Math.max(top, g.y + 0.15);
+  }
+  return top;
+}
+
+/**
+ * Depth (m) by which 3D point (x, y, z) enters the tower crane's overhead jib / counter-jib sweep band (≤ 0 = clear).
+ * Booms working below the jib are unaffected; booms rising into the jib height while the crane is still low clip here.
+ */
+export function craneJibDepth(w: World, x: number, y: number, z: number, tc = standingCrane(w)): number {
+  if (!tc || !(tc.asm & (ASM.jib1 | ASM.cjib))) return -Infinity;
+  const r = Math.hypot(x - tc.x, z - tc.z);
+  if (r <= CAGE.deckOut + 0.25 || r > tc.jib + 0.3) return -Infinity;
+  const yLo = tc.slewY + 0.55;
+  const yHi = tc.slewY + 0.93 + 2.63 - Math.min(1, r / tc.jib) * 1.71 + 0.2;
+  if (y <= yLo || y >= yHi) return -Infinity;
+  return Math.min(y - yLo, yHi - y);
+}
+/** Underside elevation of the tower crane's jib sweep if a circle of `margin` around (x, z) overlaps it; else Infinity. */
+export function craneJibCeiling(w: World, x: number, z: number, margin = 0, tc = standingCrane(w)): number {
+  if (!tc || !(tc.asm & (ASM.jib1 | ASM.cjib))) return Infinity;
+  return Math.hypot(x - tc.x, z - tc.z) <= tc.jib + margin ? tc.slewY + 0.55 : Infinity;
+}
+
+/** Highest built point over ground point (x, z) across all buildings and the tower crane; -Infinity where nothing stands. */
+export function structTop(w: World, x: number, z: number, tc = standingCrane(w)): number {
+  let top = craneTop(w, x, z, tc);
   for (const b of w.buildings) {
     const ix = indexOf(b);
     const i = Math.floor(x - ix.x0), k = Math.floor(z - ix.z0);
@@ -85,10 +138,11 @@ export function skylineProfile(w: World, ox: number, oz: number, heading: number
   const n = Math.max(1, Math.round((s1 - s0) / ds) + 1);
   const out = new Float64Array(n);
   const sx = Math.sin(heading), sz = Math.cos(heading);
+  const tc = standingCrane(w);
   for (let k = 0; k < n; k++) {
     const s = s0 + k * ds, x = ox + sx * s, z = oz + sz * s;
     // the boom is ~0.5 m wide: take the higher of the two edges
-    const t = Math.max(structTop(w, x + sz * 0.3, z - sx * 0.3), structTop(w, x - sz * 0.3, z + sx * 0.3));
+    const t = Math.max(structTop(w, x + sz * 0.3, z - sx * 0.3, tc), structTop(w, x - sz * 0.3, z + sx * 0.3, tc));
     out[k] = Math.max(t, w.terrain.heightAt(x, z));
   }
   return out;
@@ -96,6 +150,26 @@ export function skylineProfile(w: World, ox: number, oz: number, heading: number
 
 /** Built geometry at a pipe's height. A slab below the hose does not obstruct it. */
 export function pipeObstructed(w: World, x: number, y: number, z: number, radius = 0.13): boolean {
+  // the tower crane's foundation block, mast, jacking cage, rails and tie rods
+  const tc = standingCrane(w);
+  if (tc) {
+    const m = Math.max(Math.abs(x - tc.x), Math.abs(z - tc.z)) - radius;
+    if (tc.ctype !== 'climb' && m < TC.foot + 0.05 && y - radius < tc.baseY) return true;
+    if (m < TC.chord + 0.05 && y + radius > tc.baseY - (tc.ctype === 'climb' ? 0 : TC.base) && y - radius < tc.slewY) return true;
+    if (tc.ctype !== 'climb' && (tc.asm & ASM.cage) && y + radius > tc.slewY - CAGE.height && y - radius < tc.slewY + 0.3) {
+      if (m < CAGE.deckOut + 0.1) return true;
+      const loc = unrot(tc.jackDir, x - tc.x, z - tc.z);
+      if (loc.z >= -CAGE.post - radius && loc.z <= CAGE.beamEnd + 0.2 + radius && Math.abs(loc.x) <= CAGE.railX + 0.2 + radius && y + radius > tc.slewY - CAGE.railBot - 0.15) return true;
+    }
+    const host = tc.ties.length ? w.bmap[w.site.crane.host] : undefined;
+    if (host) for (const t of tc.ties) {
+      const bits = [TIE.rod0, TIE.rod1, TIE.rod2];
+      if (!(t.st & (bits[0] | bits[1] | bits[2]))) continue;
+      const g = tieGeom(host, t.lv, tc.x, tc.z);
+      if (Math.abs(y - g.y) > 0.25 + radius) continue;
+      for (const [i, r] of g.rods.entries()) if (t.st & bits[i] && rodDistance(r, x, z) < 0.2 + radius) return true;
+    }
+  }
   for (const b of w.buildings) {
     const ix = indexOf(b);
     const x0 = Math.max(0, Math.floor(x - radius - ix.x0)), x1 = Math.min(ix.nx - 1, Math.floor(x + radius - ix.x0));

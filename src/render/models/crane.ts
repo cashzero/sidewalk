@@ -5,10 +5,16 @@ import { cargoSlings } from './cargoSling.ts';
 import { MATERIALS } from '../../sim/config.ts';
 import { SCAFFOLD_MAT_CODE, type CraneLoadMat } from '../../sim/agents/cranes.ts';
 import { TOWER_CRANE } from '../../sim/layout.ts';
-import { TOWER_CONTACTS, TOWER_MAST, bindTowerCraneAsset, towerCraneAsset } from './towerCraneAsset.ts';
+import { MAX_SECTIONS, TOWER_CONTACTS, TOWER_MAST, bindTowerCraneAsset, towerCraneAsset } from './towerCraneAsset.ts';
 import { vehicleLodInstance, type VehicleDetail } from './vehicleAsset.ts';
+import type { World } from '../../sim/world.ts';
+import type { TowerCrane } from '../../sim/agents/cranes.ts';
+import { PART_CODE0, TC } from '../../sim/craneGeometry.ts';
+import { craneRig } from './craneRig.ts';
+import { partHookRig } from './craneParts.ts';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
 function towerCraneFallback() {
   const paint = mat({ color: PAL.yellow, rough: .53, metal: .22, vc: false });
@@ -30,7 +36,7 @@ function towerCraneFallback() {
   const hook = group(root, 'hook', 0, 0, 0);
   const templates = group(root, 'templates', 0, 0, 0);
   const y = TOWER_CONTACTS.rail, end = TOWER_CRANE.jib;
-  root.add(box(6.15, 1.2, 6.15, concrete, { y: .6 }));
+  root.add(box(6.15, 1.2, 6.15, concrete, { y: .6, name: 'foundation' }));
   const lattice: THREE.BufferGeometry[] = [];
   const corners = [V(-1.02, 0, -1.02), V(1.02, 0, -1.02), V(1.02, 0, 1.02), V(-1.02, 0, 1.02)];
   for (const [i, a] of corners.entries()) {
@@ -81,12 +87,18 @@ function towerCraneFallback() {
   return bindTowerCraneAsset(root);
 }
 
-export function towerCraneModel(detail: () => VehicleDetail, load = towerCraneAsset): Model {
+export function towerCraneModel(detail: () => VehicleDetail, load = towerCraneAsset, w?: World): Model {
   const root = new THREE.Group(), hook = new THREE.Group(), cables = new THREE.Group();
   const cargo = new THREE.Group();
   cargo.name = 'suspended_cargo';
   hook.add(cargo);
   const slings = cargoSlings(cargo, TOWER_CONTACTS.eyeY, 2.1);
+  const parts = partHookRig(hook, cables);
+  const eyeWorld = new THREE.Vector3();
+  // the works: jacking cage, ties, parts on the pad (docs/TOWER_CRANE.md); mast_segment in tower-crane.glb already carries the internal ladder
+  const works = craneRig(w, (o) => { o.userData.pickRoot = root; });
+  root.add(works.group);
+  const im = new THREE.Matrix4(), iq = new THREE.Quaternion(), ip = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
   const ropes = [new ScreenRope(0x202226, .05), new ScreenRope(0x202226, .05)];
   for (const [i, rope] of ropes.entries()) rope.mesh.name = `hoist_rope_${i}`;
   cables.add(...ropes.map((r) => r.mesh), slings.group);
@@ -99,17 +111,37 @@ export function towerCraneModel(detail: () => VehicleDetail, load = towerCraneAs
   return {
     root, extra: [hook, cables],
     update(e, a, t, night) {
-      const rig = loadRig(detail()) ?? (fallback ??= towerCraneFallback());
+      const det = detail();
+      const rig = loadRig(det) ?? (fallback ??= towerCraneFallback());
       if (mounted !== rig) {
         mounted?.root.removeFromParent();
         mounted?.hook.removeFromParent();
         root.add(rig.root);
+        // the asset stays the model's first child (the works and the mast ladder follow it)
+        root.children.splice(root.children.indexOf(rig.root), 1);
+        root.children.unshift(rig.root);
         hook.add(rig.hook);
         rig.root.traverse(mark);
         rig.hook.traverse(mark);
         mounted = rig;
       }
+      const tc = e as TowerCrane;
       const angle = lja(e, 0, a), hy = lj(e, 2, a);
+      // the mast as built so far and the top riding on it (or up the jacking cage)
+      const S = e.j[9] !== undefined ? lj(e, 9, a) : TOWER_MAST.slewY;
+      const n = Math.max(0, Math.min(MAX_SECTIONS, Math.round(e.j[10] ?? 20))), base = e.j[18] ?? TOWER_MAST.base;
+      const dir = tc.jackDir ?? 0;
+      const mk = `${n}:${base.toFixed(3)}:${dir.toFixed(3)}`;
+      if (rig.mastKey.v !== mk) {
+        rig.mastKey.v = mk;
+        iq.setFromAxisAngle(Y_AXIS, dir);
+        for (let i = 0; i < n; i++) rig.mast.setMatrixAt(i, im.compose(ip.set(0, base + TC.section * i, 0), iq, one));
+        rig.mast.count = n; rig.mast.instanceMatrix.needsUpdate = true;
+        rig.mast.computeBoundingSphere();
+      }
+      rig.slew.position.y = S;
+      if (rig.foundation) rig.foundation.visible = tc.ctype !== 'climb';
+      works.update(tc, a, det);
       rig.slew.rotation.y = angle;
       rig.trolley.position.z = lj(e, 1, a);
       rig.trolley.getWorldPosition(trolleyPosition);
@@ -147,20 +179,25 @@ export function towerCraneModel(detail: () => VehicleDetail, load = towerCraneAs
         rig.hookRopes[i].getWorldPosition(to);
         rope.set(from, to);
       }
-      const key = `${code}:${count}`;
+      // a crane part (docs/TOWER_CRANE.md) hangs on its own slings; materials on basket slings
+      const isPart = code >= PART_CODE0, sIsPart = sCode >= PART_CODE0;
+      const key = isPart ? '' : `${code}:${count}`;
       if (key !== lastKey) {
         lastKey = key;
-        buildCargo(cargo, code, units, 'hook');
+        buildCargo(cargo, isPart ? 0 : code, units, 'hook');
         cargo.traverse(mark);
       }
-      const slingKey = `${sCode}:${sCount}`;
+      const slingKey = sIsPart ? '' : `${sCode}:${sCount}`;
       if (slingKey !== lastSlingKey) {
         lastSlingKey = slingKey;
-        const m: CraneLoadMat | undefined = sCode === SCAFFOLD_MAT_CODE ? 'scaffold' : MATERIALS[sCode - 1];
+        const m: CraneLoadMat | undefined = sIsPart ? undefined : sCode === SCAFFOLD_MAT_CODE ? 'scaffold' : MATERIALS[sCode - 1];
         slings.setLoad(m, sCount);
       }
-      slings.setProgress(slingT);
+      slings.setProgress(sIsPart ? 0 : slingT);
       slings.update();
+      rig.eye.getWorldPosition(eyeWorld);
+      parts.update(isPart ? code : 0, sIsPart ? sCode : 0, e.j[19] ?? 0, slingT, loadYaw, lj(e, 15, a), lja(e, 16, a), eyeWorld);
+      parts.cargo.traverse(mark);
       rig.lamp.emissiveIntensity = (Math.sin(t * 3) > 0 ? 1 : .15) * (.3 + night * 2);
     },
     hook: () => hook.position.clone(),

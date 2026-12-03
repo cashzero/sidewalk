@@ -11,6 +11,9 @@ import { lockLabel } from '../sim/locks.ts';
 import { zoneById } from '../sim/layout.ts';
 import { pathOf } from '../render/navOverlay.ts';
 import { WAIT_LABEL, STATE_LABEL } from './labels.ts';
+import type { Task } from '../sim/tasks.ts';
+import { liftEnds, type MobileCrane, type TowerCrane } from '../sim/agents/cranes.ts';
+import { OP_LABEL, liftRefusal, opStatus, towerCrane } from '../sim/craneWorks.ts';
 
 export const lockName = (w: World, key: string) => lockLabel(key, (id) => w.ent(id)?.name);
 const live = (w: World, id: number) => { const e = w.ent(id); return e && !e.removed ? e : undefined; };
@@ -20,7 +23,40 @@ export const NOT_WAITING = new Set(['', 'loading', 'unloading']);
 /** What an entity is doing, in words (its task, else its state). */
 export function doing(w: World, e: Entity): string {
   const t = e.taskId ? w.tasks.get(e.taskId) : undefined;
+  if (!t && e.kind === 'towerCrane' && (e as TowerCrane).op) return opStatus(e as TowerCrane);
   return t ? t.label : (STATE_LABEL[e.state] ?? e.state);
+}
+
+/**
+ * The tower crane's own works holding its lifts (docs/TOWER_CRANE.md §5.2), e.g. 「塔吊頂升加節中（第 2/3 節），停吊」;
+ * '' while it takes lifts.
+ */
+export function craneHold(w: World): string {
+  const tc = towerCrane(w);
+  if (!tc) return '';
+  if (!tc.operational()) return tc.asm ? `塔吊${tc.op ? OP_LABEL[tc.op.kind] : '組立'}中，尚不能吊運` : '塔吊尚未組立';
+  const op = tc.op;
+  if (!op?.hold) return '';
+  const sec = op.kind === 'jack' || op.kind === 'lower' ? `（第 ${Math.min(op.n, op.done + 1)}/${op.n} 節）` : '';
+  return `塔吊${OP_LABEL[op.kind]}中${sec}，停吊`;
+}
+
+/**
+ * Why a pending lift task is not being dispatched right now (read-only derivation, docs/TOWER_CRANE.md §8):
+ * 'craneOp', 'craneLow', 'craneDown', 'overload', or 'craneBusy'.
+ */
+export function liftWait(w: World, t: Task): string {
+  const tc = towerCrane(w);
+  const ends = liftEnds(w, t, t.d.units || 1, 'tower');
+  const tcReason = tc ? liftRefusal(w, tc, t, ends) : 'craneDown';
+  if (!tcReason) return 'craneBusy';
+  // if a mobile crane on site can take this lift instead, it is only queued for a crane
+  if (!t.d.op && t.kinds.includes('mobileCrane')) {
+    for (const e of w.list) {
+      if (e.kind === 'mobileCrane' && !e.removed && (e as MobileCrane).canTake(w, t)) return 'craneBusy';
+    }
+  }
+  return tcReason;
 }
 
 /** Where an entity is, in words. */
@@ -28,6 +64,7 @@ export function whereIs(w: World, e: Entity): string {
   if (e.kind === 'worker') {
     const k = e as Worker;
     if (!k.onSite) return '未到場';
+    if (k.mode === 'c') return `塔吊上（高 ${k.y.toFixed(1)} m）`;
     return k.mode === 'b' && w.bmap[k.bId] ? `${k.bId}棟 ${w.construction.levelName(w.bmap[k.bId], k.level)}` : '地面';
   }
   const v = e as Vehicle;
@@ -62,8 +99,20 @@ export interface Why {
 /** Why an entity is waiting (null when it is not). */
 export function why(w: World, e: Entity): Why | null {
   const t = e.taskId ? w.tasks.get(e.taskId) : undefined;
-  if (NOT_WAITING.has(e.wait)) return t?.wait && !NOT_WAITING.has(t.wait) ? { reason: t.wait, label: WAIT_LABEL[t.wait] ?? t.wait, mins: -1 } : null;
-  const out: Why = { reason: e.wait, label: WAIT_LABEL[e.wait] ?? e.wait, mins: e.waitOf === e.wait ? w.gm - e.waitSince : 0 };
+  // waiting for a crane while the tower crane is held by its own works: say so
+  const label = (r: string) => (r === 'craneBusy' || r === 'craneOp' ? craneHold(w) : '') || (WAIT_LABEL[r] ?? r);
+  if (NOT_WAITING.has(e.wait)) {
+    if (t?.wait && !NOT_WAITING.has(t.wait)) return { reason: t.wait, label: label(t.wait), mins: -1 };
+    if (e.kind === 'flatbed' && e.wait === 'unloading') {
+      const lt = w.tasks.list().find((x) => x.type === 'lift' && x.state === 'pending' && x.d.from?.type === 'truck' && x.d.from.id === e.id);
+      if (lt) {
+        const lw = liftWait(w, lt);
+        if (lw !== 'craneBusy') return { reason: lw, label: label(lw), mins: e.waitOf === e.wait ? w.gm - e.waitSince : 0 };
+      }
+    }
+    return null;
+  }
+  const out: Why = { reason: e.wait, label: label(e.wait), mins: e.waitOf === e.wait ? w.gm - e.waitSince : 0 };
   out.queue = queueOf(w, e.id);
   const v = e as Vehicle;
   if (typeof v.blocker === 'number' && v.blocker && v.blocker !== e.id && (v.blockT ?? 0) > 0.3) out.blocker = live(w, v.blocker);
@@ -89,6 +138,11 @@ export function waiting(w: World): { e: Entity; why: Why }[] {
 export function next(w: World, e: Entity): string[] {
   if (e.kind === 'worker') {
     const k = e as Worker, out: string[] = [];
+    if (k.mode === 'c') {
+      if (k.cpath.length) out.push('沿塔身爬梯／平台移動');
+      else if (e.taskId) out.push(`塔吊作業：${doing(w, e)}`);
+      return out;
+    }
     let b = k.mode === 'b' ? k.bId : '';
     for (const st of k.steps) {
       if (out.length >= 3) break;

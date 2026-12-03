@@ -13,6 +13,9 @@ import { Excavator, DumpTruck, Loader, Bulldozer, Roller } from '../../src/sim/a
 import { PumpTruck, Forklift } from '../../src/sim/agents/trucks.ts';
 import { MobileCrane } from '../../src/sim/agents/cranes.ts';
 import type { Vehicle } from '../../src/sim/vehicle.ts';
+import { CAGE, TC, slewHeight } from '../../src/sim/craneGeometry.ts';
+import { topTieY, towerCrane } from '../../src/sim/craneWorks.ts';
+import { floorNeed } from '../../src/sim/craneSite.ts';
 
 export const STEPS_PER_HOUR = 20 * 60 * TS;   // 20 Hz, TS sim seconds per game minute
 export { newGame, completeWP };
@@ -79,11 +82,12 @@ const RANK: Record<string, number> = { pending: 0, assigned: 1, travelling: 2, p
 const BACK_OK = new Set(['preparing>travelling', 'executing>travelling']);
 const legal = (a: string, b: string) => b === 'pending' || b === 'cancelled' || RANK[b] > RANK[a] || BACK_OK.has(`${a}>${b}`);
 /** Tasks that legitimately run for many hours (continuous machine work, long pours). */
-const LONG_TASKS = new Set(['dig', 'grade', 'pour', 'pourCrew', 'spread', 'backfill', 'compact', 'loadOut', 'pile', 'drivePile']);
+const LONG_TASKS = new Set(['dig', 'grade', 'pour', 'pourCrew', 'spread', 'backfill', 'compact', 'loadOut', 'pile', 'drivePile', 'crane']);
 
 export interface RunReport { violations: string[]; stuck: string[]; hours: number }
 export interface RunOpts { until?: (w: World) => boolean; checkEvery?: number; stuckHours?: number; onHour?: (w: World, h: number) => void }
 
+const holdSeen = new WeakMap<World, { op: number; tasks: Set<number> }>();
 function invariants(w: World, out: Set<string>) {
   const bad = (s: string) => { if (out.size < 200) out.add(s); };
   for (const e of w.list) {
@@ -110,6 +114,30 @@ function invariants(w: World, out: Set<string>) {
     if (s.reserved[m as keyof typeof s.reserved] < -1e-6) bad(`negative reservation ${m} in ${s.id}`);
   }
   if (!Number.isFinite(w.inv.cost) || w.inv.cost < 0) bad('cost record not finite');
+  // the tower crane (docs/TOWER_CRANE.md §9): the top rides only between its seat and one jacking raise above it,
+  // never higher than the free-standing / above-the-top-tie limits, no other lifts while its own works hold it, and no
+  // lift to a floor the crane is not yet tall enough for
+  const tc = towerCrane(w);
+  if (tc && tc.asm) {
+    const seat = slewHeight(tc.sections, tc.baseY);
+    if (tc.slewY < seat - 1e-6 || tc.slewY > seat + CAGE.raise + 1e-6) bad(`tower crane top ${tc.slewY.toFixed(2)} off its mast (${tc.sections} sections, seat ${seat.toFixed(2)})`);
+    if (tc.ctype !== 'climb' && seat > TC.freeMax + 1e-6) {
+      const ty = topTieY(w, tc);
+      if (ty === null) bad(`tower crane at ${seat.toFixed(1)} m above the free-standing limit without a tie`);
+      else if (seat - ty > TC.aboveTieMax + 1e-6) bad(`tower crane mast ${(seat - ty).toFixed(1)} m above its top tie`);
+    }
+    const t = tc.taskId ? w.tasks.get(tc.taskId) : undefined;
+    // a lift already under way when the hold began is finished first; no new one is taken while held
+    if (tc.op?.hold) {
+      let h = holdSeen.get(w);
+      if (!h || h.op !== tc.op.id) { h = { op: tc.op.id, tasks: new Set(tc.taskId ? [tc.taskId] : []) }; holdSeen.set(w, h); }
+      if (t && t.d.op !== tc.op.id && !h.tasks.has(t.id)) bad(`tower crane took lift ${t.id} "${t.label}" while held by its ${tc.op.kind}`);
+    } else holdSeen.delete(w);
+    if (t && !t.d.op && tc.lift.phase === 'toPick') for (const end of [t.d.from, t.d.to]) {
+      const st = end?.type === 'store' ? w.inv.stores[end.id] : undefined;
+      if (st?.kind === 'stage' && floorNeed(w.bmap[st.b], st.level) > tc.slewY + 1e-6) bad(`tower crane took a lift to ${st.b} level ${st.level} below the height it needs`);
+    }
+  }
   for (const id in w.wps) {
     const wp = w.wps[id];
     if (wp.state === 'ready' || wp.state === 'active' || wp.state === 'done')

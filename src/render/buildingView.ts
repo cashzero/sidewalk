@@ -9,6 +9,7 @@ import { hash2 } from '../core/rng.ts';
 import { rebarLayout, forEachRebarBox, HOOP_REL, STIRRUP, type RebarKind } from '../sim/rebar.ts';
 import { formworkLayout, forEachFormBox, FORM_CLAMP_REL, type FormKind, type FormLod } from '../sim/formwork.ts';
 import { forEachScaffoldPiece, SCAF } from '../sim/scaffold.ts';
+import { PLATE, tieGeom, type TieGeom } from '../sim/craneGeometry.ts';
 import { PILE_RIG } from '../sim/pileRigGeometry.ts';
 import { ActivePourView } from './pourMesh.ts';
 
@@ -321,9 +322,15 @@ export class BuildingView {
     mk('scafToe', G.scafToe, BM.scafToe, scCap, false);
     mk('scafRail', G.scafRail, BM.scaf, scCap, false);
     mk('scafTie', G.scafTie, BM.clamp, scCap, false);
+    const nTie = (b.crane.ties ?? []).length;
     const fs = G.fac[b.def.facadeStyle] ?? G.fac.office;
-    mk('facWall', fs.wall, BM.facWall, nF + portal); mk('facGlass', fs.glass, BM.facGlass, nF + portal, false); mk('facFrame', fs.frame, BM.facFrame, nF + portal);
+    const nFacCap = nF + portal + nTie * 2;
+    mk('facWall', fs.wall, BM.facWall, nFacCap); mk('facGlass', fs.glass, BM.facGlass, nFacCap, false); mk('facFrame', fs.frame, BM.facFrame, nFacCap);
     mk('blind', G.unit, BM.blinding, nS + cnt('gbeam'));
+    // tower-crane ties (docs/TOWER_CRANE.md §5.3): anchor plates with their pin lugs, the strips that close the facade
+    // holes once the crane has gone
+    mk('anchor', G.unit, BM.clamp, Math.max(1, nTie * 5), false);
+    mk('facPatch', G.unit, BM.facWall, Math.max(1, nTie * 4));
     mk('part', G.unit, BM.partition, nFit * 2);
     mk('light', G.unit, BM.light, nFit, false);
     mk('duct', G.unit, BM.duct, nFit);
@@ -405,6 +412,36 @@ export class BuildingView {
     const wallSpans = (e: Elem, z: number): [number, number][] => eastHoist && e.ax === 3
       ? hoistWallSpans(b.def.access.z, z, e.w) : [[z, e.w]];
     const rafts = E.filter((e) => e.t === 'raft');
+    // tower-crane ties on this building: plates on the edge beams, holes in the facade and gaps in the scaffold braces
+    const site = w.site.crane;
+    const ties: TieGeom[] = site.host === b.id && site.type === 'tied' ? (b.crane.ties ?? []).map((t) => tieGeom(b, t.lv, site.x, site.z)) : [];
+    const faceU = (g: TieGeom, x: number, z: number) => (g.ax <= 1 ? x : z);
+    const faceP = (g: TieGeom, u: number, o: number) => {
+      const wall = g.face - (g.nx + g.nz) * 0.15;
+      return g.ax <= 1 ? { x: u, z: wall + (g.nx + g.nz) * o } : { x: wall + (g.nx + g.nz) * o, z: u };
+    };
+    /** Where along the face each rod crosses offset o (m outside the grid line). */
+    const rodAt = (g: TieGeom, o: number) => g.rods.map((r) => {
+      const wall = g.face - (g.nx + g.nz) * 0.15, sg = g.nx + g.nz;
+      const oa = ((g.ax <= 1 ? r.a.z : r.a.x) - wall) * sg, ob = ((g.ax <= 1 ? r.b.z : r.b.x) - wall) * sg;
+      const t = Math.max(0, Math.min(1, (o - ob) / (oa - ob)));
+      return faceU(g, r.b.x, r.b.z) + (faceU(g, r.a.x, r.a.z) - faceU(g, r.b.x, r.b.z)) * t;
+    });
+    /** Cut the facade spans [centre, width] around the tie holes. */
+    const cutSpans = (spans: [number, number][], holes: { u: number; half: number }[]) => {
+      let out = spans;
+      for (const h of holes) {
+        const next: [number, number][] = [];
+        for (const [c, wd] of out) {
+          const lo = c - wd / 2, hi = c + wd / 2, a = h.u - h.half, z2 = h.u + h.half;
+          if (hi <= a || lo >= z2) { next.push([c, wd]); continue; }
+          if (a > lo) next.push([(lo + a) / 2, a - lo]);
+          if (z2 < hi) next.push([(z2 + hi) / 2, hi - z2]);
+        }
+        out = next;
+      }
+      return out;
+    };
     // starter bars: columns completed whose storey above has not started
     const colAt = new Map<string, Elem>();
     for (const e of E) if (e.t === 'col') colAt.set(`${e.lv}:${e.ix}:${e.iz}`, e);
@@ -540,6 +577,24 @@ export class BuildingView {
           if ((e.st & F.CONC) || e.fill >= 1) {
             put('conc', e.x, top - 0.25, e.z, e.ax === 0 ? lc : 0.3, 0.5, e.ax === 0 ? 0.3 : lc, 0, concCol(e));
           }
+          // tie anchor plates set into the cage before the pour: the plate 1.5 cm proud of the beam face (behind the side
+          // form while it is on), a pin lug for each rod end standing out through the form and the facade hole
+          if (e.st & F.ANCHOR) for (const g of ties) {
+            if (g.lv !== e.lv) continue;
+            const ry = g.ax <= 1 ? 0 : Math.PI / 2;
+            for (const pl of g.plates) {
+              const u = faceU(g, pl.x, pl.z);
+              if (Math.abs(u - faceU(g, e.x, e.z)) > len / 2) continue;
+              const c = faceP(g, u, 0.145);
+              put('anchor', c.x, g.y, c.z, PLATE.w, PLATE.h, 0.04, ry);
+              for (const r of g.rods) {
+                const ru = faceU(g, r.b.x, r.b.z);
+                if (Math.abs(ru - u) > PLATE.w / 2) continue;
+                const l = faceP(g, ru, 0.2325);
+                put('anchor', l.x, g.y, l.z, 0.03, 0.14, 0.135, ry);
+              }
+            }
+          }
           break;
         }
         case 'slab': {
@@ -562,7 +617,15 @@ export class BuildingView {
           if (!done && e.wk <= 0) break;
           const strip = done && e.wk > 0;
           const wk = done ? (strip ? e.wk : 1) : e.wk;
+          // a tie's rods pass the upper tier of the storey under its edge beam: the cross braces they would hit are left out
+          const g = ties.find((t) => t.lv === e.lv && t.ax === e.ax);
+          const cross = g ? rodAt(g, (SCAF.offBraceA + SCAF.offBraceB) / 2) : [];
+          const y1 = L(e.lv - 1) + 0.1;
           forEachScaffoldPiece(b, e, wk, strip, this.formLod, (p) => {
+            if (g && p.kind === 'brace' && p.y > y1) {
+              const u = faceU(g, p.x, p.z);
+              if (cross.some((cu) => Math.abs(cu - u) < p.sx / 2 + 0.12)) return;
+            }
             const nm = p.kind === 'frame' ? 'scafFrame' : p.kind === 'jack' ? 'scafJack' : p.kind === 'brace' ? 'scafBrace' : p.kind === 'plank' ? 'scafPlank' : p.kind === 'toe' ? 'scafToe' : p.kind === 'rail' ? 'scafRail' : 'scafTie';
             put(nm, p.x, p.y, p.z, p.sx, p.sy, p.sz, p.ry);
           });
@@ -577,8 +640,24 @@ export class BuildingView {
           // above it (coplanar faces z-fight and flicker)
           const o = 0.12 + (lift > 0 ? 0.06 + lift * 0.04 : 0);
           const [px, pz, ry] = e.ax === 0 ? [e.x, e.z - o, Math.PI] : e.ax === 1 ? [e.x, e.z + o, 0] : e.ax === 2 ? [e.x - o, e.z, -Math.PI / 2] : [e.x + o, e.z, Math.PI / 2];
-          for (const [z, width] of wallSpans(e, pz)) for (const nm of ['facWall', 'facGlass', 'facFrame']) {
-            put(nm, px, y0 + lift, z, width, h, 1, ry);
+          const alongX = e.ax <= 1;
+          let spans: [number, number][] = alongX ? [[px, e.w]] : wallSpans(e, pz);
+          // a tie's rods pass the panel: it is made with a slit at each anchor (D6), closed by a strip once the crane
+          // has gone (patch work, rising from the floor as it is fitted)
+          const g = ties.find((t) => t.lv === e.lv && t.ax === e.ax);
+          const holes = g ? g.holes.filter((hl) => Math.abs(hl.u - (alongX ? e.x : e.z)) < e.w / 2 + hl.half) : [];
+          if (holes.length) spans = cutSpans(spans, holes);
+          for (const [u, width] of spans) for (const nm of ['facWall', 'facGlass', 'facFrame']) {
+            put(nm, alongX ? u : px, y0 + lift, alongX ? pz : u, width, h, 1, ry);
+          }
+          const patched = e.st & F.PATCH ? 1 : e.st & F.DONE ? e.wk : 0;
+          if (holes.length && patched > 0.01) for (const hl of holes) {
+            // the strip sits 2 cm back from the panel face and stops 2 mm short of the cut ends
+            const lo = Math.max(hl.u - hl.half, (alongX ? e.x : e.z) - e.w / 2), hi = Math.min(hl.u + hl.half, (alongX ? e.x : e.z) + e.w / 2);
+            if (hi - lo < 0.01) continue;
+            const ph = h * patched - 0.004, oo = o - 0.02, uc = (lo + hi) / 2;
+            const c = e.ax === 0 ? { x: uc, z: e.z - oo } : e.ax === 1 ? { x: uc, z: e.z + oo } : e.ax === 2 ? { x: e.x - oo, z: uc } : { x: e.x + oo, z: uc };
+            put('facPatch', c.x, y0 + 0.002 + ph / 2, c.z, alongX ? hi - lo - 0.004 : 0.18, ph, alongX ? 0.18 : hi - lo - 0.004);
           }
           break;
         }

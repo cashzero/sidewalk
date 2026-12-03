@@ -1,3 +1,4 @@
+import type { BedPart } from '../craneWorks.ts';
 import type { World } from '../world.ts';
 import type { Task } from '../tasks.ts';
 import { Vehicle } from '../vehicle.ts';
@@ -5,7 +6,7 @@ import { angleDiff, approach, clamp } from '../../core/math.ts';
 import type { Material } from '../config.ts';
 import { MAT_CODE } from './cranes.ts';
 import type { Store } from '../inventory.ts';
-import { skylineProfile } from '../skyline.ts';
+import { craneJibCeiling, skylineProfile } from '../skyline.ts';
 import { BED, FORK_CAP, FORK_LOAD_DY, FORK_REACH, bedUnit, padUnit, padSide, topOfLastStack, type UnitPos } from '../cargo.ts';
 import { PAD_SIZE } from '../layout.ts';
 
@@ -19,12 +20,14 @@ export const PUMP_OUTLET_DROP = 3.2;
 const LIM = [[0.0, 1.45], [-2.95, 0.6], [-2.9, 2.9], [-2.85, 1.2]];
 /** Boom stood up (sections near vertical): the pose used while slewing over the work. */
 const HIGH = [1.4, 0.12, 0, 0];
+/** Transit pose keeping section 4 tucked down (peak 28.4 m, same a2=0 side as HIGH, clear of isFolded limit) so unfolding/slewing stays below a low tower-crane jib. */
+const HIGH_LOW = [1.25, 0.0, 0.0, -2.6];
 /** Clearance kept between the boom centre line and anything built or the ground. */
 const CLEAR = 0.9;
 const PS0 = -14, PS1 = 34, PDS = 0.5;
 
-/** Penetration of the boom chain below `prof` + CLEAR (prof sampled along the boom plane from PS0). */
-export function boomPen(a: number[], prof: Float64Array, ty: number): { sum: number; max: number } {
+/** Penetration of the boom chain below `prof` + CLEAR or above `ceil` - CLEAR (prof sampled along the boom plane from PS0). */
+export function boomPen(a: number[], prof: Float64Array, ty: number, ceil = Infinity): { sum: number; max: number } {
   let r = 0, h = 0, ang = 0, sum = 0, max = 0;
   const n = prof.length;
   for (let k = 0; k < 4; k++) {
@@ -33,8 +36,11 @@ export function boomPen(a: number[], prof: Float64Array, ty: number): { sum: num
     for (let i = k === 0 ? 3 : 1; i <= m; i++) {
       const pr = r + (c * L * i) / m, ph = h + (s * L * i) / m;
       const j = Math.round((pr - PS0) / PDS);
-      const d = prof[j < 0 ? 0 : j >= n ? n - 1 : j] + CLEAR - (ty + ph);
+      const y = ty + ph;
+      const d = prof[j < 0 ? 0 : j >= n ? n - 1 : j] + CLEAR - y;
       if (d > 0) { sum += d * d; if (d > max) max = d; }
+      const cd = y + 0.35 - ceil;
+      if (cd > 0) { sum += cd * cd; if (cd > max) max = cd; }
     }
     r += c * L; h += s * L;
   }
@@ -46,7 +52,7 @@ export function boomPen(a: number[], prof: Float64Array, ty: number): { sum: num
  * sections are searched on a grid; the last two close the chain analytically (two-link IK, both elbows).
  * Picks the pose with the least penetration, then the one closest to `ref`. Null when out of reach.
  */
-export function solveBoom(r: number, h: number, prof: Float64Array, ty: number, ref: number[], localFirst = false): { a: number[]; max: number } | null {
+export function solveBoom(r: number, h: number, prof: Float64Array, ty: number, ref: number[], localFirst = false, ceil = Infinity): { a: number[]; max: number } | null {
   const [, , L3, L4] = PUMP_L;
   let best: number[] | null = null, bestC = Infinity, bestMax = 0;
   const tryPose = (a0: number, a1: number) => {
@@ -60,7 +66,7 @@ export function solveBoom(r: number, h: number, prof: Float64Array, ty: number, 
       const a2 = angleDiff(th, Math.atan2(dh, dr) - Math.atan2(L4 * Math.sin(a3), L3 + L4 * Math.cos(a3)));
       if (a2 < LIM[2][0] || a2 > LIM[2][1] || a3 < LIM[3][0] || a3 > LIM[3][1]) continue;
       const a = [a0, a1, a2, a3];
-      const p = boomPen(a, prof, ty);
+      const p = boomPen(a, prof, ty, ceil);
       let c = 100 * p.sum;
       for (let k = 0; k < 4; k++) c += 0.05 * (a[k] - ref[k]) ** 2;
       if (c < bestC) { bestC = c; best = a; bestMax = p.max; }
@@ -135,19 +141,24 @@ export class PumpTruck extends Vehicle {
   private isFolded(): boolean {
     return this.a[1] < LIM[1][0] - 0.01 || this.a[2] > LIM[2][1] + 0.01 || this.a[3] < LIM[3][0] - 0.01;
   }
-  /** Unfold from the transport pack to HIGH one section at a time (1 → 2 → 3 → 4) so the boom clears the truck. */
+  /** Overhead clearance ceiling imposed by a low tower-crane jib over this pump's reach. */
+  private ceiling(w: World): number { const t = this.turret(); return craneJibCeiling(w, t.x, t.z, 34); }
+  /** Transit/unfold pose: keep folded under a low tower-crane jib when one sweeps overhead. */
+  private highPose(w: World): number[] { return this.ceiling(w) < 38 ? HIGH_LOW : HIGH; }
+  /** Unfold from the transport pack to the transit pose one section at a time (1 → 2 → 3 → 4) so the boom clears the truck. */
   private unfoldToHigh(w: World, dt: number): boolean {
-    const k = HIGH.findIndex((v, i) => Math.abs(this.a[i] - v) > 0.03);
+    const hi = this.highPose(w);
+    const k = hi.findIndex((v, i) => Math.abs(this.a[i] - v) > 0.03);
     if (k < 0) return true;
-    const target = this.a.map((v, i) => (i <= k ? HIGH[i] : v));
+    const target = this.a.map((v, i) => (i <= k ? hi[i] : v));
     this.moveBoom(w, dt, target, this.slew, false);
-    return HIGH.every((v, i) => Math.abs(this.a[i] - v) < 0.03);
+    return hi.every((v, i) => Math.abs(this.a[i] - v) < 0.03);
   }
   /** Boom-plane obstacle profile (absolute heights) along an absolute heading from the turret. */
   private profile(w: World, heading: number) { const t = this.turret(); return skylineProfile(w, t.x, t.z, heading, PS0, PS1, PDS); }
-  /** Sum of squared penetration of the boom below the clearance line (0 = clear). */
+  /** Sum of squared penetration of the boom below the clearance line or above the crane-jib ceiling (0 = clear). */
   penetration(w: World, a = this.a, slew = this.slew): number {
-    return boomPen(a, this.profile(w, this.yaw + slew), this.turret().y).sum;
+    return boomPen(a, this.profile(w, this.yaw + slew), this.turret().y, this.ceiling(w)).sum;
   }
   /** True when the placing boom (or stationary line) is positioned at the current pour target and ready to flow. */
   atPourTarget(p: { x: number; y: number; z: number } | null): boolean {
@@ -187,11 +198,12 @@ export class PumpTruck extends Vehicle {
   solveFor(w: World, p: { x: number; y: number; z: number }, keep: boolean) {
     const t = this.turret();
     const head = Math.atan2(p.x - t.x, p.z - t.z);
-    const ref = this.ikP[1] > -1e8 ? this.ik : HIGH;
+    const ceil = this.ceiling(w);
+    const ref = this.ikP[1] > -1e8 ? this.ik : this.highPose(w);
     const nearMove = keep && this.ikOk && Math.hypot(p.x - this.ikP[0], p.y - this.ikP[1], p.z - this.ikP[2]) < 1.2;
-    const s = solveBoom(Math.hypot(p.x - t.x, p.z - t.z), p.y + PUMP_OUTLET_DROP - t.y, this.profile(w, head), t.y, ref, nearMove);
+    const s = solveBoom(Math.hypot(p.x - t.x, p.z - t.z), p.y + PUMP_OUTLET_DROP - t.y, this.profile(w, head), t.y, ref, nearMove, ceil);
     const clean = !!s && s.max < 0.3;
-    const oldClean = keep && this.ikOk && boomPen(this.ik, this.profile(w, this.yaw + this.ikS), t.y).max < 0.3;
+    const oldClean = keep && this.ikOk && boomPen(this.ik, this.profile(w, this.yaw + this.ikS), t.y, ceil).max < 0.3;
     if (clean || !oldClean) {
       if (s) { this.ik = s.a; this.ikS = angleDiff(this.yaw, head); }
       this.ikOk = clean;
@@ -233,17 +245,18 @@ export class PumpTruck extends Vehicle {
    */
   private deploy(w: World, dt: number, bigTurn: number): boolean {
     const near = (a: number[], b: number[], tol: number) => a.every((v, k) => Math.abs(v - b[k]) < tol);
+    const hi = this.highPose(w);
     if (this.boomRoute === 3 || this.isFolded()) {
       this.boomRoute = 3;
       if (this.unfoldToHigh(w, dt)) this.boomRoute = 2;
       return false;
     }
     if (Math.abs(angleDiff(this.slew, this.ikS)) > bigTurn) {
-      if (!near(this.a, HIGH, 0.03)) { this.moveBoom(w, dt, HIGH, this.slew, false); return false; }
-      this.moveBoom(w, dt, HIGH, this.ikS, false); return false;
+      if (!near(this.a, hi, 0.03)) { this.moveBoom(w, dt, hi, this.slew, false); return false; }
+      this.moveBoom(w, dt, hi, this.ikS, false); return false;
     }
     if (this.boomRoute === 1) {
-      if (this.moveBoom(w, dt, HIGH, this.slew, true)) this.boomRoute = 2;
+      if (this.moveBoom(w, dt, hi, this.slew, true)) this.boomRoute = 2;
       return false;
     }
     const done = this.moveBoom(w, dt, this.ik, this.ikS, true, this.boomRoute === 2);
@@ -254,13 +267,14 @@ export class PumpTruck extends Vehicle {
   /** Fold for travel: stand the boom up, slew back over the cab, fold sections 4 → 3 → 2 in stages, lower the pack last. */
   private foldTo(w: World, dt: number): boolean {
     const near = (a: number[], b: number[], tol: number) => a.every((v, k) => Math.abs(v - b[k]) < tol);
+    const hi = this.highPose(w);
     if (near(this.a, FOLD, 0.01) && Math.abs(angleDiff(this.slew, Math.PI)) < 0.01) return true;
     if (Math.abs(angleDiff(this.slew, Math.PI)) > 0.02) {
-      if (!near(this.a, HIGH, 0.03)) {
+      if (!near(this.a, hi, 0.03)) {
         if (this.isFolded()) this.unfoldToHigh(w, dt);
-        else this.moveBoom(w, dt, HIGH, this.slew, true);
+        else this.moveBoom(w, dt, hi, this.slew, true);
       } else {
-        this.moveBoom(w, dt, HIGH, Math.PI, false);
+        this.moveBoom(w, dt, hi, Math.PI, false);
       }
       return false;
     }
@@ -271,14 +285,14 @@ export class PumpTruck extends Vehicle {
       this.moveBoom(w, dt, FOLD, Math.PI, false, true, false);
       return false;
     }
-    const raise = HIGH.slice(0, k).findIndex((v, i) => Math.abs(this.a[i] - v) > 0.03);
+    const raise = hi.slice(0, k).findIndex((v, i) => Math.abs(this.a[i] - v) > 0.03);
     if (raise >= 0) {
       const standAll = k === 3 && !this.isFolded();
-      const target = this.a.map((v, i) => (i <= raise ? HIGH[i] : i > k ? FOLD[i] : standAll ? HIGH[i] : v));
+      const target = this.a.map((v, i) => (i <= raise ? hi[i] : i > k ? FOLD[i] : standAll ? hi[i] : v));
       this.moveBoom(w, dt, target, Math.PI, standAll);
       return false;
     }
-    const target = this.a.map((_, i) => (i < k ? HIGH[i] : FOLD[i]));
+    const target = this.a.map((_, i) => (i < k ? hi[i] : FOLD[i]));
     this.moveBoom(w, dt, target, Math.PI, false);
     return false;
   }
@@ -432,6 +446,8 @@ export class Mixer extends Vehicle {
 export class Flatbed extends Vehicle {
   mat: Material = 'rebar'; units = 0; order = 0; phase = 'toSite'; tanker = 0; bay = 'unload';
   gate = 0; strapRelease = 0;
+  /** Tower-crane parts on the bed (ids in TowerCrane.parts, with kind, bed slot, length; docs/TOWER_CRANE.md). */
+  parts: BedPart[] = [];
   constructor() {
     super();
     this.kind = 'flatbed'; this.halfL = 5.0; this.halfW = 1.25; this.maxV = 7.5; this.turnR = 8; this.wheelR = 0.5; this.wheelBase = 5.4;
@@ -465,7 +481,7 @@ export class Flatbed extends Vehicle {
         this.drive(w, dt);
         this.setState('unloading');
         this.wait = w.logistics.flatbedWait(this);
-        const unloadPending = this.units > 0.01 || w.tasks.countBy((t) =>
+        const unloadPending = this.units > 0.01 || this.parts.length > 0 || w.tasks.countBy((t) =>
           (t.type === 'unload' && t.d.truck === this.id) ||
           (t.type === 'lift' && t.d.from?.type === 'truck' && t.d.from.id === this.id)) > 0;
         if (!this.tanker && this.speed <= 0.05) this.gate = approach(this.gate, unloadPending ? 1 : 0, dt / 3);

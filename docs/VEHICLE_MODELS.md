@@ -258,7 +258,7 @@ blender --background --factory-startup --python-exit-code 1 --python tools/blend
 - [x] 完成 `public/models/tower-crane.glb`、`tower-crane-lod1.glb`、`tower-crane-lod2.glb`。塔身由 20 個 2.8 m 標準節以 `InstancedMesh` 組裝。計入全塔節數，三級分別為 13,140／3,328／1,362 個三角面（含操作員）。
 - [x] 小車半徑直接取 `j[1]`，修正舊模型多出的 1.2 m。三級共用迴轉、小車、吊鉤與鋼索接點，依 `j[0..4]` 更新姿勢與貨物。高畫質以 8 m 參考長度的投影尺寸選擇 LOD，縮至低於 32 px 切入 LOD2，放大至 44 px 切回。
 - [x] Blender 檢查主臂輪廓、操作員、滑輪與爬梯。自動測試驗證全塔面數、各級樞軸、鋼索端點、吊掛貨物與選取目標。
-- [ ] 把標準節運到塔身、加節及鎖固的施工過程動畫化。
+- [x] P1 頂升與附著動畫完成：標準節與附著件由板車送至堆置墊、吊上引進軌道、油缸連續頂升加節鎖固，以及附著框與附著桿安裝（`src/render/models/craneRig.ts`、`craneParts.ts`，含套架三級 LOD、材質合併與塔身即時節數，draw call 21/30）。P2 組立件拆分與 P3 爬升框／爬升梁待補（見 `docs/TOWER_CRANE.md`）。
 - [ ] 用瀏覽器 GPU 驗證三級切換時的畫面、閃爍及幀率。
 
 ```sh

@@ -5,8 +5,15 @@ import { bRect } from './layout.ts';
 import type { Material, Trade } from './config.ts';
 import { CURE_BLINDING, CURE_COLUMN, CURE_SLAB_SET, CURE_RAFT } from './config.ts';
 
-export type ElemType = 'col' | 'beam' | 'slab' | 'raft' | 'gbeam' | 'pile' | 'wall' | 'facade' | 'fit' | 'roof' | 'scaf';
-export const F = { REBAR: 1, FORM: 2, CONC: 4, CURED: 8, STRIP: 16, DONE: 32, MEP: 64, COMPACT: 128, BLIND: 256 } as const;
+export type ElemType = 'col' | 'beam' | 'slab' | 'raft' | 'gbeam' | 'pile' | 'wall' | 'facade' | 'fit' | 'roof' | 'scaf' | 'plug';
+/** ANCHOR: tie anchor plate cast into an edge beam; PATCH: facade hole of a tie rod made good after the crane left. */
+export const F = { REBAR: 1, FORM: 2, CONC: 4, CURED: 8, STRIP: 16, DONE: 32, MEP: 64, COMPACT: 128, BLIND: 256, ANCHOR: 512, PATCH: 1024 } as const;
+/**
+ * Tower-crane features of a building (docs/TOWER_CRANE.md): tie levels with the edge beams that get anchor plates,
+ * the bay whose slabs keep an opening for an internal climbing crane (a `plug` element per level fills it once the
+ * crane has gone), and whether the building waits for the crane to leave before its last works (patching, closures).
+ */
+export interface CraneOpts { ties?: { lv: number; beams: number[]; facades: number[] }[]; plugBay?: [number, number]; host?: boolean; dismantle?: boolean }
 /** Height-based piling criterion: tall buildings (>= 20 m above grade) get cast-in-place foundation piles. */
 export const needsPiles = (def: BuildingDef) => def.floors * def.floorH >= 20;
 
@@ -24,7 +31,8 @@ export type WPKind =
   | 'gbeamRebar' | 'raftRebar' | 'raftForm' | 'raftPour' | 'raftCure' | 'raftStrip'
   | 'colRebar' | 'colForm' | 'colPour' | 'colCure' | 'colStrip'
   | 'slabForm' | 'slabRebar' | 'slabPour' | 'slabSet' | 'slabStrip'
-  | 'scaffold' | 'facade' | 'mep' | 'finish' | 'roof' | 'backfill' | 'scaffoldDown' | 'cleanup';
+  | 'scaffold' | 'facade' | 'mep' | 'finish' | 'roof' | 'backfill' | 'scaffoldDown' | 'cleanup'
+  | 'tieAnchor' | 'craneTie' | 'craneOut' | 'patch' | 'plugForm' | 'plugRebar' | 'plugPour' | 'plugCure' | 'plugStrip';
 export type WPCat = 'worker' | 'pour' | 'cure' | 'machine';
 export type WPState = 'locked' | 'ready' | 'active' | 'done';
 
@@ -78,8 +86,22 @@ export const WPS: Record<WPKind, WPSpec> = {
   backfill: { label: '基礎回填', cat: 'machine', anim: '', flag: 0, dur: one, amt: () => 0, stand: (k) => k, crew: 0 },
   scaffoldDown: { label: '外架拆除', cat: 'worker', trade: 'laborer', anim: 'pry', flag: F.STRIP, dur: () => 7, amt: () => 0, stand: (k) => k - 1, crew: 3 },
   cleanup: { label: '場地清理', cat: 'worker', trade: 'laborer', anim: 'sweep', flag: F.DONE, dur: () => 16, amt: () => 0, stand: () => 0, crew: 4 },
+  // tower crane (docs/TOWER_CRANE.md): anchor plates tied into the edge beam cage before the pour; the tie itself (done
+  // by the crane's erection crew, src/sim/craneWorks.ts); the crane gone from site; then facade holes made good and
+  // the climbing openings closed (form, bars, concrete, cure, strip)
+  tieAnchor: { label: '附著預埋鋼板', cat: 'worker', trade: 'rebar', anim: 'weld', flag: F.ANCHOR, dur: () => 16, amt: () => 0, stand: (k) => k, crew: 2 },
+  craneTie: { label: '塔吊附著', cat: 'machine', anim: '', flag: 0, dur: one, amt: () => 0, stand: (k) => k, crew: 0 },
+  craneOut: { label: '塔吊拆除', cat: 'machine', anim: '', flag: 0, dur: one, amt: () => 0, stand: (k) => k, crew: 0 },
+  patch: { label: '外牆附著孔修補', cat: 'worker', trade: 'facade', anim: 'install', flag: F.PATCH, dur: () => 18, amt: () => 0, stand: (k) => k - 1, crew: 2 },
+  plugForm: { label: '樓板開口封模', cat: 'worker', trade: 'carpenter', mat: 'formwork', anim: 'hammer', flag: F.FORM, dur: () => 14, amt: () => 0.3, stand: (k) => k - 1, crew: 2 },
+  plugRebar: { label: '樓板開口綁筋', cat: 'worker', trade: 'rebar', mat: 'rebar', anim: 'tie', flag: F.REBAR, dur: () => 12, amt: () => 0.1, stand: (k) => k, crew: 2 },
+  plugPour: { label: '樓板開口澆置', cat: 'pour', anim: 'vibrate', flag: F.CONC, dur: one, amt: () => 0, stand: (k) => k, crew: 2 },
+  plugCure: { label: '開口混凝土養護', cat: 'cure', anim: '', flag: F.CURED, dur: one, amt: () => 0, stand: (k) => k, crew: 0 },
+  plugStrip: { label: '開口拆模', cat: 'worker', trade: 'carpenter', returns: 'formwork', anim: 'pry', flag: F.STRIP, dur: () => 8, amt: () => 0.3, stand: (k) => k - 1, crew: 2 },
 };
-export const CURE_TIME: Partial<Record<WPKind, number>> = { blindingCure: CURE_BLINDING, colCure: CURE_COLUMN, slabSet: CURE_SLAB_SET, raftCure: CURE_RAFT };
+export const CURE_TIME: Partial<Record<WPKind, number>> = { blindingCure: CURE_BLINDING, colCure: CURE_COLUMN, slabSet: CURE_SLAB_SET, raftCure: CURE_RAFT, plugCure: CURE_SLAB_SET };
+/** Size of an internal-climbing slab opening (the plug filling it later). */
+export const PLUG = 2.6;
 
 export class Building {
   def: BuildingDef;
@@ -164,8 +186,13 @@ export class Building {
     return h;
   }
 
-  generateElements() {
+  /** Bay of the internal-climbing opening, if any (set by generateElements). */
+  plugBay: [number, number] | null = null;
+  /** Tower-crane features of this building (ties with their anchor beams and slit facade panels; set by buildStatic). */
+  crane: CraneOpts = {};
+  generateElements(o: CraneOpts = {}) {
     const E = this.elems;
+    this.plugBay = o.plugBay ?? null;
     const add = (t: ElemType, lv: number, ix: number, iz: number, ax: number, x: number, z: number, w: number, d: number, vol: number) => {
       E.push({ id: E.length, t, lv, zn: this.zoneOf(x), ix, iz, ax, x, z, w, d, vol, st: 0, fill: 0, pourT: -1, wk: 0, bFill: 0, bPourT: -1 });
     };
@@ -218,6 +245,10 @@ export class Building {
       for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
         add('fit', s, i, k, 0, (xs[i] + xs[i + 1]) / 2, (zs[k] + zs[k + 1]) / 2, xs[i + 1] - xs[i], zs[k + 1] - zs[k], 0);
       }
+      if (o.plugBay && s >= 1) {
+        const [i, k] = o.plugBay;
+        add('plug', s, i, k, 0, (xs[i] + xs[i + 1]) / 2, (zs[k] + zs[k + 1]) / 2, PLUG, PLUG, PLUG * PLUG * 0.18);
+      }
     }
     perim((side, idx, x, z, len) => add('roof', this.top + 1, idx, side, side, x, z, len, 0.25, 0));
     add('roof', this.top + 1, -1, -1, 9, (xs[0] + xs[nx]) / 2, (zs[0] + zs[nz]) / 2, 4, 3, 0);
@@ -231,8 +262,10 @@ export class Building {
   }
 
   /** Generate work packages; `mk` allocates a WP in the world and returns its id. */
-  generateWPs(mk: (kind: WPKind, lv: number, zn: number, items: number[], deps: number[]) => number) {
+  generateWPs(mk: (kind: WPKind, lv: number, zn: number, items: number[], deps: number[]) => number, o: CraneOpts = {}) {
     const Z = this.def.zones, base = this.base, top = this.top;
+    const tieAt = (lv: number) => o.ties?.find((t) => t.lv === lv);
+    const tieWP: number[] = [];
     const E = this.elems;
     const sel = (pred: (e: Elem) => boolean) => E.filter(pred).map((e) => e.id);
     const zones = Array.from({ length: Z }, (_, i) => i);
@@ -293,16 +326,27 @@ export class Building {
         const cs = mk('colStrip', s, z, vert, [cc]);
         const sf = mk('slabForm', s, z, horiz, [cs]);
         const sr = mk('slabRebar', s, z, horiz, [sf]);
-        const sp = mk('slabPour', s, z, horiz, [sr]);
+        // anchor plates for a crane tie go into the edge beam cage before the pour
+        const tie = tieAt(s), beams = tie ? tie.beams.filter((id) => E[id].zn === z) : [];
+        const anc = beams.length ? mk('tieAnchor', s, z, beams, [sr]) : -1;
+        const sp = mk('slabPour', s, z, horiz, anc >= 0 ? [sr, anc] : [sr]);
         const ss = mk('slabSet', s, z, horiz, [sp]);
         const st = mk('slabStrip', s, z, horiz, [ss]);
         set.push(ss); strip.push(st);
       }
       setByLevel[s] = set; stripByLevel[s] = strip;
+      // the tie goes in once its slab has set (the crane's crew waits for the concrete strength itself); the scaffold
+      // over it waits for the rods, which are lowered into place from above
+      const tie = tieAt(s);
+      if (tie) {
+        const zs0 = [...new Set(tie.beams.map((id) => E[id].zn))];
+        tieWP[s] = mk('craneTie', s, zs0[0] ?? 0, [], zs0.map((z) => set[z]));
+      }
       if (s >= 1) {
         const scDeps = [...prevSet];
         if (s === 1 && shallowBackfill >= 0) scDeps.push(shallowBackfill);
         if (s > 1) scDeps.push(scafByLevel[s - 1]);
+        if (tieWP[s - 1] !== undefined) scDeps.push(tieWP[s - 1]);
         const sc = mk('scaffold', s, 0, sel((e) => e.t === 'scaf' && e.lv === s), scDeps);
         scafByLevel[s] = sc; scafIds.push(sc);
       }
@@ -323,7 +367,26 @@ export class Building {
     }
     const roof = mk('roof', top, 0, sel((e) => e.t === 'roof' && e.lv === top + 1), slabStripTop);
     const bf = shallowBackfill >= 0 ? shallowBackfill : (this.def.basements > 0 ? mk('backfill', 0, 0, [], backfillDep) : -1);
-    // scaffolding is dismantled strictly top-down once the storey above is down and this storey's facade is closed
+    // the crane leaves once every structure on site is up (P4: src/sim/craneWorks.ts finishes craneOut); then the tie
+    // holes in the facade are made good and the climbing openings are closed. Until P4 dismantling is enabled, do not
+    // block building completion with an unfinishable craneOut package.
+    const craneOut = o.host && o.dismantle ? mk('craneOut', top, 0, [], [...setByLevel[top]]) : -1;
+    const patches: number[] = [];
+    if (craneOut >= 0) for (const t of o.ties ?? []) if (t.facades.length) patches[t.lv] = mk('patch', t.lv, 0, t.facades, [craneOut, facades[t.lv - 1]]);
+    const plugs: number[] = [];
+    if (o.plugBay && craneOut >= 0) {
+      for (let s = 1; s <= top; s++) {
+        const items = sel((e) => e.t === 'plug' && e.lv === s);
+        if (!items.length) continue;
+        const pf = mk('plugForm', s, 0, items, [craneOut]);
+        const pr = mk('plugRebar', s, 0, items, [pf]);
+        const pp = mk('plugPour', s, 0, items, [pr]);
+        const pc = mk('plugCure', s, 0, items, [pp]);
+        plugs.push(mk('plugStrip', s, 0, items, [pc]));
+      }
+    }
+    // scaffolding is dismantled strictly top-down once the storey above is down and this storey's facade is closed;
+    // per docs/TOWER_CRANE.md D6, holed tie facades count as complete and do not hold up scaffold dismantling
     const sds: number[] = [];
     for (let s = top; s >= 1; s--) {
       const fac = facades[s - 1];
@@ -332,7 +395,8 @@ export class Building {
       else deps.push(sds[sds.length - 1]);
       sds.push(mk('scaffoldDown', s, 0, sel((e) => e.t === 'scaf' && e.lv === s), deps));
     }
-    mk('cleanup', 0, 0, sel((e) => e.lv === -99), [...finishes, ...sds, roof, ...raftStrip, ...(bf >= 0 ? [bf] : [])]);
+    const patchIds = patches.filter((x): x is number => x !== undefined);
+    mk('cleanup', 0, 0, sel((e) => e.lv === -99), [...finishes, ...sds, roof, ...raftStrip, ...(bf >= 0 ? [bf] : []), ...(craneOut >= 0 ? [craneOut] : []), ...patchIds, ...plugs]);
     void scafIds;
   }
 }

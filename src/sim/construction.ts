@@ -17,6 +17,7 @@ import { formworkKindFor, formworkLayout, formworkCursor, formworkSpot, formwork
 import { isScaffoldWork, scaffoldLayout, scaffoldCursor, scaffoldSpot, scaffoldOverhead, scaffoldRetreatSpot, SCAF, SCAF_PLACE_F } from './scaffold.ts';
 import { LAG, laggingWorkSpot, laggingStackPickSpot } from './lagging.ts';
 import { STAGE_SLOTS, UNIT_GEOM } from './cargo.ts';
+import { crewTask as craneCrewTask } from './craneWorks.ts';
 
 /** Fixers shuffle from piece to piece over the bars a little slower than they walk. */
 const MAT_WALK = 1.1;
@@ -26,11 +27,13 @@ const STEP_V = 0.8, CLIMB_V = 0.6, LADDER_T = 1.2;
 const KIND_PRIO: Partial<Record<WPKind, number>> = {
   scaffold: 4, pileChip: 3.6, pitCompactHand: 3.5, gbeamRebar: 3.2, colRebar: 3, colForm: 3, slabForm: 3, slabRebar: 3, raftRebar: 3, raftForm: 3, raftStrip: 3,
   colStrip: 3, slabStrip: 2.5, facade: 2, mep: 1.5, finish: 1.5, roof: 2, scaffoldDown: 1, cleanup: 1,
+  tieAnchor: 3.4, patch: 1.5, plugForm: 2.5, plugRebar: 2.5, plugStrip: 2,
 };
 export const ITEM_FLAG: Partial<Record<WPKind, number>> = {
   pileChip: F.DONE, pitCompactHand: F.COMPACT, gbeamRebar: F.REBAR, raftRebar: F.REBAR, colRebar: F.REBAR, slabRebar: F.REBAR, raftForm: F.FORM, colForm: F.FORM, slabForm: F.FORM,
   raftStrip: F.STRIP, colStrip: F.STRIP, slabStrip: F.STRIP, scaffold: F.DONE, facade: F.DONE, mep: F.MEP, finish: F.DONE, roof: F.DONE,
   scaffoldDown: F.STRIP, cleanup: F.DONE,
+  tieAnchor: F.ANCHOR, patch: F.PATCH, plugForm: F.FORM, plugRebar: F.REBAR, plugStrip: F.STRIP,
 };
 
 export class Construction {
@@ -362,6 +365,7 @@ export function runWorkerTask(w: World, wk: Worker, t: Task, dt: number) {
     case 'pourCrew': return crewTask(w, wk, t, dt);
     case 'carry': return carryTask(w, wk, t, dt);
     case 'lagging': return laggingTask(w, wk, t, dt);
+    case 'crane': return craneCrewTask(w, wk, t, dt);
     default: w.tasks.release(w, t); wk.finishTask(w);
   }
 }

@@ -1,11 +1,12 @@
 import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { Box3, InstancedMesh, Matrix4, Mesh, ShaderMaterial, Vector3 } from 'three';
+import { Box3, InstancedMesh, Matrix4, Mesh, Object3D, ShaderMaterial, Vector3 } from 'three';
 import { towerCraneModel } from '../../src/render/models/crane.ts';
 import { TOWER_CONTACTS, TOWER_CRANE_LOD, TOWER_MAST, bindTowerCraneAsset } from '../../src/render/models/towerCraneAsset.ts';
 import { chooseVehicleLod, type VehicleDetail, type VehicleLod } from '../../src/render/models/vehicleAsset.ts';
 import { TowerCrane } from '../../src/sim/agents/cranes.ts';
+import { CAGE, slewHeight } from '../../src/sim/craneGeometry.ts';
 import { TOWER_CRANE } from '../../src/sim/layout.ts';
 import { modelGltfLoader } from './model-gltf.ts';
 
@@ -60,7 +61,8 @@ test('tower crane keeps the hook, cargo and both cable ends in place while switc
   const cargo = hook.getObjectByName('suspended_cargo')!;
   for (const [yaw, radius, height] of [[-.65, 4, 7], [1.2, 26.2, 29], [-2.6, 54, 52]]) {
     crane.slew = yaw; crane.trolley = radius; crane.hookY = height;
-    crane.j = [yaw, radius, height, 1, 2];
+    // a rigged load: material 1 x 2 units on the hook, slings on (progress 1, same load)
+    crane.j = [yaw, radius, height, 1, 2, 0, 1, 1, 2];
     crane.snapshot();
     const world = crane.hookWorld();
     const expected = new Vector3(world.x, world.y, world.z);
@@ -90,6 +92,45 @@ test('tower crane keeps the hook, cargo and both cable ends in place while switc
       }
     }
   }
+});
+
+test('tower crane mast shows the sections built so far and the top rides up the jacking cage with 3-tier LOD', async () => {
+  const rigs = await Promise.all(levels.map(loadRig));
+  let lod: VehicleDetail = 0;
+  const model = towerCraneModel(() => lod, (level) => rigs[level]);
+  const crane = new TowerCrane();
+  model.root.position.set(crane.x, 0, crane.z);
+  for (const [n, raise] of [[10, 0], [12, 1.1], [13, CAGE.raise], [18, 0]]) {
+    crane.sections = n; crane.slewY = slewHeight(n) + raise; crane.cyl = Math.min(CAGE.stroke, raise);
+    crane.syncJ(); crane.snapshot();
+    model.update(crane, 1, 0, 0);
+    const mast = model.root.getObjectByName('mast_segment') as InstancedMesh;
+    assert.equal(mast.count, n);
+    const matrix = new Matrix4();
+    mast.getMatrixAt(n - 1, matrix);
+    near(matrix.elements[13] + TOWER_MAST.section, slewHeight(n));
+    near(rigs[0].slew.position.y, crane.slewY);
+    // mast_segment in tower-crane.glb already includes the internal ladder; no duplicate mast_ladder mesh
+    assert.equal(model.root.getObjectByName('mast_ladder'), undefined);
+    // the cage rides with the top
+    const cage = model.root.getObjectByName('jacking_cage')!;
+    near(cage.getWorldPosition(new Vector3()).y, crane.slewY);
+  }
+  // cage geometry simplifies across LOD 0 -> 1 -> 2 and foundation ladder hides at LOD 2
+  const triCount = (obj: Object3D) => {
+    let n = 0;
+    obj.traverseVisible((c) => { if (c instanceof Mesh) n += (c.geometry.index ? c.geometry.index.count : c.geometry.attributes.position.count) / 3; });
+    return n;
+  };
+  const cage = model.root.getObjectByName('jacking_cage')!;
+  const tris: number[] = [];
+  for (const d of [0, 1, 2] as const) {
+    lod = d;
+    model.update(crane, 1, 0, 0);
+    tris.push(triCount(cage));
+  }
+  assert.ok(tris[0] > tris[1] && tris[1] > tris[2], `cage triangles should decrease with LOD (${tris.join(' > ')})`);
+  assert.equal(model.root.getObjectByName('foundation_ladder')!.visible, false, 'foundation ladder hidden at LOD2');
 });
 
 test('tower crane far detail uses hysteresis without changing LOD for existing two-level vehicles', () => {

@@ -15,6 +15,8 @@ import type { Worker } from './agents/worker.ts';
 import { craneLanding, handLanding, liftLandingsOpen } from './landing.ts';
 import { isPaintPourElem, pourCursor, pourCrewSpot } from './pour.ts';
 import { clamp } from '../core/math.ts';
+import { opRigDone, opRigReady, partDropped, partPicked } from './craneWorks.ts';
+import type { TowerCrane } from './agents/cranes.ts';
 
 export interface PourJob {
   id: number; wp: number; b: string; station: string; mixStation: string;
@@ -104,7 +106,7 @@ export class Logistics {
     }
   }
   onFlatbedArrived(f: Flatbed) { void f; }
-  flatbedWait(f: Flatbed) { return f.units > 0 ? 'unloading' : ''; }
+  flatbedWait(f: Flatbed) { return f.units > 0 || f.parts.length > 0 ? 'unloading' : ''; }
 
   // ------------------------------------------------------------------ unloading
   planUnloads(w: World) {
@@ -118,7 +120,9 @@ export class Logistics {
         if (!pad) { w.stats.flag('yardFull'); e.wait = 'yardFull'; break; }
         const u = Math.min(left, e.mat === 'rebar' ? LIFT_CAP.rebar : 2, w.inv.space(pad, e.mat));
         pad.inbound[e.mat] += u;
-        const useCrane = e.mat === 'rebar' || !w.list.some((x) => x.kind === 'forklift' && x.active);
+        // long bars come off by crane while one works; without a crane the forklift takes everything
+        const fork = w.list.some((x) => x.kind === 'forklift' && x.active);
+        const useCrane = (e.mat === 'rebar' && this.craneCanReach(w, e, pad)) || !fork;
         if (useCrane) {
           w.tasks.add(w, { type: 'lift', prio: 6, kinds: ['towerCrane', 'mobileCrane'], x: e.x, z: e.z, zone: 'yard', b: '', label: `卸貨吊運 ${MATERIAL_LABEL[e.mat]}`, d: { from: { type: 'truck', id: e.id }, to: { type: 'store', id: pad.id }, mat: e.mat, units: u, unload: true } });
         } else {
@@ -198,7 +202,7 @@ export class Logistics {
   }
   craneCanReach(w: World, a: { x: number; z: number }, b: { x: number; z: number }): boolean {
     for (const e of w.list) {
-      if (e.kind === 'towerCrane') { const c = e as any; if (c.reach(a) && c.reach(b)) return true; }
+      if (e.kind === 'towerCrane') { const c = e as TowerCrane; if (c.operational() && c.reach(a) && c.reach(b)) return true; }
       if (e.kind === 'mobileCrane' && (e.state === 'ready' || e.state === 'setup')) { const c = e as any; if (c.reach(a) && c.reach(b)) return true; }
     }
     return false;
@@ -395,6 +399,7 @@ export class Logistics {
   // ------------------------------------------------------------------ lift callbacks
   onLiftAssigned(t: Task) {
     const w = this.w!;
+    if (t.d.op) return;   // a crane operation's lift: its own erection crew does the rigging
     const p = this.liftPickLoc(w, t);
     w.tasks.add(w, { type: 'rig', prio: 9, kinds: ['worker'], trade: 'laborer', x: p.x, z: p.z, zone: '', b: p.b ?? '', label: '吊掛作業', d: { lift: t.id, ...p } });
   }
@@ -416,17 +421,20 @@ export class Logistics {
   }
   riggerReady(t: Task): boolean {
     const w = this.w!;
+    if (t.d.op) return opRigReady(w, t);
     const rig = w.tasks.list().find((r) => r.type === 'rig' && r.d.lift === t.id);
     if (!rig) { this.onLiftAssigned(t); return false; }
     return rig.state === 'executing';
   }
   riggerDone(t: Task) {
     const w = this.w!;
+    if (t.d.op) { opRigDone(w, t); return; }
     const rig = w.tasks.list().find((r) => r.type === 'rig' && r.d.lift === t.id);
     if (rig) { rig.d.released = true; }
   }
   pickLoad(t: Task): number {
     const w = this.w!;
+    if (t.d.part) { partPicked(w, t); return 1; }
     if (t.d.from.type === 'point') {
       const sb = this.scafBundles.find((x) => x.id === t.d.bundleId);
       if (sb) sb.state = 'lifting';
@@ -444,6 +452,7 @@ export class Logistics {
   }
   dropLoad(t: Task, units: number) {
     const w = this.w!;
+    if (t.d.part) { partDropped(w, t); w.stats.count('partLifts'); return; }
     if (t.d.to.type === 'point') {
       const sb = this.scafBundles.find((x) => x.id === t.d.bundleId);
       if (sb) {

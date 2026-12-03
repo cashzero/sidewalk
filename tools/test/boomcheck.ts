@@ -2,20 +2,23 @@
 // through built structure? Geometry is checked against the live element skyline (src/sim/skyline.ts).
 //   node --experimental-strip-types tools/test/boomcheck.ts [hours] [new|green]
 import type { World } from '../../src/sim/world.ts';
-import { structTop } from '../../src/sim/skyline.ts';
+import { craneJibDepth, structTop } from '../../src/sim/skyline.ts';
 import { PumpTruck, PUMP_L } from '../../src/sim/agents/trucks.ts';
 import { MobileCrane } from '../../src/sim/agents/cranes.ts';
 
 export interface Clip { kind: string; name: string; phase: string; depth: number; at: string }
 
-/** Depth (m) by which the boom centre line dips below the top of the structure, at the worst point (≤0 = clear). */
+/** Depth (m) by which the boom centre line dips below the top of the structure or enters the tower crane jib sweep (≤0 = clear). */
 function chainDepth(w: World, pts: { x: number; y: number; z: number }[]): { depth: number; at: string } {
   let depth = -Infinity, at = '';
   for (const p of pts) {
     const top = structTop(w, p.x, p.z);
-    if (top === -Infinity) continue;
-    const d = top - p.y;
-    if (d > depth) { depth = d; at = `(${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)}) top ${top.toFixed(1)}`; }
+    if (top !== -Infinity) {
+      const d = top - p.y;
+      if (d > depth) { depth = d; at = `(${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)}) top ${top.toFixed(1)}`; }
+    }
+    const jd = craneJibDepth(w, p.x, p.y, p.z);
+    if (jd > depth) { depth = jd; at = `(${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)}) craneJib`; }
   }
   return { depth, at };
 }

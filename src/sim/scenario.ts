@@ -15,6 +15,8 @@ import { PumpTruck, Forklift, Flatbed } from './agents/trucks.ts';
 import type { Vehicle } from './vehicle.ts';
 import { tileCx, tileCz } from './layout.ts';
 import { landingState } from './landing.ts';
+import { craneBlockers, craneOptsFor } from './craneSite.ts';
+import { settleCrane } from './craneWorks.ts';
 
 const SURNAMES = '陳林黃張李王吳劉蔡楊許鄭謝郭洪曾邱廖賴周葉蘇莊呂江何蕭羅高潘簡朱鍾彭游詹胡施沈余盧梁趙顏柯翁魏孫戴'.split('');
 const GIVEN = '志明建宏俊傑家豪冠宇承恩柏翰宗翰彥廷哲瑋信宏文彬國華正雄國明世昌振宇嘉偉育誠子豪明哲耀文振輝'.match(/../g)!;
@@ -24,20 +26,22 @@ export function buildStatic(w: World) {
   w.buildings = []; w.bmap = {}; w.wps = {}; w.nextWP = 1;
   w.roads.kind.fill(0);
   for (const r of initialRoads()) w.roads.set(r.i, r.j, r.kind);
+  const c = w.site.crane;
   for (const def of BUILDINGS) {
     const b = new Building(def);
-    b.generateElements();
+    b.generateElements({ plugBay: c.host === def.id && c.type === 'climb' ? c.bay : undefined });
+    b.crane = craneOptsFor(w.site, b);
     w.buildings.push(b); w.bmap[def.id] = b;
     b.generateWPs((kind, lv, zn, items, deps) => {
       const id = w.nextWP++;
       w.wps[id] = { id, b: def.id, kind, lv, zn, items, claim: items.map(() => 0), done: 0, deps, state: 'locked', t0: -1, t1: -1, cureEnd: 0, minT: 0, block: '' };
       b.wps.push(id);
       return id;
-    });
+    }, b.crane);
   }
   w.earth.pits = {};
   w.earth.init(w, BUILDINGS);
-  w.nav.buildStatic(staticBlockers());
+  w.nav.buildStatic([...staticBlockers(), ...craneBlockers(w.site)]);
   w.nav.setRoadCells((x, z) => w.isRoadAt(x, z));
   for (const z of ZONES) w.locks.setCap('z:' + z.id, z.cap);
 }
@@ -49,6 +53,7 @@ export function completeWP(w: World, wp: WP, frac = 1, pourAgo = 2000) {
   const flag: Partial<Record<WPKind, number>> = {
     piling: F.CONC, pileChip: F.DONE, pitCompactHand: F.COMPACT, gbeamRebar: F.REBAR, raftRebar: F.REBAR, colRebar: F.REBAR, slabRebar: F.REBAR, raftForm: F.FORM, colForm: F.FORM, slabForm: F.FORM,
     raftStrip: F.STRIP, colStrip: F.STRIP, slabStrip: F.STRIP, scaffold: F.DONE, facade: F.DONE, mep: F.MEP, finish: F.DONE, roof: F.DONE, scaffoldDown: F.STRIP,
+    tieAnchor: F.ANCHOR, patch: F.PATCH, plugForm: F.FORM, plugRebar: F.REBAR, plugStrip: F.STRIP,
   };
   for (let k = 0; k < n; k++) {
     const e = b.elems[wp.items[k]];
@@ -141,6 +146,7 @@ export function placeMachine<T extends Vehicle>(w: World, v: T, name: string, zo
 /** Static site infrastructure every scenario has. */
 export function addInfrastructure(w: World) {
   const tc = new TowerCrane(); w.add(tc); tc.y = 0;
+  settleCrane(w, tc);
   const access = w.bmap.A.def.access;
   const hoist = new Hoist(); hoist.b = 'A'; hoist.name = '施工電梯 A';
   hoist.x = access.x - HOIST.exitX; hoist.z = access.z;
@@ -163,6 +169,8 @@ export function addWorker(w: World, trade: Trade, x: number, z: number): Worker 
 
 /** Default start: tower A at its 6th storey, B's raft under way, C half dug, D being graded. */
 export function newGame(seed = 20261130): World { return progressedSite(seed, { aTop: 5, bDone: false, startDay: 124 }); }
+/** A's structure cast to slab `aTop` (tests: e.g. right before the tower crane's first tie). */
+export function structureAt(aTop: number, seed = 20261130): World { return progressedSite(seed, { aTop, bDone: false, startDay: 124 + (aTop - 5) * 9 }); }
 /** Late structure: A topped out to its 10th floor with facade and fit-out climbing behind, B's frame done. */
 export function lateGame(seed = 20261130): World { return progressedSite(seed, { aTop: 10, bDone: true, startDay: 236 }); }
 
@@ -189,7 +197,7 @@ function progressedSite(seed: number, o: ProgressOpts): World {
   for (const wp of wpsOf(A)) {
     const s = wp.lv;
     if (['piling', 'excavate', 'pileChip', 'pitCompactHand', 'blinding', 'blindingCure', 'gbeamRebar', 'backfill'].includes(wp.kind) || wp.kind.startsWith('raft')) completeWP(w, wp, 1, 9000);
-    else if (['colRebar', 'colForm', 'colPour', 'colCure', 'colStrip', 'slabForm', 'slabRebar', 'slabPour', 'slabSet', 'slabStrip'].includes(wp.kind)) {
+    else if (['colRebar', 'colForm', 'colPour', 'colCure', 'colStrip', 'slabForm', 'slabRebar', 'tieAnchor', 'slabPour', 'slabSet', 'slabStrip'].includes(wp.kind)) {
       if (s <= top - 1) completeWP(w, wp, 1, 9000 - (s - top + 5) * 1200);
       else if (s === top && wp.kind !== 'slabStrip') completeWP(w, wp, 1, 260);
       else if (s === top && wp.kind === 'slabStrip') { wp.minT = w.gm + 300; }
@@ -197,7 +205,13 @@ function progressedSite(seed: number, o: ProgressOpts): World {
         if (wp.kind === 'colRebar') completeWP(w, wp, wp.zn === 0 ? 1 : 0.6);
         if (wp.kind === 'colForm' && wp.zn === 0) completeWP(w, wp, 1);
       }
-    } else if (wp.kind === 'scaffold' && s <= top + 1) completeWP(w, wp, 1, 3000);
+    } else if (wp.kind === 'craneTie' && s <= top - 1) {
+      // completed before scaffold (s + 1) is evaluated so the storey above an installed tie gets its scaffold too
+      completeWP(w, wp, 1, 3000);
+    } else if (wp.kind === 'scaffold' && s <= top + 1) {
+      // (the storey over a tie that is not in yet waits for it: its rods are lowered in from above)
+      if (!wp.deps.some((d) => w.wps[d].kind === 'craneTie' && w.wps[d].state !== 'done')) completeWP(w, wp, 1, 3000);
+    }
     else if (wp.kind === 'facade') { if (s <= top - 2) completeWP(w, wp, 1, 1500); else if (s === top - 1) completeWP(w, wp, 0.4); }
     else if (wp.kind === 'mep') { if (s <= top - 4) completeWP(w, wp, 1, 800); else if (s === top - 3) completeWP(w, wp, 0.35); }
     else if (wp.kind === 'finish') { if (s <= top - 5) completeWP(w, wp, 1, 600); else if (s === top - 4) completeWP(w, wp, 0.3); }
@@ -274,6 +288,7 @@ function progressedSite(seed: number, o: ProgressOpts): World {
         laborer: () => { wk.x = 6 + (k % 4) * 1.5; wk.z = -24 - (k >> 2) * 1.3; },
         facade: () => inB(wk, A, top - 2, k),
         mep: () => inB(wk, A, top - 4, k),
+        erector: () => {},
       };
       spots[trade]();
       wk.updateY(w);

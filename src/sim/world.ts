@@ -5,7 +5,9 @@ import {
   SIM_DT, TS, START_MIN, WORK_START_MIN, WORK_END_MIN, LUNCH_START_MIN, LUNCH_END_MIN, WAGE_PER_DAY, NIGHT_WAGE_FACTOR, MIN_RENT_MIN, MACHINE_RENT,
   type Material, MATERIALS, LOT, MACHINE_DEPLOY_FEE, MACHINE_LABEL, RECRUIT_FEE, TRADE_LABEL, MATERIAL_LABEL, type Trade,
 } from './config.ts';
-import { PAD_SIZE, RETIRED_EAST_GATE } from './layout.ts';
+import { BUILDINGS, PAD_SIZE, RETIRED_EAST_GATE } from './layout.ts';
+import { defaultSite, legacySite, type SiteConfig } from './craneSite.ts';
+import { updateCraneWorks } from './craneWorks.ts';
 import { Terrain } from './terrain.ts';
 import { GroundNav, RoadNet } from './nav.ts';
 import { Locks } from './locks.ts';
@@ -116,6 +118,8 @@ export class World {
   maxY = 0;
   costT = 0;
   completeLogged = false;
+  /** Site setup chosen when the game began (tower-crane type and position): read by buildStatic, saved with the world. */
+  site: SiteConfig = defaultSite(BUILDINGS);
 
   constructor(seed = 20261130) {
     this.seed = seed;
@@ -199,6 +203,7 @@ export class World {
       this.construction.update(this);
       this.earth.update(this);
       this.logistics.update(this);
+      updateCraneWorks(this);
       this.workforce();
     }
     if (this.tick % 10 === 5) this.tasks.assignPass(this);
@@ -283,7 +288,7 @@ export class World {
   serialize(): string {
     const ents = this.list.filter((e) => !e.removed).map((e) => ({ c: e.kind, d: e }));
     const data = {
-      v: 2, seed: this.seed, startDay: this.startDay, t: this.t, tick: this.tick, rng: this.rng.s, nextId: this.nextId, nextWP: this.nextWP,
+      v: 2, seed: this.seed, startDay: this.startDay, site: this.site, t: this.t, tick: this.tick, rng: this.rng.s, nextId: this.nextId, nextWP: this.nextWP,
       terrain: this.terrain.toJSON(), roads: this.roads.toJSON(), locks: this.locks.m, ents,
       tasks: { tasks: this.tasks.tasks, nextId: this.tasks.nextId }, wps: this.wps,
       buildings: this.buildings.map((b) => ({ id: b.id, elems: b.elems, priority: b.priority, complete: b.complete, navBlocked: b.navBlocked })),
@@ -296,6 +301,8 @@ export class World {
   }
   load(json: string, rebuild: (w: World) => void) {
     const d = JSON.parse(json);
+    // the site setup decides the static layout (crane foundation, tie anchors, slab openings): restore it first
+    this.site = d.site ?? legacySite(BUILDINGS);
     rebuild(this); // creates buildings, pits, static nav
     this.seed = d.seed ?? this.seed; this.startDay = d.startDay ?? 1; this.t = d.t; this.tick = d.tick; this.rng.s = d.rng; this.nextId = d.nextId; this.nextWP = d.nextWP;
     this.terrain.load(d.terrain); this.roads.loadJSON(d.roads); this.locks.m = d.locks;
@@ -311,6 +318,7 @@ export class World {
         if (ed.gate === undefined) e.restoreUnloadingGate();
         if (ed.strapRelease === undefined) e.restoreTieDowns();
       }
+      if (e instanceof TowerCrane && ed.sections === undefined) e.restoreLegacy();
       this.list.push(e); this.map.set(e.id, e);
     }
     this.list.sort((a, b) => a.id - b.id);

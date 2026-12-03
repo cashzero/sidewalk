@@ -343,7 +343,6 @@ export function staticBlockers(): Blocker[] {
   B(41.5, -36.8, 52.5, -30.2);
   B(56, -34, 61, -32); // toilets
   B(-29, -39, -13, -29); // rebar shed
-  B(-1.5, 3.5, 5.5, 8.5); // tower crane base
   for (const p of initialPads()) { const [w, d] = PAD_SIZE[p.material]; const hw = (p.yaw ? d : w) / 2 + 0.2, hd = (p.yaw ? w : d) / 2 + 0.2; B(p.x - hw, p.z - hd, p.x + hw, p.z + hd); }
   B(31.5, -41.6, 34.8, -39.4); // generator
   B(27.4, -43.5, 30.4, -40.5); // guard house

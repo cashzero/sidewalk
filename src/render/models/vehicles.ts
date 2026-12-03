@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { M, mat, box, cyl, grp, bakeGrime, PAL, TEX, profileGeo, boxGeo, freeze, flattenStatic, ScreenRope, dedupeMaterial } from '../kit.ts';
+import { partObject } from './craneParts.ts';
+import { bedPartSlot, type PartKind } from '../../sim/craneGeometry.ts';
 import type { World } from '../../sim/world.ts';
 import type { CityCar, PumpTruck } from '../../sim/agents/trucks.ts';
 import { pumpPipeline } from './pumpPipeline.ts';
@@ -385,6 +387,9 @@ export function flatbedModel(tanker: boolean, detail: () => VehicleDetail = () =
     fallback.add(box(2.4, 1.1, 0.12, mm.dark, { y: 1.9, z: 2.45 }));
   }
   const cargo = new THREE.Group(); cargo.name = 'cargo'; cargo.position.set(0, BED.y, BED.z); root.add(cargo);
+  // tower-crane parts on the bed (docs/TOWER_CRANE.md), in their bed slots
+  const craneLoad = new THREE.Group(); craneLoad.name = 'crane_parts'; cargo.add(craneLoad);
+  let craneKey = '';
   const tieDowns = tanker ? undefined : truckTieDowns();
   if (tieDowns) { tieDowns.root.position.copy(cargo.position); root.add(tieDowns.root); }
   tailLights(fallback, 2.4, 0.9, -4.4);
@@ -419,6 +424,18 @@ export function flatbedModel(tanker: boolean, detail: () => VehicleDetail = () =
         tieDowns?.root.traverse(markPickRoot);
       }
       tieDowns?.pose(lj(e, 5, a));
+      const bed = (e as { parts?: { id: number; k: PartKind; bed: number; len: number }[] }).parts ?? [];
+      const ck = bed.map((p) => `${p.id}:${p.k}:${p.bed}`).join(',');
+      if (ck !== craneKey) {
+        craneKey = ck;
+        while (craneLoad.children.length) craneLoad.remove(craneLoad.children[0]);
+        for (const p of bed) {
+          const o = partObject(p.k, p.len), sl = bedPartSlot(p.k, p.bed);
+          o.position.set(sl.c, sl.y, sl.a);
+          craneLoad.add(o);
+        }
+        craneLoad.traverse(markPickRoot);
+      }
       lights(root, night, false);
     },
   };

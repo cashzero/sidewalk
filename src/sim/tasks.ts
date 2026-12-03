@@ -7,7 +7,7 @@ import type { World } from './world.ts';
 export type TaskType =
   | 'elem' | 'rig' | 'pourCrew' | 'carry' | 'lagging'
   | 'lift' | 'unload' | 'transfer' | 'haul' | 'dig' | 'pile' | 'drivePile' | 'pour' | 'deliverConcrete' | 'deliver'
-  | 'grade' | 'compact' | 'loadOut' | 'backfill' | 'spread';
+  | 'grade' | 'compact' | 'loadOut' | 'backfill' | 'spread' | 'crane';
 export type TaskState = 'pending' | 'assigned' | 'travelling' | 'preparing' | 'executing' | 'completing' | 'done' | 'cancelled';
 export const TASK_STATE_LABEL: Record<TaskState, string> = {
   pending: '待指派', assigned: '已指派', travelling: '前往中', preparing: '準備中', executing: '執行中', completing: '收尾中', done: '完成', cancelled: '取消',
@@ -15,7 +15,7 @@ export const TASK_STATE_LABEL: Record<TaskState, string> = {
 export const TASK_LABEL: Record<TaskType, string> = {
   elem: '構件施工', carry: '人工搬運', rig: '吊掛作業', pourCrew: '混凝土澆置', lagging: '擋土橫板', lift: '吊運', unload: '卸貨', transfer: '材料轉運',
   haul: '土方運輸', dig: '開挖', pile: '基樁鑽掘', drivePile: '擋土樁打設', pour: '泵送澆置', deliverConcrete: '混凝土運送', deliver: '材料配送', grade: '整地', compact: '壓實',
-  loadOut: '土方裝載', backfill: '回填', spread: '土堆整理',
+  loadOut: '土方裝載', backfill: '回填', spread: '土堆整理', crane: '塔吊作業',
 };
 
 export interface Task {

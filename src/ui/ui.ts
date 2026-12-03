@@ -7,7 +7,7 @@ import type { World } from '../sim/world.ts';
 import type { SceneRenderer, Selection } from '../render/renderer.ts';
 import {
   TRADES, TRADE_LABEL, MATERIALS, MATERIAL_LABEL, MATERIAL_UNIT, MACHINE_LABEL, MACHINE_RENT, MACHINE_DEPLOY_FEE, WAGE_PER_DAY, RECRUIT_FEE,
-  MIN_RENT_MIN, DELIVERY_SIZE, MATERIAL_COST, START_MIN, type Trade, type Material, type MachineKind,
+  MIN_RENT_MIN, DELIVERY_SIZE, MATERIAL_COST, START_MIN, WIND_CRANE_LIMIT, WIND_JACK_LIMIT, type Trade, type Material, type MachineKind,
 } from '../sim/config.ts';
 import { TASK_STATE_LABEL } from '../sim/tasks.ts';
 import { F, type Building } from '../sim/building.ts';
@@ -18,10 +18,13 @@ import type { Entity } from '../sim/entity.ts';
 import type { Worker } from '../sim/agents/worker.ts';
 import type { Vehicle } from '../sim/vehicle.ts';
 import type { Hoist } from '../sim/agents/hoist.ts';
+import { type MobileCrane, type TowerCrane } from '../sim/agents/cranes.ts';
+import { CRANE_TYPE_LABEL, PART, liftWeight, mobileRated, towerRated, type PartKind } from '../sim/craneGeometry.ts';
+import { CRANE_WAIT, TIE_DONE, jackTarget, needNow, nextNeed, opStatus } from '../sim/craneWorks.ts';
 import { GRID_MODES, CELL, LEG, MARK_COLOR, legendFor, pathOf, zoneAt, type GridMode, type LegKind, type MarkKind as PathMarkKind } from '../render/navOverlay.ts';
 import { MARK_KIND } from '../render/statusMarkers.ts';
 import { WAIT_LABEL, LIFECYCLE, LIFECYCLE_LABEL, RENTABLE, COST_LABEL, COST_COLOR, EVENT_KIND, esc, money, pct, hm, dur } from './labels.ts';
-import { doing, whereIs, why, waiting, next, heldBy, lockRows, lockName, wpWhy, wpName, wpsOf } from './explain.ts';
+import { doing, whereIs, why, waiting, next, heldBy, lockRows, lockName, wpWhy, wpName, wpsOf, craneHold, liftWait } from './explain.ts';
 import { History } from './history.ts';
 
 export { WAIT_LABEL };
@@ -528,20 +531,34 @@ export class UI {
     if (e.kind === 'worker') {
       const k = e as Worker;
       if (k.carry) h += this.row('搬運', esc(CARRY_LABEL[k.carry] ?? MATERIAL_LABEL[k.carry as Material] ?? k.carry));
-      h += this.row('熟練度', `<span class="mono">${(k.skill * 100).toFixed(0)}%</span>`) + this.row('日薪', `<span class="mono">$${WAGE_PER_DAY[k.trade]}</span>`);
+      h += this.row('熟練度', `<span class="mono">${(k.skill * 100).toFixed(0)}%</span>`)
+        + this.row('日薪', k.trade === 'erector' ? '外包安裝隊（計入塔吊作業費）' : `<span class="mono">$${WAGE_PER_DAY[k.trade]}</span>`);
     } else if (e.kind !== 'towerCrane' && e.kind !== 'hoist') h += this.row('速度', `<span class="mono">${(e.speed * 3.6).toFixed(1)} km/h</span>`);
     if (e.kind === 'dumpTruck') h += this.row('載土量', `<span class="mono">${(a.load ?? 0).toFixed(1)} / 12 m³</span>`);
     if (e.kind === 'excavator') h += this.row('鏟斗', `<span class="mono">${((a.fill ?? 0) * 100).toFixed(0)}%</span>`);
-    if (e.kind === 'flatbed' && a.mat) h += this.row('貨物', `${MATERIAL_LABEL[a.mat as Material] ?? a.mat} <span class="mono">${(a.units ?? 0).toFixed(0)} ${MATERIAL_UNIT[a.mat as Material] ?? ''}</span>`);
+    if (e.kind === 'flatbed') {
+      const parts = (a.parts as { k: PartKind }[] | undefined) ?? [];
+      if (parts.length) {
+        const cnt: Record<string, number> = {};
+        for (const p of parts) cnt[p.k] = (cnt[p.k] ?? 0) + 1;
+        h += this.row('貨物', esc(Object.entries(cnt).map(([k, n]) => `${PART[k as PartKind]?.label ?? k} × ${n}`).join('、')));
+      } else if (a.mat && (a.units ?? 0) > 0) {
+        h += this.row('貨物', `${MATERIAL_LABEL[a.mat as Material] ?? a.mat} <span class="mono">${(a.units ?? 0).toFixed(0)} ${MATERIAL_UNIT[a.mat as Material] ?? ''}</span>`);
+      }
+    }
     if (e.kind === 'mixer' || e.kind === 'pump') {
       const job = e.kind === 'mixer' ? w.logistics.jobs[a.job] : Object.values(w.logistics.jobs).find((j) => j.pump === e.id && j.state !== 'done');
       if (e.kind === 'mixer') h += this.row('混凝土', `<span class="mono">${(a.load ?? 0).toFixed(1)} m³</span>`);
       if (job) h += this.row('這次澆置', `${job.b}棟 <span class="mono">${job.poured.toFixed(1)} / ${job.need.toFixed(1)} m³</span> · 已派 ${job.mixers.length} 車`);
     }
-    if (e.kind === 'towerCrane') {
-      const lifts = w.tasks.list().filter((x) => x.type === 'lift' && x.state === 'pending').length;
-      if (a.loadMat) h += this.row('吊物', esc(MATERIAL_LABEL[a.loadMat as Material] ?? a.loadMat));
-      h += this.row('排隊吊運', `<span class="mono">${lifts}</span> 吊`) + this.row('風速', `<span class="mono">${w.weather.wind.toFixed(1)}</span> m/s（≥ 13 停機）`);
+    if (e.kind === 'towerCrane') h += this.towerCraneRows(e as TowerCrane);
+    if (e.kind === 'mobileCrane') {
+      const mc = e as MobileCrane;
+      if (mc.loadMat) {
+        const r = Math.cos(mc.luff) * mc.boom;
+        const wt = liftWeight(mc.loadMat, mc.loadUnits);
+        h += this.row('吊物', `${esc(MATERIAL_LABEL[mc.loadMat as Material] ?? mc.loadMat)} · <span class="mono">${wt.toFixed(1)}</span> t／額定 <span class="mono">${mobileRated(r).toFixed(1)}</span> t（半徑 ${r.toFixed(0)} m）`);
+      }
     }
     if (e.kind === 'hoist') {
       const ho = e as Hoist, byLv: Record<number, number> = {};
@@ -585,6 +602,50 @@ export class UI {
       h += this.row('作業區域', `<select data-assign="1">${opts.map(([v, l]) => `<option value="${v}" ${e.assignZone === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`);
     }
     return h + '</div>';
+  }
+
+  /** Tower crane: type, mast and height against what the structure needs, ties, its own works, the load (docs/TOWER_CRANE.md §8). */
+  private towerCraneRows(tc: TowerCrane): string {
+    const w = this.w;
+    const lifts = w.tasks.list().filter((x) => x.type === 'lift' && x.state === 'pending');
+    let h = this.row('型式', esc(CRANE_TYPE_LABEL[tc.ctype]));
+    h += this.row('塔身', `<span class="mono">${tc.sections}</span> 節 · 回轉面 <span class="mono">${tc.slewY.toFixed(1)}</span> m`);
+    const need = needNow(w), next = nextNeed(w, 1);
+    h += this.row('需求高度', `目前 <span class="mono">${need.toFixed(1)}</span> m · 下一層澆置後 <span class="mono">${next.toFixed(1)}</span> m`);
+    if (tc.ctype === 'tied') {
+      const host = w.bmap[w.site.crane.host];
+      const done = tc.ties.filter((t) => t.st === TIE_DONE);
+      const names = host ? done.map((t) => `${w.construction.levelName(host, t.lv)}樓板`).join('、') : '';
+      const plan = w.site.crane.ties.length;
+      h += this.row('附著', `<span class="mono">${done.length}</span>／${plan} 道${names ? `（${esc(names)}）` : ''}`);
+    }
+    if (tc.op) {
+      const op = tc.op;
+      h += this.row('塔吊作業', `${esc(opStatus(tc))} · 已進行 <span class="mono">${dur(w.gm - op.t0)}</span>`);
+      if (CRANE_WAIT[op.wait] && !['jack', 'tie'].includes(op.wait)) h += this.row('作業等候', esc(CRANE_WAIT[op.wait]));
+      if (op.hold) h += this.row('停吊', `<span class="badge bad">停吊中</span> 排隊 <span class="mono">${lifts.length}</span> 吊等候`);
+    } else if (tc.operational()) {
+      const j = jackTarget(w, tc);
+      const nextJack = j.n > tc.sections ? `即將頂升到 ${j.n} 節`
+        : j.blocked === 'needTie' ? '需要更高，但要先裝下一道附著'
+        : j.blocked === 'final' ? '已達最終高度'
+        : `下一層樓板若需超過 ${tc.slewY.toFixed(1)} m 時頂升`;
+      h += this.row('下一次頂升', esc(nextJack));
+    }
+    const part = tc.loadPart ? PART[tc.loadPart].label : '';
+    if (tc.loadMat || part) {
+      const r = Math.hypot(Math.sin(tc.slew) * tc.trolley, Math.cos(tc.slew) * tc.trolley);
+      const t = liftWeight(tc.loadMat, tc.loadUnits, tc.loadPart || undefined);
+      h += this.row('吊物', `${esc(part || (MATERIAL_LABEL[tc.loadMat as Material] ?? tc.loadMat))} · <span class="mono">${t.toFixed(1)}</span> t／額定 <span class="mono">${towerRated(r).toFixed(1)}</span> t（半徑 ${r.toFixed(0)} m）`);
+    }
+    const reasons = lifts.map((x) => liftWait(w, x));
+    const low = reasons.filter((r) => r === 'craneLow').length;
+    const over = reasons.filter((r) => r === 'overload').length;
+    const notes: string[] = [];
+    if (low) notes.push(`${low} 吊等候頂升`);
+    if (over) notes.push(`${over} 吊超出額定起重量`);
+    h += this.row('排隊吊運', `<span class="mono">${lifts.length}</span> 吊${notes.length ? `（${notes.join('、')}）` : ''}`) + this.row('風速', `<span class="mono">${w.weather.wind.toFixed(1)}</span> m/s（≥ ${WIND_CRANE_LIMIT} 停吊，≥ ${WIND_JACK_LIMIT} 停止頂升與附著）`);
+    return h;
   }
 
   private buildingCard(b: Building): string {
@@ -702,8 +763,15 @@ export class UI {
     h += `<div class="sec"><h4>訂單</h4>${orders.map((o) => this.row(`${MATERIAL_LABEL[o.material]} ${o.units}${MATERIAL_UNIT[o.material]}${o.auto ? ' <span class="dim">自動</span>' : ''}`, `${ORDER_STATE[o.state] ?? o.state}${o.state === 'scheduled' && o.eta > w.gm ? ` · ${dur(o.eta - w.gm)} 後出貨` : ''}`)).join('') || '<div class="tip">沒有在途訂單</div>'}</div>`;
     const tc = w.list.find((e) => e.kind === 'towerCrane' && !e.removed);
     if (tc) {
-      const lifts = w.tasks.list().filter((x) => x.type === 'lift' && x.state === 'pending').length;
-      h += `<div class="sec"><h4>塔吊</h4>${this.row(this.link(tc), esc(doing(w, tc)))}${this.row('排隊吊運', `<span class="mono">${lifts}</span> 吊`)}</div>`;
+      const lifts = w.tasks.list().filter((x) => x.type === 'lift' && x.state === 'pending');
+      const hold = craneHold(w);
+      const reasons = lifts.map((x) => liftWait(w, x));
+      const notes: string[] = [];
+      const low = reasons.filter((r) => r === 'craneLow').length;
+      const over = reasons.filter((r) => r === 'overload').length;
+      if (low) notes.push(`${low} 等候頂升`);
+      if (over) notes.push(`${over} 超重`);
+      h += `<div class="sec"><h4>塔吊</h4>${this.row(this.link(tc), esc(doing(w, tc)))}${hold ? this.row('狀態', `<span class="badge bad">${esc(hold)}</span>`) : ''}${this.row('排隊吊運', `<span class="mono">${lifts.length}</span> 吊${notes.length ? `（${notes.join('、')}）` : ''}`)}</div>`;
     }
     const hoists = w.list.filter((e) => e.kind === 'hoist' && !e.removed) as Hoist[];
     if (hoists.length) h += `<div class="sec"><h4>施工電梯</h4>${hoists.map((ho) => this.row(this.link(ho), `乘員 <span class="mono">${ho.riders.length}</span> · 等候 <span class="mono">${ho.reqs.length}</span>`)).join('')}</div>`;

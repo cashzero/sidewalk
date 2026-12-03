@@ -3,6 +3,8 @@ import { TOWER_CRANE } from '../../sim/layout.ts';
 import { vehicleLods } from './vehicleAsset.ts';
 
 export const TOWER_CRANE_LOD = { span: 8, far: { enter: 32, leave: 44 } };
+/** Most mast sections a crane can have (the instanced mast is sized for it; docs/TOWER_CRANE.md). */
+export const MAX_SECTIONS = 32;
 export const TOWER_MAST = { base: 1.2, section: 2.8, slewY: TOWER_CRANE.height - .8 };
 export const TOWER_CONTACTS = { rail: .93, ropeX: .22, trolleyRopeY: -.43, hookRopeY: .79, eyeY: -.30 };
 const sides = ['left', 'right'] as const;
@@ -17,6 +19,7 @@ export function bindTowerCraneAsset(scene: THREE.Object3D) {
   const trolleyRopes = sides.map((side) => node(`trolley_rope_${side}`));
   const hookRopes = sides.map((side) => node(`hook_rope_${side}`));
   const eye = node('hook_eye'), source = node('mast_segment');
+  const foundation = scene.getObjectByName('foundation') ?? null;
   const beacon = node('beacons');
   if (!(source instanceof THREE.Mesh) || Array.isArray(source.material) ||
       !(beacon instanceof THREE.Mesh) || !(beacon.material instanceof THREE.MeshStandardMaterial)) {
@@ -24,11 +27,14 @@ export function bindTowerCraneAsset(scene: THREE.Object3D) {
   }
   node('templates').removeFromParent();
   const count = Math.round((TOWER_MAST.slewY - TOWER_MAST.base) / TOWER_MAST.section);
-  const mast = new THREE.InstancedMesh(source.geometry, source.material, count);
+  // sized for the tallest mast; the model shows as many sections as the crane has (TowerCrane.sections)
+  const mast = new THREE.InstancedMesh(source.geometry, source.material, MAX_SECTIONS);
   mast.name = source.name;
   const matrix = new THREE.Matrix4();
-  for (let i = 0; i < count; i++) mast.setMatrixAt(i, matrix.makeTranslation(0, TOWER_MAST.base + TOWER_MAST.section * i, 0));
+  for (let i = 0; i < MAX_SECTIONS; i++) mast.setMatrixAt(i, matrix.makeTranslation(0, TOWER_MAST.base + TOWER_MAST.section * i, 0));
+  mast.count = count;
   mast.instanceMatrix.needsUpdate = true;
+  mast.frustumCulled = false;
   root.add(mast);
   root.traverse((o) => {
     if (!(o instanceof THREE.Mesh)) return;
@@ -37,7 +43,7 @@ export function bindTowerCraneAsset(scene: THREE.Object3D) {
   });
   const lamp = beacon.material.clone();
   beacon.material = lamp;
-  return { root, slew, trolley, trolleyRopes, hook, hookRopes, eye, lamp };
+  return { root, slew, trolley, trolleyRopes, hook, hookRopes, eye, lamp, mast, foundation, mastKey: { v: '' } };
 }
 
 export const towerCraneAsset = vehicleLods('tower-crane', bindTowerCraneAsset, true);

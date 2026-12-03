@@ -196,7 +196,8 @@ test('stationary pipeline only moves when operated by a pour worker, stays conti
   assert.ok(Math.hypot(pump.lx - p0.x, pump.ly - p0.y, pump.lz - p0.z) < 1e-6, 'pipe does not move without an operator');
 
   // Place a pour-crew worker on the floor 3 m away: worker walks to grab the pipe, then carries it to column 1
-  const op = new Worker('concrete');
+  const op = new Worker();
+  op.trade = 'concrete';
   w.add(op);
   op.onSite = true; op.mode = 'b'; op.bId = 'A'; op.level = 5;
   op.x = Math.min(b.rect.x1 - 1, Math.max(b.rect.x0 + 1, p0.x + 2.5));

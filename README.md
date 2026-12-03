@@ -43,6 +43,7 @@ npm run commands         # 沙盒操作快速煙霧測試
 | `site-gate.test.ts` | 工地只有一個出入口：路網只在大門跨出工地；人車只從大門（含旁邊的工人閘門）穿過圍籬；出場車輛都經過洗車台；舊存檔的東門路網格讀檔時移除 |
 | `hire.test.ts` | 每種機具租用後從路口開進來、退租時先收機（布料桿、吊臂、支撐腳）再開出去，全程逐步檢查位置不跳動 |
 | `landing.test.ts` | 吊車只在下方有樓板、上方淨空的樓層吊料口下鉤取放貨，吊鉤不進入已施工結構；吊料口開間最後封；外牆板在封板前預先吊進；開場時封板樓層已有預先進的外牆板 |
+| `towercrane.test.ts` | 外附著式塔吊頂升加節、8F 邊梁預埋板與附著、安裝隊爬梯上下與離場、停吊與連續位移、頂升中存讀檔一致、D6 外架不被補孔卡住、D8 塔吊與移動式吊車起重量表 |
 | `robustness.test.ts` | 斷料後自動恢復；多種子隨機操作 3 天（不變量、無死鎖、存讀檔逐位元一致） |
 | `tools/rendertest.ts` | 無縫紋理週期性、車轍層幾何，並與真實模擬中的車輛軌跡交叉比對 |
 | `tools/test/loadpath.mjs`、`pickcheck.mjs`（`npm run test:browser`，需開發伺服器） | 瀏覽器中 存檔 → 讀檔 → 新工地 後輸入只處理一次；游標靠近工人（12 px 內）時有高亮與名稱提示、點擊選中正確的人 |
@@ -54,7 +55,7 @@ npm run commands         # 沙盒操作快速煙霧測試
 
 `run()` 每一步檢查：任務生命週期不倒退、任務與執行者雙向一致、庫存不為負、工作包依相依順序、完成的工作包每個構件都有旗標、整體進度不倒退；並偵測死鎖（排隊等候的鎖持有者長時間不變、或行進中卻不動）。
 
-診斷工具（`tools/test/`）：`explore.ts`（逐日進度/阻塞/等待）、`diag.ts`（卡住的機具在等什麼鎖、被誰擋）、`lockprof.ts`（鎖持有時間分解）、`matflow.ts`（材料流向快照）、`routes.ts`（失敗的路徑規劃）、`divergence.ts`（存讀檔第一個分歧欄位）、`trace.ts` / `pitcheck.ts` / `mccheck.ts`。
+診斷工具（`tools/test/`）：`explore.ts`（逐日進度/阻塞/等待）、`diag.ts`（卡住的機具在等什麼鎖、被誰擋）、`lockprof.ts`（鎖持有時間分解）、`matflow.ts`（材料流向快照）、`routes.ts`（失敗的路徑規劃）、`divergence.ts`（存讀檔第一個分歧欄位）、`trace.ts` / `pitcheck.ts` / `mccheck.ts`、`liftprobe.ts`（各吊車的吊次、忙碌率，以及移動式吊車的吊運塔吊是否也吊得到；見 `docs/TOWER_CRANE.md`）。
 
 ### TODO
 

@@ -22,7 +22,12 @@ const LABOR_WAIT = { x: -12.5, z: -24 };
 export class Worker extends Entity {
   trade: Trade = 'laborer';
   onSite = false;
-  mode: 'g' | 'b' = 'g';
+  /** On the ground, in a building, or on the tower crane (erectors: positions from src/sim/craneWorks.ts). */
+  mode: 'g' | 'b' | 'c' = 'g';
+  /** On the crane: mast-local position, height above the mast base ('m') or relative to the slewing support ('s'),
+   *  and the waypoints still to go (x, y, z, ref as 0 / 1). */
+  cx = 0; cy = 0; cz = 0; cref: 'm' | 's' = 'm';
+  cpath: number[] = [];
   bId = '';
   level = 0;
   steps: Step[] = [];
@@ -60,7 +65,7 @@ export class Worker extends Entity {
 
   // ------------------------------------------------------------------ movement
   locNow(): Loc {
-    return this.mode === 'g' ? { mode: 'g', x: this.x, z: this.z } : { mode: 'b', b: this.bId, level: this.level, x: this.x, z: this.z };
+    return this.mode !== 'b' ? { mode: 'g', x: this.x, z: this.z } : { mode: 'b', b: this.bId, level: this.level, x: this.x, z: this.z };
   }
   goTo(w: World, dest: Loc): boolean {
     const steps: Step[] = [];
@@ -200,6 +205,7 @@ export class Worker extends Entity {
     return false;
   }
   updateY(w: World, dt = 0) {
+    if (this.mode === 'c') return;   // the crane works place erectors on the crane
     const b = this.mode === 'b' ? w.bmap[this.bId] : undefined;
     const ground = w.groundY(this.x, this.z);
     let ty = b ? b.floorYAt(this.level, this.x, this.z, ground) : ground;
@@ -265,7 +271,7 @@ export class Worker extends Entity {
         const t = w.tasks.get(this.taskId);
         if (!t) { this.setState('idle'); this.carry = ''; break; }
         // shift over: interruptible work stops (pours pause overnight, items in hand are finished)
-        if (!work && t.type !== 'carry' && !(t.type === 'elem' && (this.phase === 'work' || this.phase === 'complete' || this.phase === 'return'))) {
+        if (!work && t.type !== 'carry' && t.type !== 'crane' && !(t.type === 'elem' && (this.phase === 'work' || this.phase === 'complete' || this.phase === 'return'))) {
           w.tasks.release(w, t); this.finishTask(w); this.steps = []; this.hoistReq = false; this.inHoist = false;
           break;
         }
@@ -305,6 +311,7 @@ export class Worker extends Entity {
   /** Where idle crews stand: laborers just west of the yard, clear of the forklift aisle and delivery bays. */
   /** If another standing worker occupies this spot, take a step (0.8 m) away from them, staying on the same surface. */
   stepAside(w: World) {
+    if (this.mode === 'c') return;
     const o = w.workers().find((q) => q !== this && q.onSite && !q.moving && q.mode === this.mode && q.bId === this.bId && q.level === this.level && Math.hypot(q.x - this.x, q.z - this.z) < 0.45);
     if (!o) return;
     const d0 = Math.hypot(this.x - o.x, this.z - o.z);
