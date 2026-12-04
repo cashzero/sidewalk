@@ -87,7 +87,8 @@ test('keeping backfill soil: the stockpile takes loads only up to what the backf
   // a pile already close to the reserve: a load or two more, then everything leaves the site
   const r0 = w.earth.stockRect;
   for (let k = 0; w.earth.stockVolume(w) < reserve - 18 && k < 400; k++) w.terrain.deposit(r0.x0 + 4 + (k % 3) * 2, r0.z1 - 3 - ((k / 3) | 0) % 8, 4, 3, 0.8, r0);
-  assert.ok(reserve > 300, `backfill reserve ${reserve.toFixed(0)} m³`);
+  // (the backfills need more than the pile holds: as much as 80% of what it takes is kept)
+  assert.ok(reserve >= 0.8 * w.earth.stockCap - 1, `backfill reserve ${reserve.toFixed(0)} m³ of ${w.earth.stockCap} m³`);
   const r = run(w, 8);
   assert.deepEqual(r.violations, [], fmt(r));
   assert.ok(w.stats.n('loadsOn') >= 1, 'loads tipped on site while short of the reserve');

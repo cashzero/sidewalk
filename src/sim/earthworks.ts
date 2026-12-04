@@ -28,6 +28,46 @@ const STOCK_WORK = { x0: 53, z0: 8, x1: 63, z1: 43 };
 export const REPOSE = 0.75;
 /** Soil thinner than this the loader drives on (m): the stand and the way in to the face may be on it. */
 export const DRIVE_ON = 0.3;
+/**
+ * The stockpile as the bulldozer builds it up (docs/EARTHWORK.md §2): on PILE_BASE, from 1 m off R3's edge to the east
+ * fence and from z 24 to the north fence, without retaining walls, so standing at REPOSE on the west, east and north;
+ * on the south, where trucks tip, a ramp the bulldozer pushes the tipped soil up (PUSH_SLOPE, ≈ 29°: steeper than it
+ * climbs, loose spoil slumps back to); on top a level bench PILE_TOP_W wide, the bulldozer's working width (its blade
+ * is 3.55 m). Its height and capacity follow from that.
+ */
+export const PILE_BASE: Rect = { x0: 53, z0: 24, x1: 63, z1: 43 };
+export const PUSH_SLOPE = 0.55;
+const PILE_TOP_W = 3.8;
+export const PILE_H = ((PILE_BASE.x1 - PILE_BASE.x0 - PILE_TOP_W) / 2) * REPOSE;
+/** The middle of the bench (x), the line the bulldozer drives along on top. */
+export const PILE_MID = (PILE_BASE.x0 + PILE_BASE.x1) / 2;
+/** Height of the full stockpile at (x, z) (m): the most soil stands there once the bulldozer has pushed it up. With
+ *  `foot`, of one built up as far south as that (the foot of its ramp there): the site's pile at the start. */
+export function pileEnvelope(x: number, z: number, foot = PILE_BASE.z0): number {
+  const b = PILE_BASE;
+  return Math.max(0, Math.min(PILE_H, REPOSE * (x - b.x0), REPOSE * (b.x1 - x), PUSH_SLOPE * (z - foot), REPOSE * (b.z1 - z)));
+}
+/** The top of the ramp (z): the bench starts there. Soil trucks have tipped lies south of it, at the ramp's foot. */
+export const RAMP_TOP = PILE_BASE.z0 + PILE_H / PUSH_SLOPE;
+/** How far north along the bench the bulldozer's blade goes (z): to just short of the north end, where the pile
+ *  falls away to the fence at its angle of repose (the soil it lays there slumping down that slope). */
+export const BENCH_END = PILE_BASE.z1 - PILE_H / REPOSE - 0.4;
+/** Half the width of ground the bulldozer's blade works pushing the pile up (m): its 3.55 m blade and what spills
+ *  off its ends. Over the bench's top, so the pile's sides slump from its edges to their angle of repose. */
+export const PUSH_HALF = 2.05;
+/** What the full stockpile holds (m³), measured the way stockVolume measures it (grid points, 1 m apart). */
+export const PILE_VOLUME = (() => {
+  let v = 0;
+  for (let z = Math.ceil(PILE_BASE.z0); z <= PILE_BASE.z1; z++) for (let x = PILE_BASE.x0; x <= PILE_BASE.x1; x++) v += pileEnvelope(x, z);
+  return v;
+})();
+/** Where trucks back up to the pile to tip (x): its middle, where the bulldozer pushes it up. One lane only: the pile
+ *  is 10 m wide, east of its middle is the loader's bay (LOADER_WAIT), and a load tipped west of it spreads to the
+ *  edge of the stockpile area (the R3 side) before the bulldozer can get it up. */
+export const DUMP_LANES = [57.8];
+/** Lanes the bulldozer pushes tipped soil up the ramp along (x), the blade 3.55 m wide: over the dump lane and
+ *  west of it (where the tipped soil spreads), clear of the loader's bay. */
+export const PUSH_LANES = [57.8, 56.7, 55.6];
 /** How far past the toe the bucket may be pushed along the ground scraping up a thin layer (m), the front wheels
  *  staying off the pile. */
 export const SCRAPE_MAX = 4.0;
@@ -413,8 +453,14 @@ export class Pit {
 
 export class Earthworks {
   pits: Record<string, Pit> = {};
-  stockRect: Rect = { x0: 53.5, z0: 22, x1: 63, z1: 43 };
-  stockCap = 700;
+  /** Where the stockpile's soil may lie: between R3 (half a metre off its edge) and the east fence, from the strip
+   *  south of the pile, where trucks tip and the loader scoops, to the north fence. Soil tipped, pushed, scooped or
+   *  slumping stays inside it (it never runs onto the road or through the fence); a pile kept to PILE_BASE's shape
+   *  stands clear of its edges, so it is a limit and no wall: nothing stands up against it. */
+  stockRect: Rect = { x0: 52.5, z0: 8, x1: 63.5, z1: 43.5 };
+  /** Soil the stockpile takes (m³): the full pile, less room for the last truckload tipped at its foot to be pushed
+   *  up and a load's worth of slack (corners of the ramp's sides the blade does not get to). */
+  stockCap = Math.floor(PILE_VOLUME - 2 * TRUCK_SOIL_CAP);
   prepStage: Record<string, string> = {};
   gradePasses: Record<string, number> = {};
   roadQueue: number[] = []; // tile indices planned by player
@@ -427,14 +473,82 @@ export class Earthworks {
   stockFull(w: World) { return this.stockVolume(w) > this.stockCap || !this.dumpStand(w); }
 
   /** Where a truck stands to tip onto the stockpile: nose toward the gate road, tail against the
-   *  toe of the pile, so the load runs out of the back onto the pile. Null when the pile has grown
-   *  so far toward the entrance that no truck can back up to it any more. */
+   *  toe of the pile, so the load runs out of the back onto the pile. In whichever dump lane (DUMP_LANES) the toe is
+   *  furthest from the entrance, across the truck's width (its corners, not only its middle, clear of the pile). Null
+   *  when the pile has grown so far toward the entrance in every lane that no truck can back up to it any more
+   *  (until the bulldozer has pushed the tipped soil up: pushDue). */
   dumpStand(w: World): { x: number; z: number } | null {
-    const x = 57.8, r = this.stockRect;
-    let toe = r.z1 - 2;
-    for (let z = 18; z < r.z1 - 2; z += 0.5) if (w.terrain.heightAt(x, z) > 0.35) { toe = z; break; }
-    const z = Math.min(toe - 5.0, 30);
-    return z >= 18.6 ? { x, z } : null;
+    let best: { x: number; z: number } | null = null;
+    for (const x of DUMP_LANES) {
+      let toe = PILE_BASE.z1 - 2;
+      for (let z = 18; z < PILE_BASE.z1 - 2 && z < toe; z += 0.5) {
+        for (const dx of [-1.2, 0, 1.2]) if (w.terrain.heightAt(x + dx, z) > 0.35) { toe = z; break; }
+      }
+      const z = Math.min(toe - 5.0, 30);
+      if (z >= 18.6 && (!best || z > best.z + 0.25)) best = { x, z };
+    }
+    return best;
+  }
+  /** Soil standing above the bench (pileEnvelope) along the blade's way on it, from z0 to its far end (m³): what the
+   *  bulldozer, pushing on along the bench, cuts and carries on to where the bench is still low. */
+  benchOver(w: World, z0: number): number {
+    const h = w.terrain.h;
+    let v = 0;
+    for (let z = Math.ceil(z0); z <= Math.floor(BENCH_END + 0.6); z++) for (let x = Math.ceil(PILE_MID - PUSH_HALF); x <= Math.floor(PILE_MID + PUSH_HALF); x++) {
+      v += Math.max(0, h[(z - LOT.z0) * TW + (x - LOT.x0)] - pileEnvelope(x, z) - 0.1);
+    }
+    return v;
+  }
+  /** The bulldozer at the far end of the bench (x, z: its blade) pushing what is left on its blade on over the end:
+   *  it runs down the pile's north slope, filling it to the pile's shape from the top down, at most `most` m³ of it
+   *  (a blade's pace). Returns what is still on the blade. */
+  spillOver(w: World, x: number, z: number, load: number, most: number): number {
+    const T = w.terrain, h = T.h, n = Math.min(load, most);
+    let put = 0;
+    for (let vz = Math.ceil(z); vz <= PILE_BASE.z1 && put < n; vz++) {
+      for (let vx = Math.ceil(x - PUSH_HALF); vx <= Math.floor(x + PUSH_HALF) && put < n; vx++) {
+        const i = (vz - LOT.z0) * TW + (vx - LOT.x0), room = pileEnvelope(vx, vz) - h[i];
+        if (room > 0.01) { const v = Math.min(room, n - put); h[i] += v; put += v; }
+      }
+    }
+    T.relax(x, z + 1.5, 4.5, REPOSE, 1, this.stockRect);
+    return load - put;
+  }
+  /** Whether the bulldozer should push the stockpile up now (pushPlan): a load's worth tipped at its foot (about
+   *  two thirds of a truckload: not the odd bit a blade leaves at its ends), or any, once trucks have nowhere left to
+   *  tip (dumpStand). */
+  pushDue(w: World): boolean {
+    const p = this.pushPlan(w, 2);
+    return !!p && (p.over >= TRUCK_SOIL_CAP * 0.65 || !this.dumpStand(w));
+  }
+  /**
+   * The bulldozer's next push (docs/EARTHWORK.md §2): in the push lane with the most soil tipped at the foot of the
+   * pile (outside its shape, south of the top of the ramp, under the blade's width), from short of the southmost of
+   * it by the blade's reach, nose north; `over` is that soil (m³; `total`, in all the lanes), `room` what the bench can
+   * still take along the blade's way up it (m³). Null when there is less than `min` m³ to push, or nowhere to put it
+   * (the pile is full).
+   */
+  pushPlan(w: World, min = 0.6): { x: number; z: number; over: number; total: number; room: number } | null {
+    const h = w.terrain.h, at = (x: number, z: number) => h[(z - LOT.z0) * TW + (x - LOT.x0)];
+    let room = 0;
+    for (let z = Math.ceil(PILE_BASE.z0); z <= PILE_BASE.z1; z++) for (let x = Math.ceil(PILE_MID - PUSH_HALF); x <= Math.floor(PILE_MID + PUSH_HALF); x++) {
+      room += Math.max(0, pileEnvelope(x, z) - at(x, z));
+    }
+    if (room < min) return null;
+    let total = 0;
+    for (let z = 16; z <= Math.floor(RAMP_TOP); z++) for (let x = Math.ceil(PUSH_LANES[2] - PUSH_HALF); x <= Math.floor(PUSH_LANES[0] + PUSH_HALF); x++) {
+      total += Math.max(0, at(x, z) - pileEnvelope(x, z) - 0.05);
+    }
+    let best: { x: number; z: number; over: number; total: number; room: number } | null = null;
+    for (const lx of PUSH_LANES) {
+      let v = 0, south = Infinity;
+      for (let z = 16; z <= Math.floor(RAMP_TOP); z++) for (let x = Math.ceil(lx - PUSH_HALF); x <= Math.floor(lx + PUSH_HALF); x++) {
+        const d = at(x, z) - pileEnvelope(x, z);
+        if (d > 0.05) { v += d; south = Math.min(south, z); }
+      }
+      if (v >= min && (!best || v > best.over + 1e-6)) best = { x: lx, z: Math.max(14.5, Math.min(south, PILE_BASE.z0) - 4.4), over: v, total, room };
+    }
+    return best;
   }
   /**
    * Where the loader works the stockpile: the toe of a face (tx, tz), where its bucket goes in at ground level, and
@@ -739,16 +853,17 @@ export class Earthworks {
         }
       }
     }
-    // stockpile maintenance: spread fresh dumps, load out when nearly full
+    // stockpile upkeep: the soil trucks have tipped at the foot of the pile pushed up onto it (docs/EARTHWORK.md §2),
+    // so the next ones have somewhere to tip; a load-out when it is nearly full
     const vol = this.stockVolume(w);
     const prepping = Object.values(this.prepStage).some((s) => s === 'grade');
-    // not while the loader works the pile (or waits there for soil): the two would only get in each other's way
+    // not while the loader works the pile (or waits there for soil): it takes the tipped soil from the foot of the
+    // pile as it is, and the two would only get in each other's way
     const loaderOn = w.list.some((e) => e.kind === 'loader' && e.taskId !== 0);
-    if (vol > 40 && !prepping && !loaderOn && !w.tasks.countBy((t) => t.type === 'spread') && w.list.some((e) => e.kind === 'bulldozer' && e.available(w))) {
-      if (w.gm - this.backfillT > 240) {
-        this.backfillT = w.gm;
-        w.tasks.add(w, { type: 'spread', prio: 1, kinds: ['bulldozer'], x: 56, z: 30, zone: '', b: '', label: '土方堆整理', d: { rect: this.stockRect } });
-      }
+    if (!prepping && !loaderOn && w.gm - this.backfillT > 20 && !w.tasks.countBy((t) => t.type === 'spread') &&
+      w.list.some((e) => e.kind === 'bulldozer' && e.available(w)) && this.pushDue(w)) {
+      this.backfillT = w.gm;
+      w.tasks.add(w, { type: 'spread', prio: 1, kinds: ['bulldozer'], x: PILE_MID, z: PILE_BASE.z0, zone: '', b: '', label: '推土上堆', d: { rect: this.stockRect } });
     }
     if (vol > this.stockCap * 0.85 && !w.tasks.countBy((t) => t.type === 'loadOut')) {
       w.tasks.add(w, { type: 'loadOut', prio: 2, kinds: ['loader'], x: 56, z: 26, zone: '', b: '', label: '土方外運裝載', d: {} });

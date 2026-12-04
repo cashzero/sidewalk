@@ -232,9 +232,12 @@ export class Terrain {
 
   /**
    * Bulldozer blade: within an oriented rectangle, cut above target into `load`,
-   * fill below target from load. Returns updated load.
+   * fill below target from load. Returns updated load. With `grade`, the target rises that much per metre forward
+   * of (x, z): the blade's bottom tilted with the machine on a slope, not level. With `shape`, the height the ground
+   * is meant to have at each point (a stockpile's): no cutting below it, no filling above it.
    */
-  blade(x: number, z: number, yaw: number, halfW: number, depth: number, target: number, load: number, maxLoad: number, rate: number): number {
+  blade(x: number, z: number, yaw: number, halfW: number, depth: number, target: number, load: number, maxLoad: number, rate: number,
+    grade = 0, shape?: (x: number, z: number) => number): number {
     const c = Math.cos(yaw), s = Math.sin(yaw);
     const r = halfW + depth;
     const vx0 = Math.max(1, Math.floor(x - r - LOT.x0)), vx1 = Math.min(TW - 2, Math.ceil(x + r - LOT.x0));
@@ -243,8 +246,8 @@ export class Terrain {
       const dx = vx + LOT.x0 - x, dz = vz + LOT.z0 - z;
       const fwd = dx * s + dz * c, lat = dx * c - dz * s;
       if (Math.abs(lat) > halfW || fwd < -depth || fwd > depth) continue;
-      const i = vz * TW + vx;
-      const d = this.h[i] - target;
+      const i = vz * TW + vx, edge = target + grade * fwd, want = shape ? shape(vx + LOT.x0, vz + LOT.z0) : edge;
+      const d = this.h[i] - (shape ? (this.h[i] > edge ? Math.max(edge, want) : Math.min(edge, want)) : edge);
       if (d > 0.01 && load < maxLoad) {
         const take = Math.min(d, rate, maxLoad - load); this.h[i] -= take; load += take;
       } else if (d < -0.01 && load > 0) {

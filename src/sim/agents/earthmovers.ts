@@ -9,7 +9,8 @@ import { TW, SURF } from '../terrain.ts';
 import { DOZER_RIPPER, EXCAVATOR, excavatorArmTip, excavatorIk, excavatorLevelCurl, excavatorTooth, excavatorToothLink,
   vehicleGroundFrame } from '../earthmoverGeometry.ts';
 import { tileCx, tileCz, zoneById } from '../layout.ts';
-import { LOADER_WAIT, LOADER_REACH, DRIVE_ON, SCRAPE_MAX, STOCK_FACE, takeStockFace, freeStockFace } from '../earthworks.ts';
+import { LOADER_WAIT, LOADER_REACH, DRIVE_ON, SCRAPE_MAX, STOCK_FACE, takeStockFace, freeStockFace,
+  PILE_BASE, PILE_MID, RAMP_TOP, BENCH_END, PUSH_HALF, REPOSE, pileEnvelope } from '../earthworks.ts';
 
 // ===================================================================== Excavator
 export class Excavator extends Vehicle {
@@ -1323,10 +1324,16 @@ const TRUCK_NOSE = 1.0;
 const LOADER_R = 4.3, LOADER_STEER_R = 3.9;
 /** A bucket filled less than this is no load to drive off with (it scoops again). */
 const DRY = 0.3;
-/** Where the bulldozer waits at the stockpile when it has spread it: the far (north) end of the pile, out of the way
- *  of the loader working its south face; the other, when the loader is waiting for it to move from the first (the
- *  pile nearly all taken), the open ground south of the pile. */
-const DOZER_STANDBY = [{ x: 61, z: 40.5 }, { x: 57.5, z: 12.5 }];
+/** Where the bulldozer waits at the stockpile when it has pushed it up: on the bench along the top of the pile at its
+ *  far (north) end, nose south (on level ground there while the pile is still low), out of the way of the trucks
+ *  tipping at the foot of the pile, the loader working its south face and the trucks it loads, south of the pile;
+ *  the other, when the loader is waiting for it to move from the first (the pile nearly all taken), the open ground
+ *  south of the pile. */
+const DOZER_STANDBY = [{ x: PILE_MID, z: 36 }, { x: 57.5, z: 12.5 }];
+/** One push task's passes at most (docs/EARTHWORK.md §2): each takes a bladeful (up to 4 m³) up the ramp. */
+const PUSH_PASSES = 12;
+/** How far ahead of the bulldozer's centre its blade's cutting edge is (m). */
+const BLADE_AHEAD = 3.0;
 /** Within the ground the loader works the stockpile from (Earthworks STOCK_WORK, with a metre's margin). */
 const inStockWork = (x: number, z: number) => x > 52 && x < 64 && z > 7 && z < 44;
 /** Ground where the stockpile may lie, and the open ground south of it where the loader turns and loads trucks:
@@ -1337,6 +1344,8 @@ const inRect = (r: Rect, x: number, z: number) => x >= r.x0 && x <= r.x1 && z >=
 // ===================================================================== Bulldozer
 export class Bulldozer extends Vehicle {
   ripper = 0; blade = 0.6; bladeLoad = 0; phase = ''; lane = 0; lanes: number[][] = []; passN = 0;
+  /** Pushing the stockpile up: 1 once the blade has picked up a load on this pass (it stops when it has laid it). */
+  carry = 0;
   constructor() {
     super(); this.zoneLocks = false;
     this.kind = 'bulldozer'; this.tracked = true; this.halfL = 2.6; this.halfW = 1.7; this.maxV = 2.2; this.turnR = 2.5; this.pivot = 0.4; this.wheelR = 0.4;
@@ -1355,12 +1364,8 @@ export class Bulldozer extends Vehicle {
       return out;
     }
     const r: Rect = t.d.rect;
-    if (t.type === 'spread') {
-      // stay well east of R3 (x=52) and south of the R3/R4 corner (z=36..40) so DZ-1 never clips road turns
-      const x0 = Math.max(r.x0 + 2.5, 56.2);
-      for (let z = r.z0 + 2.5; z <= Math.min(r.z1 - 3.0, 35.5); z += 3.2) out.push([x0, z, r.x1 - 1, z]);
-      return out;
-    }
+    // (pushing the stockpile up: each pass planned as it goes, pushWork)
+    if (t.type === 'spread') return out;
     // push from east to west; excess soil is carried off the plot into a spoil berm
     for (let z = r.z0 + 1.6; z <= r.z1 - 1.6; z += 3.0) out.push([r.x1 + 0.5, z, r.x0 - 1.5, z]);
     void w;
@@ -1371,7 +1376,8 @@ export class Bulldozer extends Vehicle {
     const t = this.taskId ? w.tasks.get(this.taskId) : undefined;
     if (t) this.work(w, t, dt);
     else {
-      this.ripper = approach(this.ripper, 0, dt * 0.75); this.blade = approach(this.blade, 0.6, dt * 0.3);
+      if (this.held.includes(STOCK_FACE)) freeStockFace(w, this);
+      this.ripper = approach(this.ripper, 0, dt * 0.75); this.blade = approach(this.blade, this.carryLift(w), dt * 1.2);
       if (!this.arrived) this.drive(w, dt);
       // parked where the loader wants to work (it is waiting for this dozer to move): out of its way
       else if (this.stateT > 20 && w.list.some((e) => e instanceof Loader && e.wait === 'standTaken' && e.waitFor === this.id)) {
@@ -1388,7 +1394,143 @@ export class Bulldozer extends Vehicle {
     return this.ripper === 0;
   }
   private zoneFor(t: Task) { return t.d.zone ?? (t.type === 'spread' ? 'stockpile' : ''); }
+  /** The blade's lift (Bulldozer.j[2]: its edge 0.75 m higher per unit, in the body's frame as it rides on the ground)
+   *  that puts its cutting edge at height `y` where it is now, BLADE_AHEAD in front: up over the foot of a ramp the
+   *  tracks have not reached yet, down below them into soil it is to cut (as far as a blade goes). */
+  private liftTo(w: World, y: number): number {
+    return clamp((y - this.bladeBase(w).y) / 0.75, -0.4, 1.5);
+  }
+  /** Height of the blade's cutting edge at lift 0 where it is now (the body's frame as it rides on the ground, as
+   *  drawn): with the lift (0.75 m a unit) on top, where it cuts and lays soil; `grade`, the body's slope (rise per
+   *  metre forward), the blade's bottom tilted with it. */
+  private bladeBase(w: World): { y: number; grade: number } {
+    const fr = vehicleGroundFrame((x, z) => w.groundY(x, z), this.x, this.z, this.yaw, this.halfL, this.halfW);
+    const grade = Math.tan(fr.pitch);
+    return { y: fr.y + grade * BLADE_AHEAD + 0.045, grade };
+  }
+  /** Carrying the blade (travelling, parked): 0.6, or high enough to clear the ground in front of it. */
+  private carryLift(w: World): number {
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    return Math.max(0.6, this.liftTo(w, w.groundY(this.x + fx * BLADE_AHEAD, this.z + fz * BLADE_AHEAD) + 0.15));
+  }
+  /**
+   * Pushing the soil trucks have tipped at the foot of the stockpile up onto it (task 'spread', docs/EARTHWORK.md §2).
+   * With the stockpile face booked (one machine's at a time: a truck tipping, the loader scooping, this), pass after
+   * pass: from south of the tipped soil in the push lane with the most of it (Earthworks.pushPlan), nose north, blade
+   * down into it; up its lane to the foot of the ramp at the south end of the pile, over to the middle of the pile as
+   * it climbs, and along the bench on top: the blade cuts what stands above the pile's shape (pileEnvelope) into a
+   * bladeful (up to 4 m³, seen on the blade), rides up over the rest once full, and lays it where the pile is still
+   * short of its shape, the soil slumping to its angle of repose round it; what is left at the far end of the bench
+   * goes on over it, down the north slope (Earthworks.spillOver). When the blade is empty and nothing stands above
+   * the shape further on, it stops and backs down for the next pass. Done when there is nothing left to push, a pass
+   * got none of it up, or a truck or the loader is waiting for the face: off to wait on the bench.
+   */
+  private pushWork(w: World, t: Task, dt: number): boolean {
+    const ea = w.earth, fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    switch (this.phase) {
+      case 'start': {
+        this.blade = approach(this.blade, this.carryLift(w), dt * 1.2);
+        if (!takeStockFace(w, this)) {
+          if (!this.arrived) this.drive(w, dt);
+          this.wait = 'queue'; this.setState('waitStand');
+          return false;
+        }
+        this.wait = '';
+        const s = this.passN < PUSH_PASSES ? ea.pushPlan(w) : null;
+        if (!s) { this.endPush(w, t); return false; }
+        this.lanes = [[s.x, s.z, s.total, s.room]];
+        if (inStockWork(this.x, this.z) || !this.plan(w, { zone: 'stockpile', target: s })) this.offroad(w, s.x, s.z);
+        this.phase = 'toLane'; t.state = 'travelling';
+        return false;
+      }
+      case 'toLane':
+        this.blade = approach(this.blade, this.carryLift(w), dt * 1.2);
+        this.setState('travel');
+        if (this.drive(w, dt)) {
+          const [sx, sz] = this.lanes[0];
+          // (not there: held up and stopped short, say) on to it first
+          if (Math.hypot(sx - this.x, sz - this.z) > 1.5) { this.offroad(w, sx, sz); return true; }
+          // up the lane to the foot of the ramp, over to the middle as it climbs, along the bench to its far end
+          const way = [sx, PILE_BASE.z0 - BLADE_AHEAD, PILE_MID, RAMP_TOP - BLADE_AHEAD + 1.5, PILE_MID, BENCH_END - BLADE_AHEAD];
+          this.lanes[1] = way;
+          const p = [this.x, this.z, ...way];
+          let len = 0; for (let k = 2; k < p.length; k += 2) len += Math.hypot(p[k] - p[k - 2], p[k + 1] - p[k - 1]);
+          this.route = [{ p, rev: false, vmax: 1.3, ev: [], len }];
+          this.ci = 0; this.si = 0; this.arrived = false; this.destZone = this.zoneId; this.destPort = '';
+          this.carry = 0; this.phase = 'push'; t.state = 'executing';
+        }
+        return true;
+      case 'push': {
+        this.setState('pushing');
+        const bx = this.x + fx * BLADE_AHEAD, bz = this.z + fz * BLADE_AHEAD;
+        // (a bladeful, or as much as the bench can still take: none of it left over at the far end)
+        const most = clamp(this.lanes[0][3] ?? 4, 0.5, 4), full = this.bladeLoad >= most - 0.05;
+        // the blade down to the pile's shape where it is now: it cuts the slice standing above that until it is full,
+        // then rides up over the rest, and lays its load where the pile is short of its shape (no lower than its edge
+        // has got to, no higher: it is lowered and raised at a blade's pace)
+        const target = full ? Math.max(pileEnvelope(bx, bz), w.groundY(bx, bz)) : pileEnvelope(bx, bz);
+        this.blade = approach(this.blade, this.liftTo(w, target), dt * 0.8);
+        if (this.carry < 2) {
+          // (at its edge as it is, tilted with the machine; on the ground from just behind its edge to as far ahead as
+          // the soil it pushes. It cuts only what stands above the pile's shape and lays soil no higher than it: up
+          // the ramp and along the bench it carries its load to where the pile is still short, and lays it there)
+          const base = this.bladeBase(w), edge = base.y + this.blade * 0.75;
+          this.bladeLoad = w.terrain.blade(bx + fx * 0.25, bz + fz * 0.25, this.yaw, PUSH_HALF, 0.35, edge + base.grade * 0.25, this.bladeLoad, most,
+            dt * 3, base.grade, pileEnvelope);
+          w.terrain.relax(bx, bz, 4.5, REPOSE, 1, ea.stockRect);
+          if (this.bladeLoad >= Math.min(1, most * 0.5)) this.carry = 1;
+          if ((this.carry === 1 || bz > PILE_BASE.z0 + 1) && this.bladeLoad < 0.05 && ea.benchOver(w, bz) < 0.3) {
+            // laid it all (or on the pile with nothing on the blade), and nothing standing above the pile's shape
+            // further on to carry on with: stop (over a few decimetres, at a crawl) and back down
+            this.carry = 2;
+            this.route = [{ p: [this.x, this.z, this.x + fx * 0.4, this.z + fz * 0.4], rev: false, vmax: 0.4, ev: [], len: 0.4 }];
+            this.ci = 0; this.si = 0; this.arrived = false;
+          }
+        }
+        if (this.drive(w, dt)) {
+          // at the far end of the bench with soil still on the blade: pushed on over the end, running down the north
+          // slope of the pile (at a blade's pace; what the pile has no room left for, left in front of it)
+          if (this.bladeLoad > 0.05) {
+            const left = ea.spillOver(w, bx, bz, this.bladeLoad, dt * 4);
+            if (left < this.bladeLoad - 1e-4) { this.bladeLoad = left; return true; }
+            w.terrain.deposit(bx + fx * 0.8, bz + fz * 0.8, left, 1.6, REPOSE, ea.stockRect);
+            this.bladeLoad = 0;
+          }
+          this.passN++;
+          // another pass while there is soil to push and the last one got some of it up; a truck or the loader
+          // waiting for the face meanwhile has it next (first come, first served, a pass at a time), the bulldozer
+          // up out of their way on the bench, and pushing again later
+          const waiting = w.locks.get(STOCK_FACE, 1).queue.some((id) => id !== this.id);
+          const next = this.passN < PUSH_PASSES && !waiting ? ea.pushPlan(w) : null;
+          if (!next || next.total > this.lanes[0][2] - 0.3) { this.endPush(w, t); return false; }
+          const [sx, sz] = this.lanes[0], way = this.lanes[1] ?? [], p = [this.x, this.z];
+          for (let k = way.length - 2; k >= 0; k -= 2) if (way[k + 1] < this.z - 0.5) p.push(way[k], way[k + 1]);
+          p.push(sx, sz);
+          let len = 0; for (let k = 2; k < p.length; k += 2) len += Math.hypot(p[k] - p[k - 2], p[k + 1] - p[k - 1]);
+          this.route = [{ p, rev: true, vmax: 2.0, ev: [], len }];
+          this.ci = 0; this.si = 0; this.arrived = false;
+          this.phase = 'back';
+        }
+        return true;
+      }
+      case 'back':
+        this.blade = approach(this.blade, this.carryLift(w), dt * 1.2);
+        this.setState('travel');
+        if (this.drive(w, dt)) this.phase = 'start';
+        return true;
+    }
+    return false;
+  }
+  /** Done pushing: the face handed back, the task done, and off to wait on the bench at the north end of the pile. */
+  private endPush(w: World, t: Task) {
+    freeStockFace(w, this);
+    this.bladeLoad = 0; this.carry = 0; this.lanes = [];
+    w.tasks.complete(w, t);
+    const r = DOZER_STANDBY[0];
+    if (Math.hypot(r.x - this.x, r.z - this.z) > 2) this.offroad(w, r.x, r.z);
+  }
   private work(w: World, t: Task, dt: number): boolean {
+    if (t.type === 'spread') return this.pushWork(w, t, dt);
     const lane = this.lanes[this.lane];
     switch (this.phase) {
       case 'start': {
@@ -1434,13 +1576,9 @@ export class Bulldozer extends Vehicle {
         this.setState('pushing');
         const bx = this.x + fx * 3.0, bz = this.z + fz * 3.0;
         if (this.blade < 0.05) {
-          if (t.type === 'spread') {
-            w.terrain.relax(bx, bz, 2.2, 0.55, 1, w.earth.stockRect);
-          } else {
-            const target = t.d.road ? 0 : (t.d.target ?? 0);
-            const r: Rect | undefined = t.d.rect;
-            if (!r || (bx >= r.x0 - 0.2 && bx <= r.x1 + 0.2)) this.bladeLoad = w.terrain.blade(bx, bz, this.yaw, 1.8, 0.6, target, this.bladeLoad, 4, dt * 0.5);
-          }
+          const target = t.d.road ? 0 : (t.d.target ?? 0);
+          const r: Rect | undefined = t.d.rect;
+          if (!r || (bx >= r.x0 - 0.2 && bx <= r.x1 + 0.2)) this.bladeLoad = w.terrain.blade(bx, bz, this.yaw, 1.8, 0.6, target, this.bladeLoad, 4, dt * 0.5);
         }
         if (this.drive(w, dt)) {
           if (this.bladeLoad > 0.05) {
@@ -1462,7 +1600,6 @@ export class Bulldozer extends Vehicle {
           if (this.lane >= this.lanes.length) {
             this.passN++;
             if (t.d.road) { for (const ti of t.d.tiles as number[]) if (w.roads.plan[ti] === 1) w.roads.plan[ti] = 2; w.roads.version++; w.tasks.complete(w, t); return false; }
-            if (t.type === 'spread') { w.tasks.complete(w, t); this.offroad(w, DOZER_STANDBY[0].x, DOZER_STANDBY[0].z); return false; }
             if (this.passN >= 4) { w.tasks.complete(w, t); return false; }
             this.lane = 0;
           }

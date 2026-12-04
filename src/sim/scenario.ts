@@ -10,6 +10,7 @@ import { Hoist } from './agents/hoist.ts';
 import { HOIST, hoistStopY } from './hoistGeometry.ts';
 import { TowerCrane, MobileCrane } from './agents/cranes.ts';
 import { Excavator, DumpTruck, Loader, Bulldozer, Roller } from './agents/earthmovers.ts';
+import { pileEnvelope } from './earthworks.ts';
 import { PileRig } from './agents/pileRig.ts';
 import { PumpTruck, Forklift, Flatbed } from './agents/trucks.ts';
 import type { Vehicle } from './vehicle.ts';
@@ -104,10 +105,10 @@ export function baseSite(seed = 20261130, o: SiteOpts = {}): World {
       const fade = Math.min(1, ex / 3);
       h += (fbm(x * 0.09, z * 0.11, 4, 9) - 0.42) * 2.6 * fade;
     }
-    // stockpile mound
-    const sx = (x - 58.5) / 4.2, sz = (z - 33) / 8;
-    const m = 1 - (sx * sx + sz * sz);
-    if (stockpile && m > 0) h += m * 3.4 + (fbm(x * 0.4, z * 0.4, 2, 5) - 0.5) * 0.4 * m;
+    // stockpile: built up by the bulldozer to its shape (src/sim/earthworks.ts pileEnvelope) as far south as z 28.5,
+    // a little uneven on top (never steeper than it stands, never past its foot)
+    const m = stockpile ? pileEnvelope(x, z, 28.5) : 0;
+    if (m > 0) h += m * (0.97 + (fbm(x * 0.4, z * 0.4, 2, 5) - 0.5) * 0.06);
     T.h[vz * 129 + vx] = h;
   }
   for (const pit of Object.values(w.earth.pits)) {

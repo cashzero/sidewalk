@@ -7,7 +7,7 @@
 //     never a trip with an empty bucket (held up short of the face, it scoops again; a parked bulldozer moves off);
 //   - the loader is lined up on the way (docs/EARTHWORK.md, pose planning): square to the face as it crowds in, square
 //     to the truck's bed or the pit edge as it tips, never turning while it stands still nor tighter than it can steer;
-//   - random sequences of tipping, spreading and scooping (the same terrain operations the machines use) keep the
+//   - random sequences of tipping, pushing up and scooping (the same terrain operations the machines use) keep the
 //     way in and the loader's bay open and every scoop stand reachable;
 //   - save / load while waiting for soil and while scooping continues bit-identically.
 //   node --experimental-strip-types --no-warnings --test tools/test/backfill.test.ts
@@ -15,8 +15,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { greenfield, run, fmt, completeWP, roundTrip } from './kit.ts';
 import { TW } from '../../src/sim/terrain.ts';
-import { LOT, LOADER_BUCKET } from '../../src/sim/config.ts';
-import { LOADER_WAIT, SCOOP_MIN_H, CROWD_IN, REPOSE } from '../../src/sim/earthworks.ts';
+import { LOT, LOADER_BUCKET, TRUCK_SOIL_CAP } from '../../src/sim/config.ts';
+import { LOADER_WAIT, SCOOP_MIN_H, CROWD_IN, REPOSE, PILE_BASE, PILE_MID, RAMP_TOP, BENCH_END, PUSH_HALF, STOCK_FACE, pileEnvelope } from '../../src/sim/earthworks.ts';
 import { zoneById } from '../../src/sim/layout.ts';
 import { Loader } from '../../src/sim/agents/earthmovers.ts';
 import { angleDiff } from '../../src/core/math.ts';
@@ -267,25 +267,72 @@ const prng = (seed: number) => () => {
   t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
-type PileOp = 'tip' | 'spread' | 'scoop' | 'lump';
+type PileOp = 'tip' | 'push' | 'scoop' | 'lump';
+/** A truckload tipped behind a truck backed up to the dump stand (DumpTruck.tipStep). False with no stand. */
+function tipLoad(w: World): boolean {
+  const st = w.earth.dumpStand(w);
+  if (!st) return false;
+  for (let k = 0; k < 4; k++) w.terrain.deposit(st.x, st.z + 5.3, TRUCK_SOIL_CAP / 4, 2.4, REPOSE, w.earth.stockRect);
+  w.nav.syncTerrain();
+  return true;
+}
+/**
+ * A bulldozer push-up session (Bulldozer.pushWork) with the terrain operations it uses: pass after pass while there
+ * is tipped soil to push and the last pass got some up, from south of the soil up its lane, over to the middle up the
+ * ramp and along the bench, the blade's edge kept on the pile's shape (riding over the soil once full), cutting what
+ * stands above the shape and laying it where the pile is short of it, the soil slumping to its angle of repose. The
+ * blade of the real machine follows the ground as the machine rides it; here it is wherever it should be.
+ */
+function pushSession(w: World): number {
+  const ea = w.earth, T = w.terrain;
+  let n = 0;
+  for (; n < 12; n++) {
+    const p = ea.pushPlan(w);
+    if (!p) break;
+    const most = Math.min(4, Math.max(0.5, p.room)), way = [p.x, p.z + 3, p.x, PILE_BASE.z0, PILE_MID, RAMP_TOP + 1.5, PILE_MID, BENCH_END];
+    let load = 0, carry = false, bx = 0, bz = 0, yaw = 0;
+    walk: for (let k = 0; k + 3 < way.length; k += 2) {
+      const ax = way[k], az = way[k + 1], len = Math.hypot(way[k + 2] - ax, way[k + 3] - az);
+      yaw = Math.atan2(way[k + 2] - ax, way[k + 3] - az);
+      const fx = Math.sin(yaw), fz = Math.cos(yaw);
+      for (let d = 0; d <= len; d += 0.1) {
+        bx = ax + fx * d; bz = az + fz * d;
+        const full = load >= most - 0.05, edge = full ? Math.max(pileEnvelope(bx, bz), T.heightAt(bx, bz)) : pileEnvelope(bx, bz);
+        load = T.blade(bx + fx * 0.25, bz + fz * 0.25, yaw, PUSH_HALF, 0.35, edge, load, most, 0.15, 0, pileEnvelope);
+        T.relax(bx, bz, 4.5, REPOSE, 1, ea.stockRect);
+        if (load >= Math.min(1, most * 0.5)) carry = true;
+        if ((carry || bz > PILE_BASE.z0 + 1) && load < 0.05 && ea.benchOver(w, bz) < 0.3) break walk;
+      }
+    }
+    if (load > 0.05) load = ea.spillOver(w, bx, bz, load, load);
+    if (load > 0.05) T.deposit(bx + Math.sin(yaw) * 0.8, bz + Math.cos(yaw) * 0.8, load, 1.6, REPOSE, ea.stockRect);
+    const next = ea.pushPlan(w);
+    if (!next || next.total > p.total - 0.3) { n++; break; }
+  }
+  w.nav.syncTerrain();
+  return n;
+}
+/** Soil above the pile's shape (pileEnvelope) beyond the ramp (on the bench, its sides and the north end), and at the
+ *  stockpile area's edge (the limit it is held at: fence, R3 kerb, never meant to be reached), in metres. */
+function outOfShape(w: World): { bench: number; edge: number; at: string } {
+  const r = w.earth.stockRect, h = (x: number, z: number) => w.terrain.h[(z - LOT.z0) * TW + (x - LOT.x0)];
+  let bench = 0, edge = 0, at = '';
+  for (let z = Math.ceil(r.z0); z <= Math.floor(r.z1); z++) for (let x = Math.ceil(r.x0); x <= Math.floor(r.x1); x++) {
+    if (z > RAMP_TOP + 1) { const d = h(x, z) - pileEnvelope(x, z); if (d > bench) { bench = d; at = `(${x}, ${z})`; } }
+    if (x === Math.ceil(r.x0) || x === Math.floor(r.x1) || z === Math.floor(r.z1)) edge = Math.max(edge, h(x, z));
+  }
+  return { bench, edge, at };
+}
 /**
  * One thing done to the pile, with the terrain operations the machines themselves use: a truckload tipped behind a
- * truck backed up to the dump stand (DumpTruck.tipStep), a bulldozer spreading pass along its lanes (Bulldozer
- * 'spread'), a loader bucket from the scoop point (Loader 'crowd'), or a lump dropped at random on the back half.
+ * truck backed up to the dump stand (tipLoad), a bulldozer push-up session (pushSession), a loader bucket from the
+ * scoop point (Loader 'crowd'), or a lump dropped at random on the back half.
  */
 function pileOp(w: World, op: PileOp, rnd: () => number) {
   const ea = w.earth, T = w.terrain, r = ea.stockRect;
   switch (op) {
-    case 'tip': {
-      const st = ea.dumpStand(w);
-      if (st && ea.stockVolume(w) < 0.8 * ea.stockCap) for (let k = 0; k < 4; k++) T.deposit(st.x, st.z + 5.3, 3, 2.4, 0.75, r);
-      break;
-    }
-    case 'spread': {
-      const x0 = Math.max(r.x0 + 2.5, 56.2);
-      for (let z = r.z0 + 2.5; z <= Math.min(r.z1 - 3.0, 35.5); z += 3.2) for (let x = x0; x <= r.x1 - 1; x += 0.3) T.relax(x + 3.0, z, 2.2, 0.55, 1, r);
-      break;
-    }
+    case 'tip': if (ea.stockVolume(w) < 0.8 * ea.stockCap) tipLoad(w); break;
+    case 'push': pushSession(w); break;
     case 'scoop': {
       // the bucket edge goes in from the toe to CROWD_IN past it, filling as it goes, the rest on the curl
       const s = ea.scoopPoint(w);
@@ -295,7 +342,7 @@ function pileOp(w: World, op: PileOp, rnd: () => number) {
       for (let k = 0; k <= 4; k++) { const e = (k / 4) * CROWD_IN; got += ea.cutFace(w, s.tx + ux * e, s.tz + uz * e, ux, uz, (LOADER_BUCKET - got) / (5 - k)); }
       break;
     }
-    case 'lump': T.deposit(r.x0 + 1 + rnd() * (r.x1 - r.x0 - 2), 30 + rnd() * (r.z1 - 31), 2 + rnd() * 8, 1.5, 0.8, r); break;
+    case 'lump': T.deposit(PILE_BASE.x0 + 1 + rnd() * (PILE_BASE.x1 - PILE_BASE.x0 - 2), 30 + rnd() * (PILE_BASE.z1 - 31), 2 + rnd() * 8, 1.5, 0.8, r); break;
   }
   w.nav.syncTerrain();
 }
@@ -317,9 +364,9 @@ function scoopable(w: World): number {
   for (let z = Math.ceil(r.z0); z <= Math.floor(r.z1); z++) for (let x = Math.ceil(r.x0); x <= Math.floor(r.x1); x++) v += Math.max(0, w.terrain.h[(z - LOT.z0) * TW + (x - LOT.x0)] - SCOOP_MIN_H);
   return v;
 }
-const PILE_OPS: PileOp[] = ['tip', 'tip', 'tip', 'spread', 'scoop', 'scoop', 'lump'];
+const PILE_OPS: PileOp[] = ['tip', 'tip', 'tip', 'push', 'scoop', 'scoop', 'lump'];
 
-test('random tipping, spreading and scooping: the way in and the bay stay open, every scoop stand can be driven to', () => {
+test('random tipping, pushing up and scooping: the way in and the bay stay open, every scoop stand can be driven to', () => {
   const w = soilSite();
   const ea = w.earth, pose = zoneById.get('stockpile')!.pose;
   const bad: string[] = [];
@@ -358,25 +405,96 @@ test('random tipping, spreading and scooping: the way in and the bay stay open, 
   assert.ok(withStand > states / 2, `a scoop stand in ${withStand} of ${states} states`);
 });
 
-// Known gap (docs/TRAFFIC.md): trucks back up to the toe of the pile and tip there, so each load moves the toe
-// towards the way in, and nothing pushes it back (the bulldozer spreads along x). After a few loads there is no
-// dump stand left (stockFull with the pile far below stockCap) and a truck bringing soil in backs onto the pile.
-test('dump stand: trucks can keep tipping until the pile is well filled, on flat ground clear of the pile', { todo: 'bulldozer push-up of tipped loads (proposal)' }, () => {
+// Trucks back up to the toe of the pile and tip there; the bulldozer pushes the tipped soil up the ramp onto the
+// bench (docs/EARTHWORK.md §2), so the toe goes back and the next truck has its stand again, until the pile is full:
+// tipped and pushed up, a load at a time, it fills its whole shape, and none of it goes past that shape to the
+// stockpile area's edge (no wall holds it there).
+test('dump stand: loads pushed up the pile keep a stand clear of it until the pile is full, the pile inside its shape', () => {
   const w = soilSite();
-  const ea = w.earth, bad: string[] = [];
+  const ea = w.earth, bad: string[] = [], filled: string[] = [];
   for (const seed of [1, 2, 3]) {
     const rnd = prng(seed);
     shapePile(w, () => 0); w.nav.syncTerrain();
-    for (let k = 0; k < 200; k++) {
-      pileOp(w, PILE_OPS[Math.floor(rnd() * PILE_OPS.length)], rnd);
-      const vol = ea.stockVolume(w), st = ea.dumpStand(w), at = `seed ${seed} step ${k} (${vol.toFixed(0)} m³)`;
-      if (!st) { if (vol < 0.5 * ea.stockCap) bad.push(`${at}: no dump stand`); continue; }
+    let loads = 0, vol = 0;
+    for (let k = 0; k < 120; k++) {
+      // a truckload whenever the pile takes one (Earthworks.stockFull, as the pit's trucks decide); the bulldozer
+      // when it is due (Earthworks.pushDue); a bucket now and then
+      if (ea.pushDue(w)) pushSession(w);
+      else if (rnd() < 0.1) pileOp(w, 'scoop', rnd);
+      else if (!ea.stockFull(w) && tipLoad(w)) loads++;
+      else if (ea.stockVolume(w) > ea.stockCap) break;
+      vol = ea.stockVolume(w);
+      const st = ea.dumpStand(w), at = `seed ${seed} step ${k} (${vol.toFixed(0)} m³)`;
+      const o = outOfShape(w);
+      if (o.edge > 0.3) bad.push(`${at}: ${o.edge.toFixed(2)} m of soil at the edge of the stockpile area`);
+      if (o.bench > 0.3) bad.push(`${at}: ${o.bench.toFixed(2)} m above the pile's shape at ${o.at}`);
+      if (!st) {
+        if (!ea.pushDue(w)) { if (vol < 0.9 * ea.stockCap) bad.push(`${at}: no dump stand, nothing for the bulldozer to push`); break; }
+        continue;
+      }
       let top = 0;
-      for (let x = 56.6; x <= 59.01; x += 0.6) for (let z = st.z - 4.2; z <= st.z + 4.21; z += 0.6) top = Math.max(top, w.terrain.heightAt(x, z));
+      for (let x = st.x - 1.2; x <= st.x + 1.21; x += 0.6) for (let z = st.z - 4.2; z <= st.z + 4.21; z += 0.6) top = Math.max(top, w.terrain.heightAt(x, z));
       if (top >= 0.5) bad.push(`${at}: a truck at the dump stand (${st.x}, ${st.z.toFixed(1)}) stands on ${top.toFixed(2)} m of pile`);
     }
+    filled.push(`seed ${seed}: ${loads} loads, ${vol.toFixed(0)} m³`);
+    if (vol < 0.9 * ea.stockCap) bad.push(`seed ${seed}: the pile stopped at ${vol.toFixed(0)} m³ of ${ea.stockCap}`);
   }
-  assert.deepEqual(bad.slice(0, 6), [], `${bad.length} bad states`);
+  assert.deepEqual(bad.slice(0, 6), [], `${bad.length} bad states (${filled.join('; ')})`);
+});
+
+/**
+ * The bulldozer itself, on the pile pushed up as far north as z = 34 with two truckloads tipped at its foot: it
+ * pushes them up (soil seen on its blade), leaving the foot clear and the stand back, the pile in its shape and no
+ * soil lost; a truck bringing soil in meanwhile waits for the face, gets it between two passes (first come, first
+ * served) and tips, and the bulldozer pushes that up too, from the bench where it waited out of the way.
+ */
+test('the bulldozer pushes tipped loads up the pile, handing the face to a truck between passes', () => {
+  const w = soilSite();
+  const ea = w.earth;
+  shapePile(w, (x, z) => Math.max(0, Math.min(pileEnvelope(x, z), REPOSE * (34 - z))));
+  // (two trucks sent to the same stand, the second before the first had tipped: the pile's ramp is complete, so a
+  // load at its foot takes the stand away until it is pushed up)
+  const st0 = ea.dumpStand(w);
+  assert.ok(st0, 'a dump stand');
+  for (let n = 0; n < 8; n++) w.terrain.deposit(st0.x, st0.z + 5.3, TRUCK_SOIL_CAP / 4, 2.4, REPOSE, ea.stockRect);
+  w.nav.syncTerrain();
+  assert.ok(ea.pushDue(w), 'a push is due');
+  const v0 = ea.stockVolume(w);
+  const dozer = w.list.find((e) => e.kind === 'bulldozer') as Vehicle & { bladeLoad: number; phase: string };
+  const truck = () => w.list.find((e) => e.kind === 'dumpTruck' && e.taskId && w.tasks.get(e.taskId)?.d.src === 'import') as (Vehicle & { phase: string }) | undefined;
+  let maxLoad = 0, queued = false, tipped = false, sessions = 0, lastTask = 0, added = false, worst = { bench: 0, edge: 0, at: '' };
+  const both: string[] = [], viol: string[] = [];
+  let report = '';
+  for (let k = 0; k < 4 * 20 * 60 && !(tipped && k > 20 * 60 * 2 && !dozer.taskId && !ea.pushDue(w)); k++) {
+    const r = run(w, 0.25 / 60);
+    viol.push(...r.violations); report = fmt(r) || report;
+    const t = dozer.taskId ? w.tasks.get(dozer.taskId) : undefined;
+    const pushing = t?.type === 'spread' && (dozer.phase === 'push' || dozer.phase === 'back');
+    if (t?.type === 'spread' && t.id !== lastTask) { sessions++; lastTask = t.id; }
+    if (pushing) maxLoad = Math.max(maxLoad, dozer.bladeLoad);
+    // the truck bringing soil in sets off once the bulldozer is at it
+    if (pushing && !added) { added = true; w.tasks.add(w, { type: 'haul', prio: 3, kinds: ['dumpTruck'], x: 56, z: 19, zone: '', b: 'A', label: '回填購土', d: { src: 'import', b: 'A' } }); }
+    const tr = truck();
+    if (tr && w.locks.queuePos(STOCK_FACE, tr.id) >= 0) queued = true;
+    const tipping = tr && (tr.phase === 'toDump' || tr.phase === 'tip' || tr.phase === 'lower');
+    if (tr?.phase === 'tip') tipped = true;
+    if (tipping && pushing) both.push(`${(w.gm / 60).toFixed(2)} h: ${tr.name} ${tr.phase} while the bulldozer is at ${dozer.phase} (${dozer.x.toFixed(1)}, ${dozer.z.toFixed(1)})`);
+    if (k % 20 === 0) { const o = outOfShape(w); if (o.edge > worst.edge) worst.edge = o.edge; if (o.bench > worst.bench) worst = { ...worst, bench: o.bench, at: o.at }; }
+  }
+  assert.deepEqual([...new Set(viol)], [], report);
+  assert.ok(maxLoad > 2, `soil seen on the blade as it pushes (at most ${maxLoad.toFixed(2)} m³)`);
+  assert.ok(queued, 'the truck bringing soil in waited for the face');
+  assert.ok(tipped, 'the truck tipped its load');
+  assert.deepEqual(both.slice(0, 3), [], 'a truck backing up to the pile or tipping while the bulldozer pushes');
+  assert.ok(sessions >= 2, `the bulldozer handed the face over and pushed again (${sessions} sessions)`);
+  const p = ea.pushPlan(w), st = ea.dumpStand(w);
+  assert.ok(!p || p.total < 3, `the foot of the pile cleared (${p?.total.toFixed(1)} m³ left)`);
+  assert.ok(st && st.z >= 19, `a dump stand again (${st ? st.z.toFixed(1) : 'none'})`);
+  assert.ok(worst.edge < 0.3, `no soil at the edge of the stockpile area (${worst.edge.toFixed(2)} m)`);
+  assert.ok(worst.bench < 0.3, `the pile in its shape (${worst.bench.toFixed(2)} m above it at ${worst.at})`);
+  const v1 = ea.stockVolume(w);
+  assert.ok(Math.abs(v1 - (v0 + TRUCK_SOIL_CAP)) < 1.5, `no soil lost or made (${v0.toFixed(1)} + ${TRUCK_SOIL_CAP} → ${v1.toFixed(1)} m³)`);
+  assert.ok(Math.hypot(dozer.x - PILE_MID, dozer.z - 36) < 2.5, `the bulldozer back on the bench (${dozer.x.toFixed(1)}, ${dozer.z.toFixed(1)})`);
 });
 
 test('save / load while the loader waits for soil and while it works the pile continues bit-identically', () => {
@@ -399,12 +517,12 @@ test('save / load while the loader waits for soil and while it works the pile co
 
 test('load-out: a stockpile past 85% is loaded into trucks and taken off site, the loader then back in its bay', () => {
   const w = soilSite();
-  const r = w.earth.stockRect;
-  // a pile over the whole area, 2.6 m at most, slopes at the angle of repose; capacity lowered so it is "full"
-  shapePile(w, (x, z) => { const d = Math.min(x - r.x0, r.x1 - x, z - r.z0, r.z1 - z); return d <= 0 ? 0 : Math.min(2.6, d * 0.6); });
-  w.earth.stockCap = 260;
+  // the pile pushed up to its shape as far south as it takes to be just past the load-out mark
+  const cap = w.earth.stockCap;
+  let foot = PILE_BASE.z1;
+  do { foot -= 0.25; shapePile(w, (x, z) => pileEnvelope(x, z, foot)); } while (w.earth.stockVolume(w) < 0.87 * cap);
   const v0 = w.earth.stockVolume(w);
-  assert.ok(v0 > 0.85 * 260, `pile over the load-out mark (${v0.toFixed(0)} m³)`);
+  assert.ok(v0 > 0.85 * cap, `pile over the load-out mark (${v0.toFixed(0)} of ${cap} m³)`);
   const tb = w.tasks as unknown as { complete: (w: World, t: Task) => void };
   const oc = tb.complete;
   let trucksOut = 0;
@@ -422,7 +540,7 @@ test('load-out: a stockpile past 85% is loaded into trucks and taken off site, t
   const loader = w.list.find((e) => e.kind === 'loader') as Loader;
   assert.deepEqual([...new Set(viol)], [], report);
   assert.equal(w.tasks.countBy((t) => t.type === 'loadOut'), 0, `load-out finished within 10 h (pile ${w.earth.stockVolume(w).toFixed(0)} m³)`);
-  assert.ok(w.earth.stockVolume(w) < 0.56 * 260, `pile down to about 55% (${w.earth.stockVolume(w).toFixed(0)} m³)`);
+  assert.ok(w.earth.stockVolume(w) < 0.56 * cap, `pile down to about 55% (${w.earth.stockVolume(w).toFixed(0)} m³)`);
   assert.ok(trucksOut >= 3, `trucks loaded and gone (${trucksOut})`);
   assert.deepEqual([...new Set(watch.straight)], [], 'loader routes that fell back to a straight line');
   assert.deepEqual([...new Set(watch.ghosts)], [], 'pushing through another vehicle at the pile');
