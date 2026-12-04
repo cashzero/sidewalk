@@ -10,6 +10,53 @@ import type { Rect } from '../core/math.ts';
 import { F } from './building.ts';
 import { LAG, quantizeLagDepth } from './lagging.ts';
 
+/** Thinnest part of the stockpile still worth a bucket (m): a film thinner than this stays on the ground. */
+export const SCOOP_MIN_H = 0.12;
+/** From the loader's centre to the middle of its bucket's cutting edge, bucket down on the ground (m). */
+export const LOADER_REACH = 3.4;
+/** How far the bucket is pushed into the face past its toe (m). */
+export const CROWD_IN = 1.4;
+/** Room between the bucket and the toe when the loader lines up square to the face (m), nearest first: further
+ *  back when something stands right in front of the face. */
+const SCOOP_APPROACH = [1.0, 2.0, 3.0];
+/** Where the loader may stand to work the stockpile: its area plus the open ground south of it, between R3 and the
+ *  fence (x 52–62, z 8–15: nothing else uses it). The area is narrower than a loader working a face needs (stand,
+ *  body and tail come to some 8 m in front of the toe), so in practice it works the pile's south face from there. */
+const STOCK_WORK = { x0: 53, z0: 8, x1: 63, z1: 43 };
+/** Angle of repose of loose spoil, as the height difference between neighbouring 1 m grid points (≈ 37°): what
+ *  the face slumps back to as its toe is cut away. */
+export const REPOSE = 0.75;
+/** Soil thinner than this the loader drives on (m): the stand and the way in to the face may be on it. */
+export const DRIVE_ON = 0.3;
+/** How far past the toe the bucket may be pushed along the ground scraping up a thin layer (m), the front wheels
+ *  staying off the pile. */
+export const SCRAPE_MAX = 4.0;
+/**
+ * The stockpile's working face is one machine's at a time (docs/TRAFFIC.md P4): a truck backing up to tip, or the
+ * loader driving in to scoop (the area is about a loader's length wide, and both work its south face). Trucks
+ * book it before setting off for the stockpile (P2), the loader before driving in.
+ */
+export const STOCK_FACE = 'stand:stock';
+/** Book the stockpile face for `v` (queuing for it if `queue`), keeping it in its held locks. True when held. */
+export function takeStockFace(w: World, v: { id: number; held: string[] }, queue = true): boolean {
+  const l = w.locks.get(STOCK_FACE, 1);
+  if (!queue && !l.holders.includes(v.id) && (l.holders.length || (l.queue.length && l.queue[0] !== v.id))) return false;
+  if (!w.locks.acquire(STOCK_FACE, v.id)) return false;
+  if (!v.held.includes(STOCK_FACE)) v.held.push(STOCK_FACE);
+  return true;
+}
+/** Hand the stockpile face back (and leave its queue). */
+export function freeStockFace(w: World, v: { id: number; held: string[] }) {
+  w.locks.release(STOCK_FACE, v.id);
+  const i = v.held.indexOf(STOCK_FACE); if (i >= 0) v.held.splice(i, 1);
+}
+/** Where the loader waits at the stockpile for soil to arrive (its home bay): east of the dump trucks' way in and
+ *  of their reversing lane to the dump stand (x ≈ 57.8), and south of the bulldozer's spreading lanes. */
+export const LOADER_WAIT = { x: 61.5, z: 18 };
+/** How far behind its stand the loader's tail reaches (m), checked on drivable ground with the nav's one-cell
+ *  vehicle margin on top (half the loader's 7.2 m length). */
+const LOADER_TAIL = 2.6;
+
 export interface RetainingPile { x: number; z: number; horiz: boolean; inward: number; driven: number }
 export interface LaggingBay { x: number; z: number; horiz: boolean; inward: number; len: number; depth: number; wx: number; wz: number }
 
@@ -142,6 +189,16 @@ export class Pit {
         ? (Math.abs(vx - bay.x) <= bay.len / 2 + 0.6 ? Math.abs(vz - bay.z) : 99)
         : (Math.abs(vz - bay.z) <= bay.len / 2 + 0.6 ? Math.abs(vx - bay.x) : 99);
       if (dist <= 2.6) return true;
+    }
+    return false;
+  }
+  /** Is any soil left in the pit that may not be dug yet, the lagging boards not down far enough beside it
+   *  (laggingBlocks)? The excavator then waits for the laborers to set them (docs/FOUNDATION.md). */
+  laggingHolds(w: World): boolean {
+    const T = w.terrain;
+    for (const i of this.verts) {
+      if (T.h[i] - T.floor[i] <= 0.03) continue;
+      if (this.laggingBlocks(w, (i % TW) + LOT.x0, ((i / TW) | 0) + LOT.z0, Math.max(0, -T.h[i]))) return true;
     }
     return false;
   }
@@ -379,20 +436,114 @@ export class Earthworks {
     const z = Math.min(toe - 5.0, 30);
     return z >= 18.6 ? { x, z } : null;
   }
-  /** Highest accessible pile face for loader scooping, staying clear of R3 and the R3/R4 corner. */
-  scoopPoint(w: World): { x: number; z: number; tx: number; tz: number } | null {
-    const r = this.stockRect; let best: { x: number; z: number; tx: number; tz: number } | null = null, bh = 0.4;
-    const clear = (sx: number, sz: number) => sx >= 53.8 && sx <= 62.5 && !(sx < 56.8 && sz > 34.5) && w.terrain.heightAt(sx, sz) < 0.5 && w.nav.passable(sx, sz, 1);
-    for (let z = r.z0 + 2; z <= r.z1 - 2; z += 2) for (let x = r.x0 + 2; x <= r.x1 - 1; x += 2) {
-      const h = w.terrain.heightAt(x, z);
-      if (h > bh) {
-        // prefer standing on low ground west of the pile (clear of R3/R4 corner), else south or east
-        if (clear(x - 3.6, z)) { bh = h; best = { x: x - 3.6, z, tx: x, tz: z }; }
-        else if (z - 3.6 >= 18 && clear(x, z - 3.6)) { bh = h; best = { x, z: z - 3.6, tx: x, tz: z }; }
-        else if (clear(x + 3.6, z)) { bh = h; best = { x: x + 3.6, z, tx: x, tz: z }; }
+  /**
+   * Where the loader works the stockpile: the toe of a face (tx, tz), where its bucket goes in at ground level, and
+   * where it lines up square to that face to drive in from (x, z). As loaders work a stockpile: from firm level
+   * ground, into the face at its foot, never up onto the pile; the face slumps into the cut (cutFace) and keeps
+   * standing at its angle of repose, the ground in front of it stays level. The face chosen is the one in front of
+   * the tallest part of the pile it can get at (a full bucket each time), approached from the west, south, east or
+   * north (straight in along the grid), staying clear of R3 and the R3/R4 corner. Any part of the pile a bucket
+   * still fills from counts (SCOOP_MIN_H), not only a tall heap: a pile spread thin is scraped up, not left on the
+   * ground. Null when there is nothing a bucket can pick up there (the loader then waits for the soil being bought
+   * in: see the backfill in `update`). With `accept`, only a stand it accepts (the loader: one it can drive to lined
+   * up square to the face), trying at most a dozen.
+   */
+  scoopPoint(w: World, avoid?: Uint8Array, from?: { x: number; z: number }, accept?: (s: { x: number; z: number; tx: number; tz: number }) => boolean): { x: number; z: number; tx: number; tz: number } | null {
+    const r = this.stockRect, T = w.terrain;
+    // ground the loader can drive to from the way in, its bay or where it is, without leaving the stockpile area:
+    // the pile itself decides that (its slopes are impassable), so a stand ringed by spoil is no stand; with `avoid`
+    // (Nav.bodyMask of the machines and trucks standing there now) neither is one behind them
+    const zone = zoneById.get('stockpile')!;
+    const reach = w.nav.region(from ? [zone.pose, LOADER_WAIT, from] : [zone.pose, LOADER_WAIT], 1, STOCK_WORK, avoid);
+    const cells: { x: number; z: number; h: number }[] = [];
+    for (let z = r.z0 + 1; z <= r.z1 - 1; z += 1) for (let x = r.x0 + 1; x <= r.x1 - 1; x += 1) {
+      const h = T.heightAt(x, z);
+      if (h > SCOOP_MIN_H) cells.push({ x, z, h });
+    }
+    // highest first (ties in scan order: Array.prototype.sort is stable)
+    cells.sort((a, b) => b.h - a.h);
+    const tried = new Set<string>();
+    let asked = 0;
+    for (const c of cells) {
+      // west (low ground away from the dump stand), south, east, north of it: (ox, oz) points out of the pile
+      for (const [ox, oz] of [[-1, 0], [0, -1], [1, 0], [0, 1]]) {
+        // out of the pile to its toe, where the ground is low enough to drive on again (a layer spread thinner
+        // than that is its own toe: the loader drives onto it and scrapes it up)
+        let tx = c.x, tz = c.z, k = 0;
+        while (T.heightAt(tx, tz) >= DRIVE_ON && k < 60) { tx += ox * 0.5; tz += oz * 0.5; k++; }
+        if (k >= 60) continue;
+        const key = `${tx},${tz},${ox},${oz}`;
+        if (tried.has(key)) continue;
+        tried.add(key);
+        for (const gap of SCOOP_APPROACH) {
+          const back = LOADER_REACH + gap, sx = tx + ox * back, sz = tz + oz * back;
+          if (sx < 56.8 && sz > 34.5) continue;
+          // the stand, its tail (behind it, facing the face: never over R3, the R3/R4 corner or the fence) and the
+          // way in to the toe all on level ground it can get to
+          if (!reach(sx, sz) || !reach(sx + ox * LOADER_TAIL, sz + oz * LOADER_TAIL)) continue;
+          let level = true;
+          for (let d = 0.5; d < back && level; d += 0.5) if (T.heightAt(tx + ox * d, tz + oz * d) >= DRIVE_ON) level = false;
+          // and nothing standing in the way of it crowding in, as far as its bucket goes (SCRAPE_MAX past the toe)
+          if (level && avoid) for (let d = back; d >= -SCRAPE_MAX && level; d -= 0.5) if (w.nav.masked(avoid, tx + ox * d, tz + oz * d)) level = false;
+          if (!level) continue;
+          const st = { x: sx, z: sz, tx, tz };
+          if (!accept) return st;
+          if (accept(st)) return st;
+          if (++asked >= 12) return null;
+          break;
+        }
       }
     }
-    return best;
+    return null;
+  }
+  /**
+   * Where machines are at work now (docs/EARTHWORK.md, routing): a pit being dug (with the trucks' way in and out
+   * of it), piled or rolled, ground being graded or rolled, the stockpile being spread, a pump and its mixers at a
+   * pour. Vehicles crossing the site keep out of these if there is any other way, even where the ground would
+   * carry them; the loader tips no backfill inside one.
+   */
+  workAreas(w: World): Rect[] {
+    const out: Rect[] = [];
+    const grow = (r: Rect, m: number): Rect => ({ x0: r.x0 - m, z0: r.z0 - m, x1: r.x1 + m, z1: r.z1 + m });
+    for (const t of w.tasks.list()) {
+      if (t.state === 'pending' || t.state === 'done' || !t.agent) continue;
+      if (t.type === 'spread') { out.push(this.stockRect); continue; }
+      if ((t.type === 'grade' || t.type === 'compact') && t.d.rect && !t.d.road) { out.push(grow(t.d.rect as Rect, 2)); continue; }
+      const id = t.type === 'haul' ? (t.d.src === 'pit' ? t.d.pit : '') : ['dig', 'drivePile', 'pile', 'compact'].includes(t.type) ? (t.d.pit ?? t.b) : '';
+      const pit = id ? this.pits[id] : undefined;
+      if (!pit) continue;
+      // (piles are driven round the pit's edge, outside its area)
+      const zone = zoneById.get(pit.zone), inner = zone?.inner;
+      // (with 2 m round it: a truck loading at the edge stands out of it)
+      out.push(grow(inner ?? pit.rect, t.type === 'drivePile' || t.type === 'pile' ? 3 : inner ? 2 : 3));
+      // being dug: the trucks' way in and out between the road and the pit too (lane, ramp, holding bay)
+      if (zone && (t.type === 'dig' || t.type === 'haul')) {
+        for (const path of [...zone.entries, ...zone.exits]) for (let k = 1; k < path.pts.length; k++) {
+          const a = path.pts[k - 1], b = path.pts[k];
+          out.push({ x0: Math.min(a.x, b.x) - 2.5, z0: Math.min(a.z, b.z) - 2.5, x1: Math.max(a.x, b.x) + 2.5, z1: Math.max(a.z, b.z) + 2.5 });
+        }
+      }
+    }
+    // a pour going on: the pump's station (outriggers out, boom up) and the mixers' bay
+    for (const k in w.logistics.jobs) {
+      const job = w.logistics.jobs[k];
+      for (const [id, m] of [[job.station, 6], [job.mixStation, 5]] as const) {
+        const p = zoneById.get(id)?.pose;
+        if (p) out.push({ x0: p.x - m, z0: p.z - m, x1: p.x + m, z1: p.z + m });
+      }
+    }
+    return out;
+  }
+  /**
+   * The loader's bucket, cutting edge at (x, z) heading (dx, dz), pushed into the face: takes up to `vol` m³ of soil
+   * from just inside the bucket's mouth, down to the level ground and no deeper, then lets the face above slump into
+   * the cut (to REPOSE). Returns the volume taken. The loader and the tests both work the pile through this.
+   */
+  cutFace(w: World, x: number, z: number, dx: number, dz: number, vol: number): number {
+    const T = w.terrain;
+    const got = vol > 1e-4 ? T.scoop(x + dx * 0.6, z + dz * 0.6, vol, 0, 1.4) : 0;
+    T.relax(x + dx * 1.5, z + dz * 1.5, 3.5, REPOSE, 3, this.stockRect);
+    return got;
   }
 
   update(w: World) {
@@ -572,12 +723,18 @@ export class Earthworks {
         w.log(`${b.def.name} ${pit.shallow ? '基礎餘寬' : '地下室'}回填完成`, 'milestone', { b: b.id });
         for (const t of w.tasks.list()) if (t.type === 'backfill' && t.b === b.id) w.tasks.complete(w, t);
       } else {
-        if (!w.tasks.countBy((t) => t.type === 'backfill' && t.b === b.id) && this.stockVolume(w) > (pit.shallow ? 4 : 10)) {
+        // the loader takes the backfill whether or not there is soil to scoop yet: with none it waits at the
+        // stockpile, saying so, for the trucks bringing soil in (src/sim/agents/earthmovers.ts Loader)
+        if (!w.tasks.countBy((t) => t.type === 'backfill' && t.b === b.id)) {
           w.tasks.add(w, { type: 'backfill', prio: 4 + (pit.shallow ? 0.5 : 0), kinds: ['loader'], x: 50, z: 22, zone: '', b: b.id, label: `${b.id}棟回填`, d: { b: b.id } });
         }
-        // what the stockpile cannot cover is bought in, a truckload at a time (two on the way at most)
+        // what the stockpile cannot cover is bought in, a truckload at a time (two on the way at most); soil the
+        // loader cannot get at (a film too thin for a bucket) covers nothing, however much it adds up to
+        const stock = this.stockVolume(w);
+        const reach = stock > 0.5 && this.scoopPoint(w) ? stock : 0;
+        wp.block = reach > 0 ? '' : 'noSoil';
         const coming = w.tasks.countBy((t) => t.type === 'haul' && t.d.src === 'import');
-        if (coming < 2 && def - this.stockVolume(w) - coming * TRUCK_SOIL_CAP > (pit.shallow ? 1 : 4)) {
+        if (coming < 2 && def - reach - coming * TRUCK_SOIL_CAP > (pit.shallow ? 1 : 4)) {
           w.tasks.add(w, { type: 'haul', prio: 3, kinds: ['dumpTruck'], x: 56, z: 19, zone: '', b: b.id, label: '回填購土', d: { src: 'import', b: b.id } });
         }
       }
@@ -585,7 +742,9 @@ export class Earthworks {
     // stockpile maintenance: spread fresh dumps, load out when nearly full
     const vol = this.stockVolume(w);
     const prepping = Object.values(this.prepStage).some((s) => s === 'grade');
-    if (vol > 40 && !prepping && !w.tasks.countBy((t) => t.type === 'spread') && w.list.some((e) => e.kind === 'bulldozer' && e.available(w))) {
+    // not while the loader works the pile (or waits there for soil): the two would only get in each other's way
+    const loaderOn = w.list.some((e) => e.kind === 'loader' && e.taskId !== 0);
+    if (vol > 40 && !prepping && !loaderOn && !w.tasks.countBy((t) => t.type === 'spread') && w.list.some((e) => e.kind === 'bulldozer' && e.available(w))) {
       if (w.gm - this.backfillT > 240) {
         this.backfillT = w.gm;
         w.tasks.add(w, { type: 'spread', prio: 1, kinds: ['bulldozer'], x: 56, z: 30, zone: '', b: '', label: '土方堆整理', d: { rect: this.stockRect } });
@@ -625,16 +784,31 @@ export class Earthworks {
     for (const i of pit.verts) if (Number.isNaN(T.floor[i])) d += Math.max(0, -T.h[i]);
     return d;
   }
-  /** Backfill dump points along the pit perimeter. */
-  backfillPoint(w: World, b: string): { x: number; z: number; dx: number; dz: number; bound: Rect } | null {
+  /** Backfill dump points along the pit perimeter. With `avoid` (Nav.bodyMask of the vehicles standing there now)
+   *  only stands clear of them: a pump at its station on the pit edge holds the stands behind it. */
+  backfillPoint(w: World, b: string, avoid?: Uint8Array, from?: { x: number; z: number }, accept?: (s: { x: number; z: number; dx: number; dz: number }) => boolean): { x: number; z: number; dx: number; dz: number; bound: Rect } | null {
+    // (with `accept`: the deepest stand it accepts, trying at most eight: the loader, one it can drive to lined up
+    // square to where it tips)
+    type Stand = { x: number; z: number; dx: number; dz: number; bound: Rect };
+    const choose = (list: { st: Stand; d: number }[]): Stand | null => {
+      list.sort((p, q) => q.d - p.d);
+      if (!accept) return list.length ? list[0].st : null;
+      for (let k = 0; k < list.length && k < 8; k++) if (accept(list[k].st)) return list[k].st;
+      return null;
+    };
     const pit = this.pits[b]; const br = bRect(w.bmap[b].def); const r = pit.rect;
+    // with `avoid` and where the loader is (`from`): a stand it can also drive to from there without passing those
+    // vehicles (a pump at its station closes off the stands beyond it along the pit edge, not only its own; a
+    // crane parked across the way round the building another)
+    const reach = avoid && from ? w.nav.region([from], 1, w.nav.bounds, avoid) : null;
+    const free = (x: number, z: number) => w.nav.passable(x, z, 1) && !(avoid && w.nav.masked(avoid, x, z)) && (!reach || reach(x, z));
     if (pit.shallow) {
       const T = w.terrain;
-      let best: { x: number; z: number; dx: number; dz: number; bound: Rect } | null = null, bd = -1;
+      const list: { st: Stand; d: number }[] = [];
       for (const i of pit.verts) {
         if (!Number.isNaN(T.floor[i])) continue;
         const h = T.h[i];
-        if (-h <= bd || -h <= 0.08) continue;
+        if (-h <= 0.08) continue;
         const x = (i % TW) + LOT.x0, z = ((i / TW) | 0) + LOT.z0;
         // try loader stands outside the nearest pit edge (stepping sideways if a pad/hoist blocks the direct spot)
         const cands: { x: number; z: number }[] = [];
@@ -646,12 +820,12 @@ export class Earthworks {
         let c: { x: number; z: number } | null = null, cd = Infinity;
         for (const q of cands) {
           const dd = Math.hypot(q.x - x, q.z - z);
-          if (dd < cd && dd <= 9.5 && w.nav.passable(q.x, q.z, 1)) { cd = dd; c = q; }
+          if (dd < cd && dd <= 9.5 && free(q.x, q.z)) { cd = dd; c = q; }
         }
         if (!c) continue;
-        bd = -h; best = { x: c.x, z: c.z, dx: x, dz: z, bound: r };
+        list.push({ st: { x: c.x, z: c.z, dx: x, dz: z, bound: r }, d: -h });
       }
-      return best;
+      return choose(list);
     }
     const strips: Rect[] = [
       { x0: r.x0 + 0.5, z0: r.z0 + 0.5, x1: br.x0 - 0.4, z1: r.z1 - 0.5 },
@@ -659,22 +833,21 @@ export class Earthworks {
       { x0: br.x0 - 0.4, z0: br.z1 + 0.4, x1: br.x1 + 0.4, z1: r.z1 - 0.5 },
       { x0: br.x0 - 0.4, z0: r.z0 + 0.5, x1: br.x1 + 0.4, z1: br.z0 - 0.4 },
     ];
-    let best: { x: number; z: number; dx: number; dz: number; bound: Rect } | null = null, bd = -1;
+    const list: { st: Stand; d: number }[] = [];
     for (const s of strips) {
       if (s.x1 - s.x0 < 0.5 || s.z1 - s.z0 < 0.5) continue;
       for (let x = s.x0 + 0.5; x <= s.x1; x += 2) for (let z = s.z0 + 0.5; z <= s.z1; z += 2) {
         const h = w.terrain.heightAt(x, z);
-        if (-h > bd) {
-          // the loader stands outside the pit edge nearest to this point
-          const cands = [{ x: r.x0 - 3.2, z }, { x: r.x1 + 3.2, z }, { x, z: r.z1 + 3.2 }, { x, z: r.z0 - 3.2 }];
-          let c = cands[0], cd = Infinity;
-          for (const q of cands) { const dd = Math.hypot(q.x - x, q.z - z); if (dd < cd && w.nav.passable(q.x, q.z, 1)) { cd = dd; c = q; } }
-          if (cd > 9) continue;
-          bd = -h; best = { x: c.x, z: c.z, dx: x, dz: z, bound: s };
-        }
+        if (-h <= 0.15) continue;
+        // the loader stands outside the pit edge nearest to this point
+        const cands = [{ x: r.x0 - 3.2, z }, { x: r.x1 + 3.2, z }, { x, z: r.z1 + 3.2 }, { x, z: r.z0 - 3.2 }];
+        let c = cands[0], cd = Infinity;
+        for (const q of cands) { const dd = Math.hypot(q.x - x, q.z - z); if (dd < cd && free(q.x, q.z)) { cd = dd; c = q; } }
+        if (cd > 9) continue;
+        list.push({ st: { x: c.x, z: c.z, dx: x, dz: z, bound: s }, d: -h });
       }
     }
-    return bd > 0.15 ? best : null;
+    return choose(list);
   }
 
   // --------------------------------------------------------- road building

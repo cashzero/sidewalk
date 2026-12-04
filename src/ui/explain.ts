@@ -116,6 +116,9 @@ export function why(w: World, e: Entity): Why | null {
   out.queue = queueOf(w, e.id);
   const v = e as Vehicle;
   if (typeof v.blocker === 'number' && v.blocker && v.blocker !== e.id && (v.blockT ?? 0) > 0.3) out.blocker = live(w, v.blocker);
+  // a machine waiting for the vehicle standing where it would work (Loader.waitFor)
+  const holder = (e as { waitFor?: number }).waitFor;
+  if (!out.blocker && typeof holder === 'number' && holder) out.blocker = live(w, holder);
   if (e.kind === 'worker' && e.wait === 'hoist') {
     const h = w.hoistFor((e as Worker).bId) as Hoist | undefined, i = h ? h.reqs.findIndex((r) => r.w === e.id) : -1;
     if (h && i >= 0) out.hoist = { pos: i + 1, of: h.reqs.length };

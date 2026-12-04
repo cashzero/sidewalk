@@ -143,6 +143,13 @@ export class GroundNav {
     if (cx < 0 || cz < 0 || cx >= NW || cz >= NH) return false;
     return this.pass[cls][this.ci(cx, cz)] === 1;
   }
+  /** Like `passable`, without the vehicle classes' one-cell margin: the ground under (x, z) itself is fit to drive on
+   *  (a machine working at the foot of a slope stands closer to it than the margin keeps vehicle centres). */
+  passableRaw(x: number, z: number, cls: NavClass): boolean {
+    const [cx, cz] = this.cellOf(x, z);
+    if (cx < 0 || cz < 0 || cx >= NW || cz >= NH) return false;
+    return this.raw[cls][this.ci(cx, cz)] === 1;
+  }
   /** Why cell `i` is or is not passable for a class (read-only; for the passability overlay and probes):
    *  0 passable, 1 static blocker (fence, sheds, pads, crane base, stands), 2 ground too uneven (cut faces,
    *  pit edges, spoil piles), 3 free itself but within a vehicle's one-cell margin of a 1 or 2. */
@@ -169,20 +176,94 @@ export class GroundNav {
     return null;
   }
 
-  los(ax: number, az: number, bx: number, bz: number, cls: NavClass): boolean {
+  los(ax: number, az: number, bx: number, bz: number, cls: NavClass, avoid?: Uint8Array): boolean {
     const d = Math.hypot(bx - ax, bz - az);
     const n = Math.ceil(d / 0.35);
     const p = this.pass[cls];
     for (let k = 1; k < n; k++) {
       const t = k / n;
       const [cx, cz] = this.cellOf(ax + (bx - ax) * t, az + (bz - az) * t);
-      if (cx < 0 || cz < 0 || cx >= NW || cz >= NH || !p[this.ci(cx, cz)]) return false;
+      if (cx < 0 || cz < 0 || cx >= NW || cz >= NH) return false;
+      const i = this.ci(cx, cz);
+      if (!p[i] || (avoid && avoid[i])) return false;
     }
     return true;
   }
 
-  /** A* from (sx,sz) to (gx,gz). Returns smoothed waypoint list (excluding start) or null. */
-  find(sx: number, sz: number, gx: number, gz: number, cls: NavClass, maxExpand = 14000): V2[] | null {
+  /**
+   * Cells a vehicle `halfW` wide cannot drive through without its path coming as close to one of `bodies` (other
+   * vehicles, each its body axis from rear to front and its own half width) as Traffic.gapAhead stops for, plus half
+   * a cell for a path that runs between cell centres: for routing round machines standing in the way. Built per
+   * request from where they stand now; nothing is kept.
+   */
+  bodyMask(bodies: { ax: number; az: number; bx: number; bz: number; r: number }[], halfW: number): Uint8Array {
+    const m = new Uint8Array(NW * NH);
+    for (const b of bodies) {
+      const R = halfW + b.r + 0.25 + 0.75;
+      const cx0 = Math.max(0, Math.floor(Math.min(b.ax, b.bx) - R - NAV.x0)), cx1 = Math.min(NW - 1, Math.floor(Math.max(b.ax, b.bx) + R - NAV.x0));
+      const cz0 = Math.max(0, Math.floor(Math.min(b.az, b.bz) - R - NAV.z0)), cz1 = Math.min(NH - 1, Math.floor(Math.max(b.az, b.bz) + R - NAV.z0));
+      const ux = b.bx - b.ax, uz = b.bz - b.az, uu = ux * ux + uz * uz;
+      for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
+        const px = NAV.x0 + cx + 0.5 - b.ax, pz = NAV.z0 + cz + 0.5 - b.az;
+        const t = uu > 1e-9 ? Math.max(0, Math.min(1, (px * ux + pz * uz) / uu)) : 0;
+        if (Math.hypot(px - ux * t, pz - uz * t) < R) m[this.ci(cx, cz)] = 1;
+      }
+    }
+    return m;
+  }
+
+  /** Cells within any of `rects` (world rects), added to `m` if given: areas to route round. */
+  rectMask(rects: { x0: number; z0: number; x1: number; z1: number }[], m = new Uint8Array(NW * NH)): Uint8Array {
+    for (const r of rects) {
+      const cx0 = Math.max(0, Math.floor(r.x0 - NAV.x0)), cx1 = Math.min(NW - 1, Math.ceil(r.x1 - NAV.x0) - 1);
+      const cz0 = Math.max(0, Math.floor(r.z0 - NAV.z0)), cz1 = Math.min(NH - 1, Math.ceil(r.z1 - NAV.z0) - 1);
+      for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) m[this.ci(cx, cz)] = 1;
+    }
+    return m;
+  }
+  /** The whole grid, as a world rect (for a region with no bound). */
+  get bounds() { return { x0: NAV.x0, z0: NAV.z0, x1: NAV.x1, z1: NAV.z1 }; }
+  /** Whether (x,z) lies in a bodyMask. */
+  masked(m: Uint8Array, x: number, z: number): boolean {
+    const [cx, cz] = this.cellOf(x, z);
+    return cx >= 0 && cz >= 0 && cx < NW && cz < NH && m[this.ci(cx, cz)] === 1;
+  }
+
+  /**
+   * The cells a vehicle of class `cls` can reach from any of `seeds` without leaving `bound` (world rect): a
+   * 4-connected flood fill over passable cells, for choosing a goal that can actually be driven to (ground the
+   * terrain has made passable can still be cut off: a spoil pile spreading round it) instead of finding out from a
+   * failed path search. Seeds that are not passable themselves start nothing; `avoid` (bodyMask) closes more cells.
+   * Read-only; nothing is kept.
+   */
+  region(seeds: V2[], cls: NavClass, bound: { x0: number; z0: number; x1: number; z1: number }, avoid?: Uint8Array): (x: number, z: number) => boolean {
+    const p = this.pass[cls];
+    const cx0 = Math.max(0, Math.floor(bound.x0 - NAV.x0)), cx1 = Math.min(NW - 1, Math.floor(bound.x1 - NAV.x0) - 1);
+    const cz0 = Math.max(0, Math.floor(bound.z0 - NAV.z0)), cz1 = Math.min(NH - 1, Math.floor(bound.z1 - NAV.z0) - 1);
+    const bw = cx1 - cx0 + 1, bh = cz1 - cz0 + 1;
+    if (bw <= 0 || bh <= 0) return () => false;
+    const seen = new Uint8Array(bw * bh), q: number[] = [];
+    const visit = (cx: number, cz: number) => {
+      if (cx < cx0 || cx > cx1 || cz < cz0 || cz > cz1) return;
+      const k = (cz - cz0) * bw + (cx - cx0);
+      const i = this.ci(cx, cz);
+      if (seen[k] || !p[i] || (avoid && avoid[i])) return;
+      seen[k] = 1; q.push(cx, cz);
+    };
+    for (const s of seeds) { const [cx, cz] = this.cellOf(s.x, s.z); visit(cx, cz); }
+    for (let k = 0; k < q.length; k += 2) {
+      const cx = q[k], cz = q[k + 1];
+      visit(cx + 1, cz); visit(cx - 1, cz); visit(cx, cz + 1); visit(cx, cz - 1);
+    }
+    return (x, z) => {
+      const [cx, cz] = this.cellOf(x, z);
+      return cx >= cx0 && cx <= cx1 && cz >= cz0 && cz <= cz1 && seen[(cz - cz0) * bw + (cx - cx0)] === 1;
+    };
+  }
+
+  /** A* from (sx,sz) to (gx,gz). Returns smoothed waypoint list (excluding start) or null. `avoid` (bodyMask) closes
+   *  more cells (the start excepted: a vehicle may begin next to another); a goal inside it has no path. */
+  find(sx: number, sz: number, gx: number, gz: number, cls: NavClass, maxExpand = 14000, avoid?: Uint8Array): V2[] | null {
     const p = this.pass[cls];
     let [scx, scz] = this.cellOf(sx, sz);
     let [gcx, gcz] = this.cellOf(gx, gz);
@@ -202,6 +283,7 @@ export class GroundNav {
       const ns = this.nearestPassable(sx, sz, cls, 4);
       if (ns) { const [a, b] = this.cellOf(ns.x, ns.z); start = this.ci(a, b); lead = ns; sx = ns.x; sz = ns.z; }
     }
+    if (avoid && avoid[goal]) return null;
     if (start === goal) return lead ? [lead, goalPt] : [goalPt];
     const gen = ++this.curGen;
     const heap = this.heap; heap.clear();
@@ -223,8 +305,8 @@ export class GroundNav {
         const nx = cx + dx, nz = cz + dz;
         if (nx < 0 || nz < 0 || nx >= NW || nz >= NH) continue;
         const ni = nz * NW + nx;
-        if (!p[ni] && ni !== goal) continue;
-        if (dx && dz && (!p[cz * NW + nx] || !p[nz * NW + cx])) continue; // no corner cutting
+        if ((!p[ni] || (avoid && avoid[ni])) && ni !== goal) continue;
+        if (dx && dz && (!p[cz * NW + nx] || !p[nz * NW + cx] || (avoid && (avoid[cz * NW + nx] || avoid[nz * NW + cx])))) continue; // no corner cutting
         const step = (dx && dz ? 1.4142 : 1) * (this.road[ni] ? roadCost : 1);
         const ng = this.g[cur] + step;
         if (this.gen[ni] !== gen || ng < this.g[ni]) {
@@ -245,7 +327,7 @@ export class GroundNav {
     while (k < raw.length - 1) {
       let far = k + 1;
       for (let m = raw.length - 1; m > k + 1; m--) {
-        if (this.los(ax, az, raw[m].x, raw[m].z, cls)) { far = m; break; }
+        if (this.los(ax, az, raw[m].x, raw[m].z, cls, avoid)) { far = m; break; }
       }
       out.push(raw[far]); ax = raw[far].x; az = raw[far].z; k = far;
     }

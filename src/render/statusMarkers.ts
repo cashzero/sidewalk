@@ -7,7 +7,7 @@ import type { Worker } from '../sim/agents/worker.ts';
 /** Kinds of wait shown by a marker: glyph, colour (CSS) and legend text. */
 export const MARK_KIND = {
   traffic: { glyph: '車', color: '#60a5fa', label: '交通：排隊、讓車、門禁、路線受阻' },
-  material: { glyph: '料', color: '#f59e0b', label: '材料：缺料、堆置區滿、模板不足、等吊料口' },
+  material: { glyph: '料', color: '#f59e0b', label: '材料：缺料、堆置區滿、模板不足、等吊料口、等回填土' },
   crane: { glyph: '吊', color: '#a78bfa', label: '吊運：等吊車、等吊掛手' },
   hoist: { glyph: '梯', color: '#f472b6', label: '施工電梯' },
   partner: { glyph: '配', color: '#34d399', label: '配合：等砂石車、泵浦車、預拌車、挖土機或人力' },
@@ -18,10 +18,10 @@ export type MarkKind = keyof typeof MARK_KIND;
 
 const KIND_OF: Record<string, MarkKind> = {
   traffic: 'traffic', queue: 'traffic', route: 'traffic', gate: 'traffic',
-  noMaterial: 'material', yardEmpty: 'material', yardFull: 'material', formwork: 'material', landing: 'material', craneParts: 'material',
+  noMaterial: 'material', yardEmpty: 'material', yardFull: 'material', formwork: 'material', landing: 'material', craneParts: 'material', noSoil: 'material',
   craneBusy: 'crane', noRigger: 'crane', craneOp: 'crane', craneLow: 'crane', craneDown: 'crane', overload: 'crane',
   hoist: 'hoist',
-  noTruck: 'partner', noPump: 'partner', noMixer: 'partner', noCrew: 'partner', waitPump: 'partner', excavator: 'partner', craneCrew: 'partner', craneBreak: 'partner',
+  noTruck: 'partner', noPump: 'partner', noMixer: 'partner', noCrew: 'partner', waitPump: 'partner', excavator: 'partner', craneCrew: 'partner', craneBreak: 'partner', lagging: 'partner',
   weather: 'weather', night: 'weather',
   curing: 'curing',
 };

@@ -88,6 +88,14 @@ export interface RunReport { violations: string[]; stuck: string[]; hours: numbe
 export interface RunOpts { until?: (w: World) => boolean; checkEvery?: number; stuckHours?: number; onHour?: (w: World, h: number) => void }
 
 const holdSeen = new WeakMap<World, { op: number; tasks: Set<number> }>();
+/**
+ * Task churn: how many tasks of a type each agent finished or dropped in each game hour, kept across run() calls (a
+ * test stepping a quarter hour at a time must not split a loop into harmless-looking pieces). Normal work stays
+ * under ~10 an hour for any one agent; an agent taking a task and finishing it straight away because it cannot do
+ * it (the loader's backfill with no scoop point, 2026-12) does it hundreds of times an hour, silently.
+ */
+const churn = new WeakMap<World, Map<string, number>>();
+const CHURN_PER_HOUR = 60;
 function invariants(w: World, out: Set<string>) {
   const bad = (s: string) => { if (out.size < 200) out.add(s); };
   for (const e of w.list) {
@@ -161,7 +169,14 @@ export function run(w: World, hours: number, o: RunOpts = {}): RunReport {
   let prog = w.overallProgress();
   const tb = w.tasks as unknown as { complete: (w: World, t: Task) => void; cancel: (w: World, t: Task) => void };
   const oc = tb.complete, oca = tb.cancel;
+  let churnMap = churn.get(w);
+  if (!churnMap) { churnMap = new Map(); churn.set(w, churnMap); }
   const note = (t: Task, to: string) => {
+    const hour = Math.floor(w.gm / 60), key = `${hour}|${t.agent}|${t.type}`;
+    const n = (churnMap.get(key) ?? 0) + 1;
+    churnMap.set(key, n);
+    if (n === CHURN_PER_HOUR) viol.add(`task churn: ${w.ent(t.agent)?.name ?? (t.agent ? 'agent ' + t.agent : 'unassigned')} finished or dropped ${n} ${t.type} tasks within game hour ${hour}`);
+    if (churnMap.size > 4000) for (const k of churnMap.keys()) if (Number(k.slice(0, k.indexOf('|'))) < hour - 1) churnMap.delete(k);
     const l = last.get(t.id);
     if (l && l.s !== t.state) record(t.type, l.s, t.state);
     record(t.type, t.state, to); last.delete(t.id);

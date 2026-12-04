@@ -7,7 +7,10 @@ import { zoneById, EDGE_PORTS, GATE_TILES, tileCx, tileCz, washingOut, type Zone
 import { DX, DZ, dirOf } from './nav.ts';
 
 export interface LockEv { s: number; acq?: string; cap?: number; rel?: string; hold?: number; done?: boolean }
-export interface Chunk { p: number[]; rev: boolean; vmax: number; ev: LockEv[]; len: number; san?: boolean }
+/** A leg of a route driven one way. `yaw` (with a heading for each point) marks a planned manoeuvre
+ *  (src/sim/maneuver.ts): it is driven along exactly, `s` its progress (m) and `off` how far the vehicle stood off
+ *  its start when it began it ([dx, dz, dyaw], faded out over the first metres). */
+export interface Chunk { p: number[]; rev: boolean; vmax: number; ev: LockEv[]; len: number; san?: boolean; yaw?: number[]; s?: number; off?: number[] }
 
 /** Remove short stubs that reverse direction (cusps) — they make pursuit controllers orbit. */
 export function sanitizeChunk(ch: Chunk, x: number, z: number) {
@@ -30,6 +33,26 @@ export function sanitizeChunk(ch: Chunk, x: number, z: number) {
   ch.len = len; ch.san = true;
 }
 
+/** Further off the start of a planned manoeuvre than this (m) when it gets to it, a vehicle plans it again. */
+const RAIL_REPLAN = 0.3;
+/** What a vehicle stands off a planned manoeuvre's start fades out over this many metres of it. */
+const RAIL_FADE = 2.5;
+/** The pose at arc length `s` along a planned manoeuvre (between its points, the heading turned the short way). */
+function railAt(ch: Chunk, s: number): { x: number; z: number; yaw: number } {
+  const P = ch.p, Y = ch.yaw!;
+  let acc = 0;
+  for (let k = 0; k < P.length / 2 - 1; k++) {
+    const l = Math.hypot(P[k * 2 + 2] - P[k * 2], P[k * 2 + 3] - P[k * 2 + 1]);
+    if (acc + l >= s && l > 0) {
+      const t = (s - acc) / l;
+      return { x: P[k * 2] + (P[k * 2 + 2] - P[k * 2]) * t, z: P[k * 2 + 1] + (P[k * 2 + 3] - P[k * 2 + 1]) * t, yaw: Y[k] + angleDiff(Y[k], Y[k + 1]) * t };
+    }
+    acc += l;
+  }
+  const m = P.length;
+  return { x: P[m - 2], z: P[m - 1], yaw: Y[Y.length - 1] };
+}
+
 /** `wait`: extra locks to take at the zone's hold point before its single-lane access (e.g. the
  *  excavator's loading slot, so a truck never goes down the ramp to queue behind another one). */
 export type Dest = { zone: string; target?: { x: number; z: number; yaw?: number }; wait?: string[] } | { port: string };
@@ -37,7 +60,7 @@ export type Dest = { zone: string; target?: { x: number; z: number; yaw?: number
 const V_CITY = 10.5, V_SITE = 6.5, V_FREE = 3.2, V_REV = 1.7;
 /** Driving forward on an off-road leg (a zone's way in or out), or along a road. */
 const merging = (v: { route: Chunk[]; ci: number }) => { const c = v.route[v.ci]; return !!c && !c.rev && Math.abs(c.vmax - V_FREE) < 0.01; };
-const onRoad = (v: { route: Chunk[]; ci: number }) => { const c = v.route[v.ci]; return !!c && c.vmax >= V_SITE - 0.01; };
+export const onRoad = (v: { route: Chunk[]; ci: number }) => { const c = v.route[v.ci]; return !!c && c.vmax >= V_SITE - 0.01; };
 
 class RouteBuilder {
   chunks: Chunk[] = [];
@@ -86,6 +109,10 @@ export class Vehicle extends Entity {
   zoneLocks = true;
   moveDir = 1;
   steer = 0;
+  /** Tightest turning radius it steers at (m, at its centre), at any speed, never turning while standing still: a
+   *  wheeled machine whose manoeuvres are planned as such (src/sim/maneuver.ts). 0: the older allowance of a
+   *  tighter radius off the road plus some turning on the spot. */
+  steerR = 0;
   lastWait = '';
   kturn = 0; kcool = 0; kax = 0; kaz = 0;
   leaving = false; departT = 0;
@@ -123,6 +150,13 @@ export class Vehicle extends Entity {
     const ch = this.route[this.ci];
     if (!ch) { this.finishRoute(w); return true; }
     if (!ch.san && this.si === 0 && ch.ev.length === 0) sanitizeChunk(ch, this.x, this.z);
+    if (ch.yaw && ch.s === undefined) {
+      // starting a planned manoeuvre: from where it stands now (normally its very start; pushed off it, the
+      // vehicle may plan it again from here)
+      const off = [this.x - ch.p[0], this.z - ch.p[1], angleDiff(ch.yaw[0], this.yaw)];
+      if ((Math.hypot(off[0], off[1]) > RAIL_REPLAN || Math.abs(off[2]) > 0.1) && this.replanManeuver(w)) return false;
+      ch.s = 0; ch.off = off;
+    }
     const P = ch.p, n = P.length / 2;
     let acqS = Infinity;
     for (const ev of ch.ev) if (ev.acq && !ev.done && ev.s < acqS) acqS = ev.s;
@@ -155,7 +189,7 @@ export class Vehicle extends Entity {
     }
     const sCur = cum + clamp(t, -0.5, 1.5) * segLen;
     this.cs = sCur;
-    const remaining = ch.len - sCur;
+    const remaining = ch.yaw ? ch.len - (ch.s ?? 0) : ch.len - sCur;
     const next = this.route[this.ci + 1];
     const stopAtEnd = !next || next.rev !== ch.rev;
     // lookahead target
@@ -176,7 +210,7 @@ export class Vehicle extends Entity {
     // speed target
     let vT = Math.min(ch.vmax, this.maxV, rev ? V_REV : 99);
     const stopDist = stopAtEnd ? remaining : remaining + 12;
-    vT = Math.min(vT, Math.sqrt(2 * this.decel * 0.6 * Math.max(0, stopDist - 0.25)) + (stopAtEnd ? 0.15 : 0));
+    vT = Math.min(vT, Math.sqrt(2 * this.decel * 0.6 * Math.max(0, stopDist - (ch.yaw ? 0.02 : 0.25))) + (stopAtEnd ? 0.15 : 0));
     if (ae > 0.5) vT = Math.min(vT, Math.max(1.1, 4.2 - ae * 2.6));
     if (ae > 1.4) vT = Math.min(vT, ch.vmax <= V_FREE + 0.01 ? 0.9 : 0.7);
     if (this.tracked && ae > 0.9) vT = Math.min(vT, 0.2); // crawlers pivot in place
@@ -239,6 +273,8 @@ export class Vehicle extends Entity {
         this.si = 0; this.blockT = 0; w.stats.count('yieldBack');
         return false;
       }
+      // held up by something standing still: the vehicle may know a way round (or somewhere else to go)
+      if (parked && bv && this.blockT > 4 && this.blockT - dt <= 4 && this.blockedBy(w, bv)) { this.blockT = 0; return false; }
       const theyBackOff = mutual && bv && !bv.tracked && merging(bv) && onRoad(this);
       if ((this.blockT > 10 && mutual && !theyBackOff) || (this.blockT > 12 && parked) || this.blockT > 28) { this.ghostT = 3.5; this.blockT = 0; w.stats.count('deadlock'); }
     } else if (waitReason !== 'traffic') this.blockT = 0;
@@ -250,16 +286,29 @@ export class Vehicle extends Entity {
     if (kt) { vT = Math.min(Math.max(vT, 1.2), 1.5); this.kturn -= this.speed * dt; if (this.kturn <= 0) this.kcool = 3; }
     else if (this.kcool > 0) this.kcool -= this.speed * dt;
     // steering
-    const offroad = ch.vmax <= V_FREE + 0.01 || rev;
-    const maxRate = Math.abs(this.speed) / (offroad ? Math.min(this.turnR, 2.6) : this.turnR) + (offroad ? Math.max(this.pivot, 0.22) : this.pivot);
-    const rate = clamp((kt ? kerr : err) * 2.4, -maxRate, maxRate);
-    this.yaw = wrapAngle(this.yaw + rate * dt);
+    let rate: number;
     const moveRev = rev || kt;
-    this.steer = clamp(Math.atan2(rate * this.wheelBase, Math.max(Math.abs(this.speed), 0.8)) * (moveRev ? -1 : 1), -0.6, 0.6);
     const sgn = moveRev ? -1 : 1;
+    if (ch.yaw) {
+      // a planned manoeuvre: along it exactly at the speed set above (what it stood off its start fading out over
+      // the first RAIL_FADE metres), steering as its arcs turn
+      const s1 = Math.min(ch.len, (ch.s ?? 0) + this.speed * dt);
+      ch.s = s1;
+      const q = railAt(ch, s1), off = ch.off ?? [0, 0, 0], k = Math.max(0, 1 - s1 / RAIL_FADE);
+      const yaw1 = wrapAngle(q.yaw + off[2] * k);
+      rate = dt > 0 ? angleDiff(this.yaw, yaw1) / dt : 0;
+      this.x = q.x + off[0] * k; this.z = q.z + off[1] * k; this.yaw = yaw1;
+    } else {
+      const offroad = ch.vmax <= V_FREE + 0.01 || rev;
+      const maxRate = this.steerR > 0 ? Math.abs(this.speed) / this.steerR
+        : Math.abs(this.speed) / (offroad ? Math.min(this.turnR, 2.6) : this.turnR) + (offroad ? Math.max(this.pivot, 0.22) : this.pivot);
+      rate = clamp((kt ? kerr : err) * 2.4, -maxRate, maxRate);
+      this.yaw = wrapAngle(this.yaw + rate * dt);
+      this.x += Math.sin(this.yaw) * this.speed * sgn * dt;
+      this.z += Math.cos(this.yaw) * this.speed * sgn * dt;
+    }
+    this.steer = clamp(Math.atan2(rate * this.wheelBase, Math.max(Math.abs(this.speed), 0.8)) * (moveRev ? -1 : 1), -0.6, 0.6);
     this.moveDir = sgn;
-    this.x += Math.sin(this.yaw) * this.speed * sgn * dt;
-    this.z += Math.cos(this.yaw) * this.speed * sgn * dt;
     this.y = this.groundY(w, this.x, this.z);
     if (this.j.length < 2) { this.j[0] = 0; this.j[1] = 0; }
     this.j[0] += (this.speed * sgn * dt) / this.wheelR;
@@ -293,7 +342,7 @@ export class Vehicle extends Entity {
       }
     }
     // chunk end
-    if (!hasPendingAcq && (remaining < 0.45 || forced) && !kt && (Math.abs(this.speed) < 0.3 || !stopAtEnd || forced)) {
+    if (!hasPendingAcq && (remaining < (ch.yaw ? 1e-6 : 0.45) || forced) && !kt && (Math.abs(this.speed) < 0.3 || !stopAtEnd || forced)) {
       for (const ev of ch.ev) { if (ev.rel && !ev.done) this.releaseLock(w, ev.rel); }
       this.ci++; this.si = 0;
       if (this.ci >= this.route.length) { this.finishRoute(w); return true; }
@@ -516,9 +565,20 @@ export class Vehicle extends Entity {
     return z ? z.entries[0].accessTile : [this.rti, this.rtj];
   }
 
+  /** Cells this vehicle's off-road legs inside a zone should go round (Nav.bodyMask), if any: a resident machine
+   *  working among parked trucks and machines (the loader) routes round them rather than up to them. */
+  protected legAvoid(_w: World): Uint8Array | undefined { return undefined; }
+  /** About to drive a planned manoeuvre (Chunk.yaw) from somewhere off its start (it came along a way it does not
+   *  follow exactly, or backed off to let someone by): plan it again from here, returning true if it did. By
+   *  default it blends in from where it stands. */
+  protected replanManeuver(_w: World): boolean { return false; }
+  /** Held up for a few seconds by vehicle `b` standing still in the way: re-route round it (or give up the trip),
+   *  returning true if it did. By default it waits, and pushes through as a last resort (see drive). */
+  protected blockedBy(_w: World, _b: Vehicle): boolean { return false; }
   private innerLeg(w: World, rb: RouteBuilder, tx: number, tz: number): boolean {
     const cls = this.tracked ? 2 : this.navCls;
-    const path = w.nav.find(rb.lastX, rb.lastZ, tx, tz, cls);
+    const av = this.legAvoid(w);
+    const path = (av && w.nav.find(rb.lastX, rb.lastZ, tx, tz, cls, 14000, av)) || w.nav.find(rb.lastX, rb.lastZ, tx, tz, cls);
     if (!path) return false;
     for (const p of path) rb.add(p.x, p.z, false, V_FREE);
     return true;

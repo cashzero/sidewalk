@@ -622,8 +622,11 @@ export class Logistics {
    *  parking bays or the stockpile; extra pumps fall back to other free pump stations. */
   parkPump(v: Vehicle): boolean {
     const w = this.w!;
-    if (v.zoneId === 'pumpA') return true;
-    const safe = (id: string) => id === 'pumpA' || !!w.earth.pits[id.slice(4)]?.done;
+    // a station on the edge of a pit being backfilled stands where the loader tips: an idle pump waits elsewhere
+    // (it comes back for that building's pours, and the loader works round it meanwhile)
+    const clear = (id: string) => w.findWP(id.slice(4), 'backfill')?.state !== 'active';
+    if (v.zoneId === 'pumpA' && clear('pumpA')) return true;
+    const safe = (id: string) => (id === 'pumpA' || !!w.earth.pits[id.slice(4)]?.done) && clear(id);
     for (const p of ['pumpA', 'pumpD', 'pumpB', 'pumpC']) {
       if (!safe(p)) continue;
       if (v.zoneId === p) return true;
@@ -633,6 +636,8 @@ export class Logistics {
       if (v.plan(w, { zone: p })) return true;
       v.releaseLock(w, key);
     }
+    // nowhere clear to go: it stays at its station (the truck bays are too short for it, it would stand in the road)
+    if (v.zoneId === 'pumpA') return true;
     return this.parkVehicle(v, true, false);
   }
   parkVehicle(v: Vehicle, leaveStock = false, _fallback = false): boolean {
@@ -649,7 +654,20 @@ export class Logistics {
   }
 
   // ------------------------------------------------------------------ loader ↔ trucks
-  loaderTruckSpot() { return { x: 57.5, z: 17.5 }; }
+  /**
+   * Where a truck stands to be loaded from the stockpile (docs/EARTHWORK.md, load-out): on the open ground south of
+   * the pile, along the east fence, cab north, so the loader works a V between the pile's south face and the bed:
+   * backing out of the face and turning about a quarter turn on the way, then forward to the truck's west side
+   * (with the truck square to the face, the loader would have to turn right round, which the strip between R3 and
+   * the fence has no room for at its turning radius). The truck gets there round a loop through the open ground
+   * further south (`lead`, then `loop`), clear of the lay-by (park1) south of it: no turning round on the spot.
+   */
+  loaderTruckSpot() {
+    return {
+      x: 60.6, z: 7, lead: { x: 55.1, z: 5.6 },
+      loop: [{ x: 55.1, z: 3.6 }, { x: 55.9, z: 1.7 }, { x: 57.85, z: 0.85 }, { x: 59.8, z: 1.7 }, { x: 60.6, z: 3.6 }, { x: 60.6, z: 7 }],
+    };
+  }
   loaderTruck(loader: Entity): DumpTruck | null {
     const w = this.w!;
     for (const e of w.list) {
