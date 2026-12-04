@@ -1,6 +1,7 @@
 // Static site layout: roads, buildings, stations/zones, storage pads and props.
 // Rendering reads this too, but the simulation never depends on rendering.
-import { TILE, MAP, LANE_OFFSET_SITE, LANE_OFFSET_CITY, type Material } from './config.ts';
+import { TILE, MAP, LANE_OFFSET_SITE, LANE_OFFSET_CITY, LOT, type Material } from './config.ts';
+const LOT_Z0 = LOT.z0;
 import type { V2, Rect } from '../core/math.ts';
 
 export const tileCx = (i: number) => MAP.x0 + TILE * i + TILE / 2;
@@ -54,6 +55,12 @@ export const EDGE_PORTS = [
 ];
 /** The site has one gate (one guard house): vehicles in and out, with the pedestrian gate beside it. */
 export const GATE_TILES = [{ i: 31, j: 9, inDir: [0, 1] as [number, number] }];
+/** Half the clear width of the gate opening between its posts (m; posts 0.35 m square at ±4.6 m from its centre line:
+ *  the opening drawn 9.6 m, two site lanes plus room for a long vehicle swinging in from the street; the hoarding in
+ *  src/render/environment.ts). */
+export const GATE_HALF = 4.4;
+/** Half the width of the driveway from the street's kerb across the sidewalk to the gate (m: drawn 10 m wide). */
+export const DRIVEWAY_HALF = 5;
 
 // ---------------------------------------------------------------- Buildings
 export interface BuildingDef {
@@ -440,7 +447,13 @@ export const WORKER_SPAWN: V2[] = [{ x: -10, z: -46.5 }, { x: 40, z: -46.5 }];
 /** Clearance kept round a prop's footprint (like the storage pads' 0.2 m). */
 export const PROP_MARGIN = 0.2;
 /** Rectangles that block ground navigation. mask: 1 workers, 2 vehicles. */
-export interface Blocker { r: Rect; mask: number }
+/** A rect blocked to workers (mask bit 0) and vehicles (bit 1); `pad`: a storage pad (GroundNav.passableBare). */
+export interface Blocker { r: Rect; mask: number; pad?: boolean }
+/** Storage pad `s`'s own footprint (by PAD_SIZE and its yaw), `m` m wider all round. */
+export function padRect(s: { material: Material; x: number; z: number; yaw: number }, m: number): Rect {
+  const [w, d] = PAD_SIZE[s.material], hw = (s.yaw ? d : w) / 2 + m, hd = (s.yaw ? w : d) / 2 + m;
+  return { x0: s.x - hw, z0: s.z - hd, x1: s.x + hw, z1: s.z + hd };
+}
 export function staticBlockers(): Blocker[] {
   const out: Blocker[] = [];
   const B = (x0: number, z0: number, x1: number, z1: number, mask = 3) => out.push({ r: { x0, z0, x1, z1 }, mask });
@@ -448,7 +461,7 @@ export function staticBlockers(): Blocker[] {
   B(41.5, -36.8, 52.5, -30.2);
   B(56, -34, 61, -32); // toilets
   B(-29, -39, -13, -29); // rebar shed
-  for (const p of initialPads()) { const [w, d] = PAD_SIZE[p.material]; const hw = (p.yaw ? d : w) / 2 + 0.2, hd = (p.yaw ? w : d) / 2 + 0.2; B(p.x - hw, p.z - hd, p.x + hw, p.z + hd); }
+  for (const p of initialPads()) out.push({ r: padRect(p, 0.2), mask: 3, pad: true });
   B(31.5, -41.6, 34.8, -39.4); // generator
   B(27.4, -43.5, 30.4, -40.5); // guard house
   B(59.2, -32, 62.5, -22); // canteen
@@ -497,6 +510,34 @@ export const CITY_BLOCKS: CityBlock[] = [
   { x0: -104, z0: 60, x1: -80, z1: 84 }, { x0: -68, z0: 60, x1: 68, z1: 84 }, { x0: 80, z0: 60, x1: 104, z1: 84 },
   ...OUTER_RING,
 ];
+/**
+ * Whether (x, z) is on a street's carriageway (CITY_STREETS_*, ±CITY_STREET_HALF) or on the driveway in from it
+ * across the sidewalk (DRIVEWAY_HALF) and through the gate between its posts (GATE_HALF), to the first row inside the
+ * hoarding: where a
+ * vehicle's body may be as it turns in at the gate or out of it onto the street (the nav grid knows only the lot).
+ */
+export function onStreet(x: number, z: number): boolean {
+  for (const zc of CITY_STREETS_Z) if (Math.abs(z - zc) <= CITY_STREET_HALF && Math.abs(x) <= CITY_EDGE.x) return true;
+  for (const xc of CITY_STREETS_X) if (Math.abs(x - xc) <= CITY_STREET_HALF && Math.abs(z) <= CITY_EDGE.z) return true;
+  for (const g of GATE_TILES) {
+    // (a gate in the lot's south side: in along +z from the street below it)
+    if (g.inDir[1] !== 1) continue;
+    const gx = tileCx(g.i), kerb = Math.max(...CITY_STREETS_Z.filter((c) => c < LOT_Z0)) + CITY_STREET_HALF;
+    if (z >= kerb && z <= LOT_Z0 + 1 && Math.abs(x - gx) <= (z <= LOT_Z0 ? DRIVEWAY_HALF : GATE_HALF)) return true;
+  }
+  return false;
+}
+/**
+ * The gateway at gate `g`: the stretch of street in front of it, kerb to kerb, and the driveway — where a vehicle turning
+ * in at the gate or out of it onto the street sweeps (Vehicle.gateTurn, from three tiles short of the street's corner):
+ * the street's traffic holds back short of it while one turns there (its `gate:i,j:turn` lock), and one only sets off
+ * on its turn with none in it (Vehicle.drive).
+ */
+export function gatewayRect(g: { i: number; j: number; inDir: [number, number] }): Rect | null {
+  if (g.inDir[1] !== 1) return null;
+  const gx = tileCx(g.i), zc = Math.max(...CITY_STREETS_Z.filter((c) => c < LOT_Z0));
+  return { x0: gx - 13, z0: zc - CITY_STREET_HALF - 1, x1: gx + 13, z1: LOT_Z0 };
+}
 /** Whether a block of CITY_BLOCKS is in the outer ring. */
 export const isOuterBlock = (b: CityBlock) => OUTER_RING.includes(b);
 

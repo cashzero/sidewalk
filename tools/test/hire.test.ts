@@ -16,17 +16,19 @@ const WN = EDGE_PORTS.find((p) => p.id === 'WN')!;
 /** Step the world, recording any per-step jump of a watched vehicle, and where each one disappeared. */
 function watch(w: World, ids: Set<number>, steps: number, until?: () => boolean) {
   const jumps: string[] = [], gone = new Map<number, { x: number; z: number; out: number }>();
-  const last = new Map<number, { x: number; z: number }>();
+  const last = new Map<number, { x: number; z: number; seen: boolean }>();
   const moved = new Map<number, number>(); // id -> step at which it first moved while still deployed
   for (let s = 0; s < steps; s++) {
-    for (const id of ids) { const e = w.ent(id) as Vehicle | undefined; if (e && !e.removed) last.set(id, { x: e.x, z: e.z }); }
+    for (const id of ids) { const e = w.ent(id) as Vehicle | undefined; if (e && !e.removed) last.set(id, { x: e.x, z: e.z, seen: e.active }); }
     w.step();
     for (const id of ids) {
       const e = w.ent(id) as Vehicle | undefined, p = last.get(id);
       if (!p) continue;
       if (!e || e.removed) { if (!gone.has(id)) gone.set(id, { ...p, out: 0 }); continue; }
       const d = Math.hypot(e.x - p.x, e.z - p.z);
-      if (d > Math.max(e.maxV, 8) * SIM_DT * 1.6 + 0.05) jumps.push(`${e.name} jumped ${d.toFixed(2)} m at ${w.clock.day}d ${w.clock.minOfDay | 0}min (${e.state})`);
+      // (not one back from off the map, out of sight there: a truck from tipping off site comes in at the port where it
+      // left, on the lane in — DumpTruck.onAssign)
+      if (p.seen && d > Math.max(e.maxV, 8) * SIM_DT * 1.6 + 0.05) jumps.push(`${e.name} jumped ${d.toFixed(2)} m at ${w.clock.day}d ${w.clock.minOfDay | 0}min (${e.state})`);
       const out = (e as PumpTruck | MobileCrane).out ?? 0;
       if (e.leaving && out > 0 && d > 0.01 && !moved.has(id)) moved.set(id, s);
     }

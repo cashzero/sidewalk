@@ -363,7 +363,7 @@ export class World {
       if (s.kind === 'stage' || !s.material) continue;
       const [pw, pd] = PAD_SIZE[s.material as Material];
       const hw = (s.yaw ? pd : pw) / 2 + 0.2, hd = (s.yaw ? pw : pd) / 2 + 0.2;
-      this.nav.addBlocker({ r: { x0: s.x - hw, z0: s.z - hd, x1: s.x + hw, z1: s.z + hd }, mask: 3 }, false);
+      this.nav.addBlocker({ r: { x0: s.x - hw, z0: s.z - hd, x1: s.x + hw, z1: s.z + hd }, mask: 3, pad: true }, false);
     }
     this.nav.recomputeAll();
     this.nav.setRoadCells((x, z) => this.isRoadAt(x, z));
@@ -449,7 +449,7 @@ export class World {
     this.inv.pay(this.gm, cost, 'storage', `${MATERIAL_LABEL[m]}堆置區`);
     const id = 'pad' + (Object.keys(this.inv.stores).length + 100);
     this.inv.addPad({ id, material: m, x, z, yaw: 0, cap: m === 'rebar' ? 6 : m === 'blocks' ? 8 : m === 'formwork' ? 5 : 5, kind: 'yard' });
-    this.nav.addBlocker({ r, mask: 3 });
+    this.nav.addBlocker({ r, mask: 3, pad: true });
     this.log(`新增${MATERIAL_LABEL[m]}堆置區`, 'order', { x, z });
     return true;
   }

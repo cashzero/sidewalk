@@ -1,0 +1,112 @@
+// Turning at a vehicle's own turning radius, planned on the way (docs/TRAFFIC.md, pose planning): in at the gate off
+// the street and out onto it, the forklift squaring up to the stacks in the material yard, the roller onto its lanes.
+//   node --experimental-strip-types --no-warnings --test tools/test/turning.test.ts
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { newGame, run, fmt } from './kit.ts';
+import { YARD_RECT, GATE_TILES, gatewayRect } from '../../src/sim/layout.ts';
+import type { World } from '../../src/sim/world.ts';
+import type { Vehicle } from '../../src/sim/vehicle.ts';
+import type { Rect } from '../../src/core/math.ts';
+
+const inside = (r: Rect, x: number, z: number, m = 0) => x >= r.x0 - m && x <= r.x1 + m && z >= r.z0 - m && z <= r.z1 + m;
+/** Per vehicle: the heading it has turned through over the last 3 m driven, beyond what its turning radius allows
+ *  there (a turn on the spot is all of it). */
+class Sharp {
+  private st = new Map<number, { x: number; z: number; yaw: number; s: number; acc: number; hist: { s: number; acc: number }[] }>();
+  /** The worst excess (rad) at vehicle `v` now, its manoeuvres planned at radius `r`. */
+  step(v: Vehicle, r: number): number {
+    const p = this.st.get(v.id);
+    if (!p) { this.st.set(v.id, { x: v.x, z: v.z, yaw: v.yaw, s: 0, acc: 0, hist: [] }); return 0; }
+    const d = Math.hypot(v.x - p.x, v.z - p.z);
+    p.s += d; p.acc += Math.atan2(Math.sin(v.yaw - p.yaw), Math.cos(v.yaw - p.yaw));
+    p.hist.push({ s: p.s, acc: p.acc });
+    while (p.hist.length > 2 && p.s - p.hist[1].s > 3) p.hist.shift();
+    let worst = 0;
+    for (const q of p.hist) worst = Math.max(worst, Math.abs(p.acc - q.acc) - (p.s - q.s) / r);
+    p.x = v.x; p.z = v.z; p.yaw = v.yaw;
+    return worst;
+  }
+  reset(v: Vehicle) { const p = this.st.get(v.id); if (p) p.hist = [{ s: p.s, acc: p.acc }]; }
+}
+const vehicles = (w: World, kinds: string[]) => w.list.filter((e) => kinds.includes(e.kind) && !e.removed) as Vehicle[];
+
+test('gate: trucks turn in off the street and out onto it at their turning radius, one at a time, the street traffic holding back', () => {
+  const w = newGame();
+  const g = GATE_TILES[0], box = gatewayRect(g)!;
+  const sharp = new Sharp();
+  const tight: string[] = [], crowded: string[] = [], forced: string[] = [];
+  const ghost = new Map<number, number>();
+  const passed = new Set<string>();
+  const side = new Map<number, number>();
+  const r = run(w, 4, {
+    until: (ww) => {
+      const vs = vehicles(ww, ['dumpTruck', 'mixer', 'flatbed', 'pump']);
+      let turning = 0;
+      for (const v of vs) {
+        const worst = sharp.step(v, v.poseR());
+        const there = inside(box, v.x, v.z) || (Math.abs(v.x - 22) < 6 && v.z < -36 && v.z > box.z0);
+        if (there && worst > 12 / 57.3) { tight.push(`${v.name} at (${v.x.toFixed(1)}, ${v.z.toFixed(1)}) ${(worst * 57.3).toFixed(0)}° too sharp`); sharp.reset(v); }
+        if (v.held.includes(`gate:${g.i},${g.j}:turn`)) turning++;
+        // (stuck nose to nose there, one let through the other at last: Vehicle.drive's ghostT)
+        if (there && v.ghostT > 3.3 && !((ghost.get(v.id) ?? 0) > 0)) forced.push(`${v.name} at (${v.x.toFixed(1)}, ${v.z.toFixed(1)})`);
+        ghost.set(v.id, v.ghostT);
+        // (through the gate line, either way)
+        const s = Math.sign(v.z - (-44));
+        if (Math.abs(v.x - 22) < 6 && side.has(v.id) && side.get(v.id) !== s) passed.add(`${v.id}@${Math.floor(ww.gm)}`);
+        side.set(v.id, s);
+      }
+      if (turning > 1) crowded.push(`${turning} vehicles turning at the gate at once`);
+      return false;
+    },
+  });
+  assert.deepEqual(r.violations, [], fmt(r));
+  assert.ok(passed.size >= 20, `vehicles through the gate: ${passed.size}`);
+  assert.equal(w.stats.n('gateTurnMiss'), 0, 'a turn in or out at the gate fell back to the lane points');
+  assert.deepEqual(tight.slice(0, 10), [], 'a vehicle turned sharper than it steers at the gate');
+  assert.deepEqual(crowded.slice(0, 3), [], 'two vehicles turned in the gateway at once');
+  assert.deepEqual(forced.slice(0, 5), [], 'a vehicle forced its way through another in the gateway');
+});
+
+test('forklift: comes to stand square in front of a stack lined up, not turned round to it on the spot; the roller turns onto its lanes', () => {
+  const w = newGame();
+  const sharp = new Sharp();
+  const approaches: number[] = [];
+  const spin = new Map<number, { ph: string; deg: number; x: number; z: number; yaw: number }>();
+  const rollerTight: string[] = [];
+  let rollerTurned = 0;
+  // (watched every step: run() looks in once a second, and a forklift turns through a right angle in that)
+  const step = w.step.bind(w);
+  w.step = () => {
+    step();
+    for (const v of vehicles(w, ['forklift']) as (Vehicle & { phase: string })[]) {
+      const p = spin.get(v.id) ?? { ph: '', deg: 0, x: v.x, z: v.z, yaw: v.yaw };
+      // (what it turned on the spot coming up to a stack in the yard, from setting off for it to going in under it:
+      // each step, its heading's change beyond what the distance driven allows at its turning radius)
+      const d = Math.hypot(v.x - p.x, v.z - p.z), dy = Math.abs(Math.atan2(Math.sin(v.yaw - p.yaw), Math.cos(v.yaw - p.yaw)));
+      if (v.phase === 'go' || v.phase === 'goDrop') p.deg = 0;
+      if ((v.phase === 'toPick' || v.phase === 'toDrop') && inside(YARD_RECT, v.x, v.z, 3)) p.deg += Math.max(0, dy - d / v.poseR()) * 57.3;
+      p.x = v.x; p.z = v.z; p.yaw = v.yaw;
+      if ((v.phase === 'insert' || v.phase === 'insert2') && p.ph !== v.phase && inside(YARD_RECT, v.x, v.z, 3)) { approaches.push(p.deg); p.deg = 0; }
+      p.ph = v.phase; spin.set(v.id, p);
+    }
+  };
+  const r = run(w, 4, {
+    until: (ww) => {
+      for (const v of vehicles(ww, ['roller'])) {
+        const worst = sharp.step(v, v.poseR());
+        if (worst > 12 / 57.3) { rollerTight.push(`${v.name} at (${v.x.toFixed(1)}, ${v.z.toFixed(1)}) ${(worst * 57.3).toFixed(0)}° too sharp`); sharp.reset(v); }
+        rollerTurned += Math.abs(v.steer) > 0.05 ? 1 : 0;
+      }
+      return false;
+    },
+  });
+  assert.deepEqual(r.violations, [], fmt(r));
+  assert.ok(approaches.length >= 10, `forklift picks and drops in the yard: ${approaches.length}`);
+  // (lined up on the way, what it turns beyond its turning radius is only the odd degree of following its planned way;
+  // one that got there the plain way turns a right angle or so on the spot)
+  const square = approaches.filter((d) => d < 12).length;
+  assert.ok(square >= approaches.length * 0.85, `came up square to the stack (under 12° turned on the spot): ${square} of ${approaches.length} — ${approaches.map((d) => d.toFixed(0)).join(' ')}`);
+  assert.ok(rollerTurned > 0, 'the roller worked its lanes');
+  assert.deepEqual(rollerTight.slice(0, 10), [], 'the roller turned sharper than it steers');
+});

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { M, mat, box, cyl, PAL, TEX, bakeGrime, merge, tint, flattenBaked, showMergeTail } from './kit.ts';
 import { facadeGeometry, facadeMaterial } from './facade.ts';
 import { CityBuilder } from './city.ts';
-import { CITY_BLOCKS, CITY_EDGE, CITY_PLAN, CITY_STREETS_X, CITY_STREETS_Z, CITY_STREET_HALF, PROPS, GATE_TILES, tileCx, tileCz, type PropDef } from '../sim/layout.ts';
+import { CITY_BLOCKS, CITY_EDGE, CITY_PLAN, CITY_STREETS_X, CITY_STREETS_Z, CITY_STREET_HALF, PROPS, GATE_TILES, DRIVEWAY_HALF, tileCx, tileCz, type PropDef } from '../sim/layout.ts';
 import { LOT } from '../sim/config.ts';
 import { hash2, Rng } from '../core/rng.ts';
 import { soldierPileTop } from '../sim/pileRigGeometry.ts';
@@ -100,7 +100,7 @@ export class Environment {
     for (const gt of GATE_TILES) {
       const x = tileCx(gt.i), z = tileCz(gt.j);
       const horiz = gt.inDir[0] !== 0;
-      const geo = new THREE.PlaneGeometry(horiz ? 12 : 10, horiz ? 10 : 12); geo.rotateX(-Math.PI / 2);
+      const geo = new THREE.PlaneGeometry(horiz ? 12 : DRIVEWAY_HALF * 2, horiz ? DRIVEWAY_HALF * 2 : 12); geo.rotateX(-Math.PI / 2);
       const m = new THREE.Mesh(geo, asphalt); m.position.set(horiz ? x + 2 : x, 0.02, horiz ? z : z - 2); m.receiveShadow = true; g.add(m);
     }
     this.markings();

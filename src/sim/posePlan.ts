@@ -9,7 +9,7 @@
  * PoseRig, so the loader and the dump trucks plan the same way.
  */
 import type { World } from './world.ts';
-import { V_FREE, keepRight, type Chunk } from './vehicle.ts';
+import { V_FREE, V_REV, keepRight, vehicleMask, type Chunk, type Vehicle } from './vehicle.ts';
 import { maneuver, maneuverLegs, searchManeuver, type Maneuver } from './maneuver.ts';
 import type { Pose } from './reedsShepp.ts';
 import { angleDiff, clamp, type Rect } from '../core/math.ts';
@@ -59,6 +59,56 @@ export interface PoseOpts {
 export interface PosePlan { legs: Chunk[]; goal: Pose; exact: boolean }
 
 const inRect = (r: Rect, x: number, z: number) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1;
+
+/** A vehicle's body is checked at points this far apart along it (m): within a nav cell. */
+const BODY_STEP = 1.0;
+/** A wheeled vehicle's manoeuvres are driven forwards at no more than this (m/s; a little under V_FREE: driving one is
+ *  not coming off the site onto a road, see Vehicle.drive's `merging`), backing at V_REV. */
+export const MAN_V = 3.0;
+/** How many poses a wheeled vehicle's manoeuvre search may look at (maneuver.ts, searchManeuver). */
+const BODY_SEARCH = 1500;
+
+/**
+ * Whether a wheeled vehicle (`v`: its size) may stand at a pose, for its manoeuvres: its whole body (its outline and
+ * centre line, every BODY_STEP or so) on ground fit to drive on (Nav.passableRaw for its nav class: a cut face, a pit
+ * edge, a prop or a fence is not; no further margin, the outline being its body), its centre line clear of the vehicles in `mask`
+ * (Nav.bodyMask, with a passing vehicle's margin), off the roads unless `road`; and wherever `extra` says of each point
+ * of it (the dump truck's: clear of the excavator loading it). `also`: ground beyond the nav grid it may drive on too
+ * (the street's carriageway, turning in at the gate).
+ */
+export function bodyFits(w: World, v: { halfL: number; halfW: number; rearExtent(): number; navCls?: 0 | 1 | 2 }, extra?: (x: number, z: number) => boolean, also?: (x: number, z: number) => boolean) {
+  const cls = v.navCls ?? 1, rear = v.rearExtent() - 0.2, front = v.halfL - 0.2, n = Math.max(1, Math.ceil((rear + front) / BODY_STEP));
+  const along = Array.from({ length: n + 1 }, (_, k) => -rear + ((rear + front) * k) / n);
+  const across = [0, -(v.halfW - 0.1), v.halfW - 0.1];
+  return (mask: Uint8Array, road: boolean) => (p: Pose) => {
+    const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+    for (const s of along) for (const q of across) {
+      const x = p.x + fx * s + fz * q, z = p.z + fz * s - fx * q;
+      if (!(w.nav.passableRaw(x, z, cls) || (also && also(x, z))) || (!road && w.isRoadAt(x, z))) return false;
+      if (q === 0 && w.nav.masked(mask, x, z)) return false;
+      if (extra && !extra(x, z)) return false;
+    }
+    return true;
+  };
+}
+/** How wheeled vehicle `v` turns in at the gate off the street or out onto it (Vehicle.addRoad): at its turning
+ *  radius, forwards, its body on the street's carriageway or the driveway (`street`, layout.ts onStreet) or ground in
+ *  the lot it can drive; not round other vehicles (the street's traffic holds back for it, Vehicle.drive). */
+export function streetRig(w: World, v: Vehicle, street: (x: number, z: number) => boolean): PoseRig {
+  const f = bodyFits(w, v, undefined, street), bare = w.nav.bodyMask([], v.halfW);
+  return { ...bodyRig(w, v, true), veh: bare, fits: (m, road) => f(m, road) };
+}
+/** How wheeled vehicle `v` plans its manoeuvres: at its turning radius (Vehicle.poseR), round the vehicles standing still
+ *  nearby (none `ahead`: planned before its way is clear, Chunk.ahead), its body on ground it can drive (bodyFits, with
+ *  `extra`); no work areas. */
+export function bodyRig(w: World, v: Vehicle, ahead: boolean, extra?: (x: number, z: number) => boolean, except = 0): PoseRig {
+  const veh = (ahead ? undefined : vehicleMask(w, v, true, 40, except)) ?? w.nav.bodyMask([], v.halfW);
+  const f = bodyFits(w, v, extra);
+  return {
+    r: v.poseR(), veh, work: [], back: false, backOut: 0, straightBack: [], vFwd: Math.min(MAN_V, v.maxV * 0.9), vRev: Math.min(V_REV, v.maxV * 0.6),
+    expand: BODY_SEARCH, fits: (m, road) => f(m, road),
+  };
+}
 
 /** The manoeuvre as legs to drive along exactly (Chunk.yaw). */
 export function legsOf(m: Maneuver, rig: PoseRig): Chunk[] {

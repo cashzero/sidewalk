@@ -2,7 +2,9 @@ import type { BedPart } from '../craneWorks.ts';
 import type { World } from '../world.ts';
 import type { Task } from '../tasks.ts';
 import { Vehicle } from '../vehicle.ts';
-import { angleDiff, approach, clamp } from '../../core/math.ts';
+import { bodyFits, bodyRig, type PoseRig } from '../posePlan.ts';
+import { padRect } from '../layout.ts';
+import { angleDiff, approach, clamp, inRect } from '../../core/math.ts';
 import type { Material } from '../config.ts';
 import { MAT_CODE } from './cranes.ts';
 import type { Store } from '../inventory.ts';
@@ -108,6 +110,8 @@ export class PumpTruck extends Vehicle {
     this.kind = 'pump'; this.halfL = 5.2; this.halfW = 1.25; this.maxV = 7; this.turnR = 8; this.wheelR = 0.55; this.wheelBase = 5.5;
     this.j = [0, 0, 0, Math.PI, ...FOLD, 0, 0, 0, -1e9, 0];
   }
+  /** Its manoeuvres are planned at its own turning radius (src/sim/posePlan.ts). */
+  override poseR(): number { return this.turnR; }
   override rearExtent(): number {
     // Reserve the projecting folding knuckle while the carrier drives or is parked for travel.
     return this.out < 0.03 ? PUMP_FOLDED_REAR : this.halfL;
@@ -401,6 +405,8 @@ export class Mixer extends Vehicle {
     this.kind = 'mixer'; this.halfL = 4.4; this.halfW = 1.25; this.maxV = 7.5; this.turnR = 7.5; this.wheelR = 0.55; this.wheelBase = 4.8;
     this.j = [0, 0, 0, 0, 0, 0];
   }
+  /** Its manoeuvres are planned at its own turning radius (src/sim/posePlan.ts). */
+  override poseR(): number { return this.turnR; }
   override available() { return false; }
   override update(w: World, dt: number) {
     this.stateT += dt;
@@ -463,6 +469,8 @@ export class Flatbed extends Vehicle {
     this.kind = 'flatbed'; this.halfL = 5.0; this.halfW = 1.25; this.maxV = 7.5; this.turnR = 8; this.wheelR = 0.5; this.wheelBase = 5.4;
     this.j = [0, 0, 0, 0, 0, 0];
   }
+  /** Its manoeuvres are planned at its own turning radius (src/sim/posePlan.ts). */
+  override poseR(): number { return this.turnR; }
   override available() { return false; }
   restoreUnloadingGate() {
     this.gate = !this.tanker && this.phase === 'unloading' ? 1 : 0;
@@ -525,8 +533,24 @@ export class Forklift extends Vehicle {
     this.j = [0, 0, 0.15, 0, 0, 0];
   }
   canTake(_w: World, t: Task) { return t.type === 'unload' || t.type === 'transfer'; }
-  onAssign(_w: World, t: Task) { this.phase = 'go'; t.state = 'assigned'; }
+  onAssign(_w: World, t: Task) { this.phase = 'go'; this.poseTries = 0; t.state = 'assigned'; }
   override available(w: World) { return this.active && this.taskId === 0 && w.isWorkTime(); }
+  /** Its manoeuvres are planned at a forklift's tight turning radius (src/sim/posePlan.ts): it comes to stand square in
+   *  front of a load lined up, never turning on the spot there. */
+  override poseR(): number { return FORK_R; }
+  protected override poseSearch(): boolean { return true; }
+  /** Round the vehicles standing about, but for the truck it unloads (it works right beside it); the storage pads by
+   *  their own footprints and a hand's breadth (it works square up to them, between rows of them a few metres apart),
+   *  not by the nav's metre cells round them. */
+  protected override poseRig(w: World, ahead: boolean): PoseRig {
+    const pads = Object.values(w.inv.stores).filter((s) => s.kind !== 'stage' && s.material).map((s) => padRect({ ...s, material: s.material as Material }, 0.1));
+    // (and round the people standing about on the ground: its tight turns at the yard's ends swing out over where the
+    // labourers wait — it plans round them rather than through them, they stepping aside only off its heading)
+    const people = w.workers().filter((p) => p.onSite && p.mode === 'g' && p.speed < 0.05 && p.y < 1).map((p) => [p.x, p.z]);
+    const clear = (x: number, z: number) => !people.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 0.75 * 0.75);
+    const f = bodyFits(w, this, ahead ? undefined : clear, (x, z) => w.nav.passableBare(x, z, 1) && !pads.some((r) => inRect(r, x, z)));
+    return { ...bodyRig(w, this, ahead, undefined, this.ignoreId), fits: (m, road) => f(m, road) };
+  }
   /**
    * Where the forks must go for the next pick from / place onto `end` (src/sim/cargo.ts layout): the fork-centre
    * point (x, z), the unit bottom height (world y), the side the forklift works from (unit vector dir, pointing
@@ -619,9 +643,19 @@ export class Forklift extends Vehicle {
         if (!p) { if (this.loadUnits) { this.wait = 'route'; return false; } w.tasks.cancel(w, t); return false; }
         // never yield to the truck being unloaded (we work right next to it), for the whole round trip
         if (p.ignore) this.ignoreId = p.ignore;
-        // plan to open ground a little further out; the last stretch is a straight creep (see toPick)
-        const a = this.standOff(p, p.gap);
-        if (!this.plan(w, { zone: p.zone, target: a })) { this.wait = 'route'; return false; }
+        // plan to open ground a little further out, facing the load (lined up on the way: Vehicle.poseLeg) — as far
+        // back along its line as all of it fits there (its forks clear of the margin kept round the stack); the last
+        // stretch is a straight creep (see toPick)
+        const yaw = Math.atan2(-p.dx, -p.dz), fit = this.poseRig(w, true), ok = fit.fits(fit.veh, false, 'full', true);
+        let e = 0;
+        while (e < 3 && !ok({ ...this.standOff(p, p.gap + e), yaw })) e += 0.25;
+        const a = this.standOff(p, p.gap + (e < 3 ? e : 0));
+        if (!this.plan(w, { zone: p.zone, target: { ...a, yaw } })) {
+          // (lining up again from right in front of the stacks, with no way found — its forks just out of one, still
+          // in the margin kept round it: the odd short shuffle across to the next, see toPick)
+          if (this.poseTries > 0 && this.arrived) { this.poseTries = 3; this.wait = ''; this.phase = this.phase === 'go' ? 'toPick' : 'toDrop'; return false; }
+          this.wait = 'route'; return false;
+        }
         this.wait = '';
         this.phase = this.phase === 'go' ? 'toPick' : 'toDrop';
         if (this.phase === 'toPick') t.state = 'travelling';
@@ -636,6 +670,12 @@ export class Forklift extends Vehicle {
         const a = this.standOff(p, p.gap);
         const off = Math.hypot(a.x - this.x, a.z - this.z);
         if (off > 0.55) {
+          // off its line to it (the stack's slot moved on, or it was brought up short): lined up on the way there
+          // again (go: Vehicle.poseLeg), not turned round to it on the spot — but for the odd one with no way found
+          const ly = Math.atan2(-p.dx, -p.dz), lat = Math.abs((this.x - a.x) * Math.cos(ly) - (this.z - a.z) * Math.sin(ly));
+          if ((lat > 0.1 || Math.abs(angleDiff(this.yaw, ly)) > 0.05) && this.poseTries < 3) {
+            this.poseTries++; this.phase = this.phase === 'toPick' ? 'go' : 'goDrop'; return true;
+          }
           if (off > 12 || this.alignTries > 5) { this.alignTries = 0; this.phase = this.phase === 'toPick' ? 'go' : 'goDrop'; return true; }
           const dir = Math.atan2(a.x - this.x, a.z - this.z);
           const back = Math.cos(angleDiff(this.yaw, dir)) < -0.15;
@@ -652,11 +692,12 @@ export class Forklift extends Vehicle {
           this.straight(a.x, a.z, back);
           return true;
         }
-        if (off > 0.02) {
+        // (come in lined up: square in front of it, only a few centimetres off — no creeping round to it on the spot)
+        if (off > 0.02 && !(off < 0.12 && Math.abs(angleDiff(this.yaw, Math.atan2(-p.dx, -p.dz))) < 0.05)) {
           this.creepTo(w, a.x, a.z, dt, 0.65);
           return true;
         }
-        this.alignTries = 0;
+        this.alignTries = 0; this.poseTries = 0;
         // square up to the load and set the forks to its height (a little above it when placing), then go in
         const yaw = Math.atan2(-p.dx, -p.dz);
         const error = angleDiff(this.yaw, yaw);
@@ -774,7 +815,7 @@ export class Forklift extends Vehicle {
     }
     return false;
   }
-  liftTo = 0; alignTries = 0;
+  liftTo = 0; alignTries = 0; poseTries = 0;
   /** Reverse straight out to the stand-off point. */
   private backOut(w: World, end: { type: 'store' | 'truck'; id: string | number }) {
     void w; void end;
@@ -785,6 +826,11 @@ export class Forklift extends Vehicle {
 
 /** Gap between the fork tips and the load when squaring up before going in. */
 const APPROACH_GAP = 1.5;
+/** A forklift's turning radius, at its centre (m), its manoeuvres planned at this (src/sim/posePlan.ts): it steers
+ *  its rear wheels, its drive axle only a hand's breadth ahead of its centre (forkliftAsset.ts), and at full lock it
+ *  turns about a point beside that axle, its tail swinging round — about 0.4 m at its centre; a little wider here
+ *  (wide enough to swing round in one go from beside a truck into an aisle between the stacks). */
+const FORK_R = 0.8;
 /** Height of a carried load's bottom above the fork height value (mast base + fork thickness). */
 
 // ===================================================================== City car (ambient traffic)

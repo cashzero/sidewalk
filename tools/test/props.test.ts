@@ -28,8 +28,9 @@ function segDist(r: Rect, a: V2, b: V2): number {
   }
   return d;
 }
-/** The gate's wheel wash frames and the jersey barriers beside it: trucks turning in off the street cut across the
- *  gate corner with their front (docs/TRAFFIC.md, 大門轉彎切角) — the gate's geometry, not where these stand. */
+/** The gate's wheel wash frames and the jersey barriers beside it: they stand by the road through the gate, as a
+ *  wheel wash must (not kept off the road tiles). Vehicles turning in and out at the gate keep clear of them (planned
+ *  turns, docs/TRAFFIC.md 轉彎規劃; T15). */
 const GATE_PROPS = new Set(['wheelWash', 'jersey']);
 
 test('props: every solid prop is a nav blocker for people and vehicles', () => {
@@ -65,7 +66,7 @@ test('props: none stands on a road or in a way into or out of a bay or work area
 for (const [scene, make] of [['demo site, B raft pour day', () => newGame()], ['empty lot, site prep and digging', () => greenfield()]] as const)
 test(`props: no vehicle drives through one and nobody walks through one (${scene})`, () => {
   const w = make();
-  const props = solid.filter((p) => !GATE_PROPS.has(p.type)).map((p) => ({ p, rs: propFootprint(p) }));
+  const props = solid.map((p) => ({ p, rs: propFootprint(p) }));
   const inside = (x: number, z: number, m = 0) => props.find((q) => q.rs.some((r) => x > r.x0 - m && x < r.x1 + m && z > r.z0 - m && z < r.z1 + m));
   const hits = new Map<string, string>();
   for (let k = 0; k < 6 * STEPS_PER_HOUR; k++) {

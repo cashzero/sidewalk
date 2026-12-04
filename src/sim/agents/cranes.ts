@@ -396,6 +396,8 @@ export class MobileCrane extends Vehicle {
     this.kind = 'mobileCrane'; this.halfL = 6; this.halfW = 1.3; this.maxV = 5; this.turnR = 9; this.wheelR = 0.6; this.wheelBase = 7;
     this.j = [0, 0, 0, 0, 0.15, 11, 3, 0, 0, 0, 0, 0, 0];
   }
+  /** Its manoeuvres are planned at its own turning radius (src/sim/posePlan.ts). */
+  override poseR(): number { return this.turnR; }
   private swivelTo(dt: number, yaw: number): boolean {
     const e = angleDiff(this.loadYaw, yaw);
     this.loadYaw = wrapAngle(this.loadYaw + clamp(e, -SWIVEL_V * dt, SWIVEL_V * dt));

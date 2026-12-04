@@ -53,6 +53,6 @@ export function lockLabel(key: string, nameOf: (id: number) => string | undefine
   if (k === 'slot') return `裝載位（${nameOf(Number(v)) ?? v}）`;
   if (k === 'lane') return `單車通道 ${v}`;
   if (k === 'ramp') return `坡道 ${v}`;
-  if (k === 'gate') return '大門門禁';
+  if (k === 'gate') return key.endsWith(':turn') ? '大門轉彎（一次一台）' : '大門門禁';
   return key;
 }

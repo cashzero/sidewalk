@@ -294,6 +294,8 @@ test('parking bays: the cone rows marking them stay clear of trucks and pumps dr
     const out = (v: Vehicle, to: string) => {
       assert.ok(to === 'gate' ? v.plan(w, { port: 'WN' }) : v.plan(w, { zone: to }), `${v.name}: no way from ${bay} to ${to}`);
       drive(v, `${v.name} out of ${bay} to ${to}`, away(v));
+      // (no longer driven here: what it holds on its way on — the turn out at the gate — let go, as it would further on)
+      w.locks.dequeueAll(v.id); for (const h of [...v.held]) v.releaseLock(w, h);
     };
     for (const to of ['gate', 'pitB', 'stockpile']) { out(occ, to); into(occ, 'EN'); }
     out(occ, 'gate');

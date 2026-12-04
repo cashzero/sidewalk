@@ -3,7 +3,7 @@
 import { ROAD_W, ROAD_H, LOT } from './config.ts';
 import type { V2 } from '../core/math.ts';
 import { Terrain, TW } from './terrain.ts';
-import { tileCx, tileCz, laneOffsetFor, type RoadKind, type Blocker } from './layout.ts';
+import { tileCx, tileCz, laneOffsetFor, GATE_TILES, GATE_HALF, DRIVEWAY_HALF, type RoadKind, type Blocker } from './layout.ts';
 
 export const NAV = { x0: LOT.x0, z0: LOT.z0 - 4, x1: LOT.x1, z1: LOT.z1 };
 export const NW = NAV.x1 - NAV.x0, NH = NAV.z1 - NAV.z0;
@@ -46,6 +46,8 @@ class Heap {
 
 export class GroundNav {
   stat = new Uint8Array(NW * NH);     // bit0 worker block, bit1 vehicle block
+  /** `stat` but for the storage pads (Blocker.pad): see passableBare. */
+  private hard = new Uint8Array(NW * NH);
   road = new Uint8Array(NW * NH);     // 1 if road tile under cell
   pass: Uint8Array[] = [new Uint8Array(NW * NH), new Uint8Array(NW * NH), new Uint8Array(NW * NH)];
   private raw: Uint8Array[] = [new Uint8Array(NW * NH), new Uint8Array(NW * NH), new Uint8Array(NW * NH)];
@@ -66,18 +68,22 @@ export class GroundNav {
 
   buildStatic(blockers: Blocker[]) {
     this.stat.fill(0);
-    // perimeter fence (north) with gates, at the first lot row
+    this.hard.fill(0);
+    // perimeter fence (north) with gates, at the first lot row: the vehicle gate as wide as its opening between the
+    // posts (GATE_HALF), the pedestrian gate beside it
     const fenceRow = LOT.z0 - NAV.z0; // cell row whose z is [-44,-43]
+    const gx = tileCx(GATE_TILES[0].i), inGate = (x: number) => Math.abs(x - gx) < GATE_HALF, inDrive = (x: number) => Math.abs(x - gx) < DRIVEWAY_HALF;
     for (let cx = 0; cx < NW; cx++) {
       const x = NAV.x0 + cx + 0.5;
-      const gate = (x > 14 && x < 17.5) || (x > 19.6 && x < 24.4);
+      const gate = (x > 14 && x < 17.5) || inGate(x);
       if (!gate) this.stat[this.ci(cx, fenceRow)] |= 3;
       else if (x < 17.5) this.stat[this.ci(cx, fenceRow)] |= 2; // pedestrian gate blocks vehicles
+      this.hard[this.ci(cx, fenceRow)] = this.stat[this.ci(cx, fenceRow)];
     }
-    // sidewalk is pedestrian only
+    // sidewalk is pedestrian only, but for the driveway in through the gate
     for (let cz = 0; cz < fenceRow; cz++) for (let cx = 0; cx < NW; cx++) {
       const x = NAV.x0 + cx + 0.5;
-      if (!(x > 19.6 && x < 24.4)) this.stat[this.ci(cx, cz)] |= 2;
+      if (!inDrive(x)) { this.stat[this.ci(cx, cz)] |= 2; this.hard[this.ci(cx, cz)] |= 2; }
     }
     for (const b of blockers) this.addBlocker(b, false);
     this.recomputeAll();
@@ -85,13 +91,13 @@ export class GroundNav {
   addBlocker(b: Blocker, recompute = true) {
     const cx0 = Math.max(0, Math.floor(b.r.x0 - NAV.x0)), cx1 = Math.min(NW - 1, Math.ceil(b.r.x1 - NAV.x0) - 1);
     const cz0 = Math.max(0, Math.floor(b.r.z0 - NAV.z0)), cz1 = Math.min(NH - 1, Math.ceil(b.r.z1 - NAV.z0) - 1);
-    for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) this.stat[this.ci(cx, cz)] |= b.mask;
+    for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) { this.stat[this.ci(cx, cz)] |= b.mask; if (!b.pad) this.hard[this.ci(cx, cz)] |= b.mask; }
     if (recompute) this.recompute(cx0 - 2, cz0 - 2, cx1 + 2, cz1 + 2);
   }
   clearBlocker(b: Blocker) {
     const cx0 = Math.max(0, Math.floor(b.r.x0 - NAV.x0)), cx1 = Math.min(NW - 1, Math.ceil(b.r.x1 - NAV.x0) - 1);
     const cz0 = Math.max(0, Math.floor(b.r.z0 - NAV.z0)), cz1 = Math.min(NH - 1, Math.ceil(b.r.z1 - NAV.z0) - 1);
-    for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) this.stat[this.ci(cx, cz)] &= ~b.mask;
+    for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) { this.stat[this.ci(cx, cz)] &= ~b.mask; if (!b.pad) this.hard[this.ci(cx, cz)] &= ~b.mask; }
     this.recompute(cx0 - 2, cz0 - 2, cx1 + 2, cz1 + 2);
   }
   setRoadCells(isRoad: (x: number, z: number) => boolean) {
@@ -149,6 +155,19 @@ export class GroundNav {
     const [cx, cz] = this.cellOf(x, z);
     if (cx < 0 || cz < 0 || cx >= NW || cz >= NH) return false;
     return this.raw[cls][this.ci(cx, cz)] === 1;
+  }
+  /** Like `passableRaw`, but for the storage pads: the ground under (x, z) is fit to drive on, if not for a pad's
+   *  cells round it (the nav's metre cells take in up to a metre more than the pad and its margin). A machine
+   *  working at the pads checks it against their own footprints instead (Forklift.poseRig). */
+  passableBare(x: number, z: number, cls: NavClass): boolean {
+    const [cx, cz] = this.cellOf(x, z);
+    if (cx < 0 || cz < 0 || cx >= NW || cz >= NH) return false;
+    const i = this.ci(cx, cz);
+    if (this.raw[cls][i]) return true;
+    if (this.hard[i] & (cls === 0 ? 1 : 2)) return false;
+    const tz = cz - (LOT.z0 - NAV.z0), t = this.terrain;
+    const range = tz >= 0 && tz < TW && cx < TW - 1 && tz < 88 ? t.cellRange(cx, tz) : 0;
+    return range < (cls === 0 ? 0.95 : cls === 1 ? 0.5 : 1.0);
   }
   /** Why cell `i` is or is not passable for a class (read-only; for the passability overlay and probes):
    *  0 passable, 1 static blocker (fence, sheds, pads, crane base, stands), 2 ground too uneven (cut faces,

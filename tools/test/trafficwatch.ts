@@ -125,7 +125,7 @@ export class TrafficWatch {
     for (const id of [...this.idle.keys()]) if (!seen.has(id)) this.idle.delete(id);
     // waiting with its body on a road
     for (const v of vs) {
-      const waiting = Math.abs(v.speed) < 0.1 && v.kind !== 'car' && ((v.wait !== '' && v.wait !== 'traffic' && v.wait !== 'gate') || (!v.taskId && v.arrived));
+      const waiting = Math.abs(v.speed) < 0.1 && v.kind !== 'car' && ((v.wait !== '' && v.wait !== 'traffic' && v.wait !== 'gate' && v.wait !== 'gateway') || (!v.taskId && v.arrived));
       if (!waiting || !v.overlapsRoad(w)) { this.wait.delete(v.id); continue; }
       const s = this.wait.get(v.id);
       if (!s) { this.wait.set(v.id, { t: 0, told: false }); continue; }
