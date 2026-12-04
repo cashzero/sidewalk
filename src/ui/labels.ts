@@ -7,6 +7,7 @@ export const WAIT_LABEL: Record<string, string> = {
   loading: '裝載中', unloading: '卸貨中', route: '路線受阻', gate: '門禁檢查', waitPump: '等待泵送', formwork: '模板不足', excavator: '等待挖土機', landing: '等待吊料口吊運完成',
   deckClear: '澆置面清空中：剩料移出後才開始澆置',
   noSoil: '土堆無土可鏟，等候購土進場', standTaken: '作業站位被其他車輛佔用，等它移開', lagging: '擋土橫板還沒裝到開挖深度，等候普工安裝',
+  stockFull: '堆置區坡腳沒有卸土位，等裝載機鏟走或推土機推上堆',
   goRound: '場外繞行：在路上排隊時擋到要通過的車，先開出工地繞一圈，回來再排',
   // tower crane works (docs/TOWER_CRANE.md): the crane's own waits and why lifts are not dispatched to it
   craneParts: '等候塔吊零件運到', craneCrew: '等候塔吊安裝隊', craneBreak: '安裝隊休息中', craneOp: '塔吊作業停吊',

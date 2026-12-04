@@ -403,7 +403,10 @@ export class DumpTruck extends Vehicle {
         if (this.drive(w, dt) && this.offsite) { this.offT = 55; this.phase = 'buying'; w.inv.pay(w.gm, SOIL_FEE, 'soil'); this.setState('offsite'); }
         break;
       case 'deliver':
-        // bought: off site until the stockpile face is free for it (one truck tipping, or the loader, at a time)
+        // bought: off site until there is somewhere at the pile to tip (a stand clear of its toe: the loader scoops
+        // the toe away, the bulldozer pushes it up) and the face is free for it (one truck tipping, or the loader,
+        // at a time); never tipped where the pile already stands
+        if (!w.earth.dumpStand(w)) { this.wait = 'stockFull'; return; }
         if (!takeStockFace(w, this)) { this.wait = 'queue'; return; }
         if (!this.toStockpile(w)) { this.wait = 'route'; return; }
         t.d.dumpTo = 'stockpile'; this.phase = 'toDump'; t.state = 'completing'; this.setState('hauling');

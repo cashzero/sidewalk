@@ -884,13 +884,16 @@ export class Earthworks {
         if (!w.tasks.countBy((t) => t.type === 'backfill' && t.b === b.id)) {
           w.tasks.add(w, { type: 'backfill', prio: 4 + (pit.shallow ? 0.5 : 0), kinds: ['loader'], x: 50, z: 22, zone: '', b: b.id, label: `${b.id}棟回填`, d: { b: b.id } });
         }
-        // what the stockpile cannot cover is bought in, a truckload at a time (two on the way at most); soil the
-        // loader cannot get at (a film too thin for a bucket) covers nothing, however much it adds up to
+        // what the stockpile cannot cover is bought in, a truckload at a time (two on the way at most), and no more
+        // than the pile has room for (stockCap): a basement short of hundreds of m³ gets its soil as the loader
+        // takes it away, not all at once onto a pile already full; soil the loader cannot get at (a film too thin
+        // for a bucket) covers nothing, however much it adds up to
         const stock = this.stockVolume(w);
         const reach = stock > 0.5 && this.scoopPoint(w) ? stock : 0;
         wp.block = reach > 0 ? '' : 'noSoil';
         const coming = w.tasks.countBy((t) => t.type === 'haul' && t.d.src === 'import');
-        if (coming < 2 && def - reach - coming * TRUCK_SOIL_CAP > (pit.shallow ? 1 : 4)) {
+        const room = this.stockCap - stock - coming * TRUCK_SOIL_CAP;
+        if (coming < 2 && room >= TRUCK_SOIL_CAP && def - reach - coming * TRUCK_SOIL_CAP > (pit.shallow ? 1 : 4)) {
           w.tasks.add(w, { type: 'haul', prio: 3, kinds: ['dumpTruck'], x: 56, z: 19, zone: '', b: b.id, label: '回填購土', d: { src: 'import', b: b.id } });
         }
       }

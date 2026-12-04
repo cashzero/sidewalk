@@ -7,6 +7,7 @@ import { ZONES, EDGE_PORTS, PROPS, zoneById } from '../../src/sim/layout.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
 import { PumpTruck } from '../../src/sim/agents/trucks.ts';
 import { DumpTruck } from '../../src/sim/agents/earthmovers.ts';
+import { PILE_H } from '../../src/sim/earthworks.ts';
 import type { World } from '../../src/sim/world.ts';
 import type { Vehicle } from '../../src/sim/vehicle.ts';
 
@@ -96,7 +97,7 @@ test('keeping backfill soil: the stockpile takes loads only up to what the backf
   assert.ok(w.earth.stockVolume(w) <= reserve + 13, `stockpile ${w.earth.stockVolume(w).toFixed(0)} m³ vs reserve ${reserve.toFixed(0)} m³`);
 });
 
-test('backfill short of soil: trucks bring soil in, tip it on the stockpile, the loader fills the pit', () => {
+test('backfill short of soil: trucks bring soil in, tip it on the stockpile as it has room, the loader fills the pit', () => {
   const w = newGame();
   const pit = w.earth.pits.C;
   pit.predig(w, 1); pit.done = true;
@@ -107,8 +108,23 @@ test('backfill short of soil: trucks bring soil in, tip it on the stockpile, the
   assert.equal(w.findWP('C', 'backfill')!.state, 'active', 'backfill under way');
   const d0 = w.earth.backfillDeficit(w, 'C'), s0 = w.earth.stockVolume(w);
   assert.ok(d0 > s0 + 200, `backfill needs ${d0.toFixed(0)} m³, stockpile holds ${s0.toFixed(0)} m³`);
-  const r = run(w, 12);
+  // the pile all the while: how much, and how high anywhere in the stockpile area
+  const sr = w.earth.stockRect;
+  let most = 0, tallest = 0, tallAt = '';
+  const watch = (ww: World) => {
+    most = Math.max(most, ww.earth.stockVolume(ww));
+    for (let z = Math.ceil(sr.z0); z <= sr.z1; z++) for (let x = Math.ceil(sr.x0); x <= sr.x1; x++) {
+      const h = ww.terrain.heightAt(x, z);
+      if (h > tallest) { tallest = h; tallAt = `(${x}, ${z}) at ${(ww.gm / 60).toFixed(1)} h`; }
+    }
+    return false;
+  };
+  const r = run(w, 12, { until: watch });
   assert.deepEqual(r.violations, [], fmt(r));
+  // bought in no faster than the pile takes it (2026-12-04: ordered against the deficit alone, loads went on being
+  // tipped on a full pile, at a fixed spot once there was no stand, into a 5.5 m cone that buried the loader's bay)
+  assert.ok(most <= w.earth.stockCap + 1, `stockpile at most ${most.toFixed(0)} m³ (holds ${w.earth.stockCap})`);
+  assert.ok(tallest <= PILE_H + 0.3, `stockpile at most ${tallest.toFixed(2)} m high at ${tallAt} (its shape: ${PILE_H.toFixed(2)} m)`);
   const d1 = w.earth.backfillDeficit(w, 'C'), s1 = w.earth.stockVolume(w);
   assert.ok(w.stats.n('loadsIn') >= 2, `loads bought in: ${w.stats.n('loadsIn')}`);
   assert.ok((w.inv.spent.soil ?? 0) > 0, 'bought-in soil is paid for');
