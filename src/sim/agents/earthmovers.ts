@@ -1,8 +1,9 @@
 import type { World } from '../world.ts';
 import type { Task } from '../tasks.ts';
-import { Vehicle, V_FREE, keepRight, onRoad, rerouteOffroad, vehicleMask, type Chunk } from '../vehicle.ts';
+import { Vehicle, V_FREE, V_REV, keepRight, onRoad, rerouteOffroad, vehicleMask, type Chunk, type PoseLegOpts } from '../vehicle.ts';
 import type { Entity } from '../entity.ts';
-import { maneuver, maneuverLegs, searchManeuver, type Maneuver } from '../maneuver.ts';
+import { planPose, type PoseRig, type PosePlan } from '../posePlan.ts';
+import { maneuver } from '../maneuver.ts';
 import type { Pose } from '../reedsShepp.ts';
 import { angleDiff, approach, approachAngle, clamp, type Rect } from '../../core/math.ts';
 import { BUCKET_VOL, TRUCK_SOIL_CAP, LOADER_BUCKET, LOT, SOIL_FEE } from '../config.ts';
@@ -11,7 +12,7 @@ import { DOZER_RIPPER, EXCAVATOR, excavatorArmTip, excavatorIk, excavatorLevelCu
   vehicleGroundFrame } from '../earthmoverGeometry.ts';
 import { tileCx, tileCz, zoneById } from '../layout.ts';
 import { LOADER_WAIT, LOADER_REACH, DRIVE_ON, SCRAPE_MAX, STOCK_FACE, takeStockFace, freeStockFace,
-  PILE_BASE, PILE_MID, RAMP_TOP, BENCH_END, PUSH_HALF, REPOSE, pileEnvelope } from '../earthworks.ts';
+  PILE_BASE, PILE_MID, RAMP_TOP, BENCH_END, PUSH_HALF, REPOSE, pileEnvelope, type Pit } from '../earthworks.ts';
 
 // ===================================================================== Excavator
 export class Excavator extends Vehicle {
@@ -23,6 +24,8 @@ export class Excavator extends Vehicle {
   dumpTruck = 0;
   reposT = 0;
   lr = 4; lh = 3; ls = 0;
+  /** From this sim time on it looks at its trucks' loading spot again (reviewSpot). */
+  spotTry = 0;
   constructor() {
     super(); this.zoneLocks = false;
     this.kind = 'excavator'; this.tracked = true; this.halfL = 2.4; this.halfW = 1.6;
@@ -135,6 +138,21 @@ export class Excavator extends Vehicle {
     }
     this.j[2] = this.swing; this.j[3] = this.boom; this.j[4] = this.arm; this.j[5] = this.bucket; this.j[6] = this.fill;
   }
+  /**
+   * Its trucks' loading spot looked at again now and then (every SPOT_RETRY s, with no truck in the holding bay for it
+   * or at it): one they no longer get onto lined up (dug round since) is chosen afresh; one they never could (the pit
+   * too tight for that when it was chosen) only for one they now can (the pit since grown) — moving it is not free,
+   * a truck on its way to it has to find its way to the new one.
+   */
+  private reviewSpot(w: World, pit: Pit) {
+    const cs = pit.spots[this.id];
+    if (!cs || w.t < this.spotTry || pit.loading[this.id] || (w.locks.m['slot:' + this.id]?.holders.length ?? 0) > 0) return;
+    this.spotTry = w.t + SPOT_RETRY;
+    const way = truckWay(w, pit, this);
+    if (cs.lined && way.cost(cs)) return;
+    const s = pit.truckSpot(w, this.x, this.z, way);
+    if (s && (cs.lined || s.lined)) pit.spots[this.id] = s;
+  }
   private dig(w: World, t: Task, dt: number): boolean {
     const pit = w.earth.pits[t.d.pit];
     if (!pit || pit.done) { w.tasks.complete(w, t); return false; }
@@ -173,10 +191,11 @@ export class Excavator extends Vehicle {
           return false;
         }
         if (this.wait === 'lagging') this.wait = '';
-        if (!pit.spots[this.id] || Math.hypot(pit.spots[this.id].x - this.x, pit.spots[this.id].z - this.z) > 7.5 || !pit.spotValid(w, pit.spots[this.id])) {
-          const spot = pit.truckSpot(w, this.x, this.z);
+        const cur = pit.spots[this.id];
+        if (!cur || Math.hypot(cur.x - this.x, cur.z - this.z) > 7.5 || !pit.spotValid(w, cur)) {
+          const spot = pit.truckSpot(w, this.x, this.z, truckWay(w, pit, this));
           if (spot) pit.spots[this.id] = spot;
-        }
+        } else this.reviewSpot(w, pit);
         this.phase = this.fill > 0.05 ? 'toDump' : 'toDig'; t.state = 'executing';
         return true;
       }
@@ -224,15 +243,16 @@ export class Excavator extends Vehicle {
         if (!truck || !truck.active || truck.state !== 'loading') {
           this.wait = 'noTruck'; this.setState('waitTruck');
           this.pose(dt, this.swing, this.lr, this.lh, 1.85, 1);
+          this.reviewSpot(w, pit);
           // if digging cut off the truck route to our loading spot, pick a fresh reachable spot
           this.reposT += dt;
           if (this.reposT > 8) {
             this.reposT = 0;
             const cur = pit.spots[this.id];
-            const from = pit.shallow ? pit.anchor : pit.entry;
+            const from = pit.truckFrom();
             const ok = !!cur && pit.spotValid(w, cur) && !!w.nav.find(from.x, from.z, cur.x, cur.z, 1, 6000);
             if (!ok) {
-              const fresh = pit.truckSpot(w, this.x, this.z);
+              const fresh = pit.truckSpot(w, this.x, this.z, truckWay(w, pit, this));
               if (fresh) pit.spots[this.id] = fresh;
               else {
                 // stand itself is cut off from trucks: step back toward the entrance with the bucket held up
@@ -294,6 +314,49 @@ export class DumpTruck extends Vehicle {
   /** Its legs inside a pit or the stockpile area (Vehicle.innerLeg) go round the vehicles standing still there (a
    *  truck waiting in the holding bay, the excavator at its new stand), if they can: Nav.find knows only the ground. */
   protected override legAvoid(w: World): Uint8Array | undefined { return vehicleMask(w, this, true, 40); }
+  /** In a pit its way to the loading spot and from it onto the way out are planned as poses (docs/TRAFFIC.md, pose
+   *  planning): it backs onto the spot beside the excavator, lined up with it, and leaves nose first. */
+  protected override posesIn(w: World, zone: string): boolean {
+    for (const k in w.earth.pits) if (w.earth.pits[k].zone === zone) return true;
+    return false;
+  }
+  protected override poseLeg(w: World, from: Pose, to: Pose, o: PoseLegOpts = {}): Chunk[] | null {
+    // (a maneuver planned ahead looks past the vehicles about: Chunk.ahead)
+    const t = this.taskId ? w.tasks.get(this.taskId) : undefined;
+    const exc = t?.type === 'haul' && t.d.src === 'pit' ? w.ent(t.d.exc) as Vehicle | undefined : undefined;
+    const rig = truckRig(w, this, this.loadingExc(w), !!o.ahead);
+    const pl = planPose(w, from, [to], rig, { ...(o.fwd ? { lastRev: false, firstRev: false, maxCusps: 0 } : { lastRev: o.lastRev }), direct: o.direct, quick: o.quick });
+    if (!pl || !pl.exact) {
+      // (a cheap first try failing is no miss: Vehicle.plan tries on)
+      if (!o.quick) w.stats.count('truckPoseMiss');
+      return null;
+    }
+    const goal = [to.x, to.z, to.yaw, o.lastRev === undefined ? -1 : o.lastRev ? 1 : 0, o.fwd ? 1 : 0];
+    for (const c of pl.legs) if (c.yaw) c.goal = goal;
+    const first = pl.legs.find((c) => c.yaw);
+    if (o.ahead && first) first.ahead = true;
+    return pl.legs;
+  }
+  /** The excavator loading it on its trip (beside which it may stand, truckFits), if any. */
+  private loadingExc(w: World): Vehicle | undefined {
+    const t = this.taskId ? w.tasks.get(this.taskId) : undefined;
+    const exc = t?.type === 'haul' && t.d.src === 'pit' ? w.ent(t.d.exc) as Vehicle | undefined : undefined;
+    return exc && !exc.removed ? exc : undefined;
+  }
+  /** Coming to the start of its manoeuvre into a pit from the holding bay on a curve (stopped a little short of it for
+   *  the locks, its nose not yet round): what it stands off it there fades out on the open ground above the pit. */
+  protected override railTolerance(): [number, number] { return [TRUCK_RAIL_TOL, TRUCK_RAIL_TOL_A]; }
+  /** A manoeuvre planned before its way was clear is still clear of the vehicles standing about now, all the way
+   *  (roads as planned): driven as planned. */
+  protected override railClear(w: World, legs: Chunk[]): boolean {
+    const rig = truckRig(w, this, this.loadingExc(w), false);
+    const f = rig.fits(rig.veh, true, 'full', true);
+    for (const c of legs) {
+      if (!c.yaw) return false;
+      for (let i = 0; i < c.yaw.length; i++) if (!f({ x: c.p[i * 2], z: c.p[i * 2 + 1], yaw: c.yaw[i] })) return false;
+    }
+    return legs.length > 0;
+  }
   /** Held up off the road (in a pit, on its way in or out) by a vehicle standing still that has come to a stop in its
    *  way since it set off (the excavator moved to a new stand): the same trip planned again from here, round it.
    *  Not with a lock still to take on the way (the holding bay's: it waits there as it should). */
@@ -528,9 +591,9 @@ export class DumpTruck extends Vehicle {
           const bay = !!zoneById.get(pit!.zone)?.lane;
           const busy = !bay && pit!.loading[t.d.exc] && pit!.loading[t.d.exc] !== this.id;
           const exc = w.ent(t.d.exc);
-          const tgt = busy && exc ? pit!.waitPoint(w, exc.x, exc.z) : spot ? { x: spot.x, z: spot.z } : undefined;
+          const tgt = busy && exc ? pit!.waitPoint(w, exc.x, exc.z) : spot ? spotTarget(spot) : undefined;
           ok = this.plan(w, { zone: pit!.zone, target: tgt, wait: bay ? ['slot:' + t.d.exc] : undefined });
-          this.spotKey = busy ? 'wait' : spot ? `${spot.x.toFixed(1)},${spot.z.toFixed(1)}` : '';
+          this.spotKey = busy ? 'wait' : spot ? spotKeyOf(spot) : '';
         } else {
           const spot = w.logistics.loaderTruckSpot();
           ok = this.plan(w, { zone: 'stockpile', target: spot.lead });
@@ -558,12 +621,12 @@ export class DumpTruck extends Vehicle {
           // the slot and lane are ours, head for the new spot instead of the stale one next to its tracks
           const lane = zoneById.get(pit!.zone)?.lane, spot = pit!.spots[t.d.exc], r = pit!.rect;
           const sk = 'slot:' + t.d.exc;
-          const key = spot ? `${spot.x.toFixed(1)},${spot.z.toFixed(1)}` : '';
+          const key = spot ? spotKeyOf(spot) : '';
           // (once past the holding bay with both slot and lane ours; a pit without one: once inside it)
           const inside = lane ? (this.held.includes(lane) && this.held.includes(sk)) : this.x > r.x0 && this.x < r.x1 && this.z > r.z0 && this.z < r.z1;
           if (spot && key !== this.spotKey && inside) {
             this.spotKey = key; this.zoneId = pit!.zone;
-            this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z }, wait: lane ? [sk] : undefined });
+            this.plan(w, { zone: pit!.zone, target: spotTarget(spot), wait: lane ? [sk] : undefined });
             break;
           }
         }
@@ -575,7 +638,7 @@ export class DumpTruck extends Vehicle {
             const wait = bay ? [sk] : undefined;
             if (bay && !this.held.includes(sk)) {
               // never enter loading without holding the excavator's slot lock
-              if (spot && this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z }, wait })) break;
+              if (spot && this.plan(w, { zone: pit!.zone, target: spotTarget(spot), wait })) break;
               this.wait = 'queue'; this.setState('waitSlot'); break;
             }
             if (pit!.loading[t.d.exc] && pit!.loading[t.d.exc] !== this.id) {
@@ -583,20 +646,22 @@ export class DumpTruck extends Vehicle {
               if (other && other.taskId && !other.removed && (!bay || w.locks.m[sk]?.holders[0] === other.id)) { this.wait = 'queue'; this.setState('waitSlot'); break; }
               pit!.loading[t.d.exc] = 0;
             }
-            if (this.spotKey === 'wait' && spot) { this.spotKey = ''; this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z }, wait }); break; }
-            const key = spot ? `${spot.x.toFixed(1)},${spot.z.toFixed(1)}` : '';
+            if (this.spotKey === 'wait' && spot) { this.spotKey = ''; this.plan(w, { zone: pit!.zone, target: spotTarget(spot), wait }); break; }
+            const key = spot ? spotKeyOf(spot) : '';
             if (spot && key !== this.spotKey && Math.hypot(spot.x - this.x, spot.z - this.z) > 1.2) {
-              this.spotKey = key; this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z }, wait }); break;
+              this.spotKey = key; this.plan(w, { zone: pit!.zone, target: spotTarget(spot), wait }); break;
             }
             const exc = w.ent(t.d.exc);
             if (exc && Math.hypot(exc.x - this.x, exc.z - this.z) > 9) {
               // did not make it to the excavator: retry from here
               this.retries = (this.retries ?? 0) + 1;
-              if (spot && this.retries < 4 && this.plan(w, { zone: pit!.zone, target: { x: spot.x, z: spot.z }, wait })) break;
+              if (spot && this.retries < 4 && this.plan(w, { zone: pit!.zone, target: spotTarget(spot), wait })) break;
               this.wait = 'route'; this.retries = 0; this.dropHaul(w, t, pit); return;
             }
             this.retries = 0;
-            if (spot) this.dock = { x: spot.x, z: spot.z, yaw: this.yaw };
+            // (lined up with the spot on the way, backing onto it: it stands where it stopped; come the plain way
+            // (no manoeuvre onto it found), it settles onto the spot the way it faces)
+            if (spot && !(Math.hypot(spot.x - this.x, spot.z - this.z) < 0.3 && Math.abs(angleDiff(this.yaw, spot.yaw)) < LINED_UP)) this.dock = { x: spot.x, z: spot.z, yaw: this.yaw };
             pit!.loading[t.d.exc] = this.id;
             this.ignoreId = t.d.exc;
           }
@@ -658,6 +723,133 @@ export class DumpTruck extends Vehicle {
         break;
     }
   }
+}
+
+/** A dump truck's manoeuvres (src/sim/posePlan.ts) are driven forwards at this (m/s; a little under V_FREE: driving
+ *  one is not coming off the site onto a road, see Vehicle.drive's `merging`), backing at V_REV. */
+const TRUCK_MAN_V = 3.0;
+/** How many poses a dump truck's manoeuvre search may look at (maneuver.ts, searchManeuver). */
+const TRUCK_SEARCH = 1500;
+/** How far a dump truck's body keeps from the excavator loading it (m, beyond the excavator's half width): it stands
+ *  beside its tracks and turntable, the boom swinging over its bed. */
+const EXC_CLEAR = 0.3;
+/** A dump truck's body is checked at points this far apart along it (m): within a nav cell. */
+const TRUCK_STEP = 1.0;
+/** How far short of the holding point a truck waiting there stands (m, its centre). */
+const HOLD_SHORT = 0.5;
+/** What a loading spot a truck drives off only turning round on the way (its load on) costs over one it drives off
+ *  forwards (truckSpotCost; maneuver.ts's cost units, ≈ metres). */
+const LOADED_TURN = 60;
+/** How far off the start of its manoeuvre a dump truck may stand and still drive it as planned (m, rad: ≈ 14°). */
+const TRUCK_RAIL_TOL = 0.6, TRUCK_RAIL_TOL_A = 0.25;
+/** How often an excavator looks again for a loading spot its trucks get onto lined up while theirs is not (sim s). */
+const SPOT_RETRY = 30;
+/** Within this of the loading spot's heading (rad, ≈ 5°) a truck stands lined up with it. */
+const LINED_UP = 0.09;
+/** A dump truck's size, for weighing loading spots before any truck is on its way (truckSpotCost). */
+const TRUCK_BODY = { halfL: 4.3, halfW: 1.25, turnR: 7, rearExtent: () => 4.3 };
+
+/** A loading spot as a pose to back onto (Vehicle.plan, Dest): only one a truck gets onto and off lined up (Pit.spots
+ *  `lined`); the plain way to the place of any other. And the key a truck knows it by (spotKey). */
+const spotTarget = (s: { x: number; z: number; yaw: number; lined?: boolean; down?: boolean }) => (s.lined ? { x: s.x, z: s.z, yaw: s.yaw, rev: true, down: s.down } : { x: s.x, z: s.z });
+const spotKeyOf = (s: { x: number; z: number; yaw: number }) => `${s.x.toFixed(1)},${s.z.toFixed(1)},${s.yaw.toFixed(2)}`;
+
+/**
+ * Whether a dump truck (`v`: its size) may stand at a pose in a pit, for its manoeuvres: its whole body (its outline
+ * and centre line, every TRUCK_STEP or so) on ground fit to drive on (Nav.passableRaw: a cut face or a pit edge is not;
+ * no further margin, the outline being its body), its centre line clear of the vehicles in `mask` (Nav.bodyMask, with
+ * a passing vehicle's margin), off the roads unless `road`, and EXC_CLEAR clear of the excavator `exc` (the one
+ * loading it, which it stands beside: kept out of `mask`).
+ */
+function truckFits(w: World, v: { halfL: number; halfW: number; rearExtent(): number }, exc: Vehicle | undefined) {
+  const rear = v.rearExtent() - 0.2, front = v.halfL - 0.2, n = Math.ceil((rear + front) / TRUCK_STEP);
+  const along = Array.from({ length: n + 1 }, (_, k) => -rear + ((rear + front) * k) / n);
+  const across = [0, -(v.halfW - 0.1), v.halfW - 0.1];
+  let ax = 0, az = 0, ux = 0, uz = 0, uu = 1, clr = 0;
+  if (exc) {
+    const fx = Math.sin(exc.yaw), fz = Math.cos(exc.yaw), hl = Math.max(0, exc.halfL - exc.halfW), rr = Math.max(0, exc.rearExtent() - exc.halfW);
+    ax = exc.x - fx * rr; az = exc.z - fz * rr; ux = fx * (hl + rr); uz = fz * (hl + rr); uu = ux * ux + uz * uz || 1;
+    clr = exc.halfW + EXC_CLEAR;
+  }
+  return (mask: Uint8Array, road: boolean) => (p: Pose) => {
+    const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+    for (const s of along) for (const q of across) {
+      const x = p.x + fx * s + fz * q, z = p.z + fz * s - fx * q;
+      if (!w.nav.passableRaw(x, z, 1) || (!road && w.isRoadAt(x, z))) return false;
+      if (q === 0 && w.nav.masked(mask, x, z)) return false;
+      if (exc) {
+        const t = clamp(((x - ax) * ux + (z - az) * uz) / uu, 0, 1);
+        if (Math.hypot(x - ax - ux * t, z - az - uz * t) < clr) return false;
+      }
+    }
+    return true;
+  };
+}
+/** How dump truck `v` plans its way in a pit (src/sim/posePlan.ts): at its turning radius, round the vehicles standing
+ *  still nearby (none `ahead`: planned before its way is clear, Chunk.ahead), beside excavator `exc` (truckFits); no
+ *  work areas (the pit's own is where it works). */
+function truckRig(w: World, v: Vehicle, exc: Vehicle | undefined, ahead: boolean): PoseRig {
+  const veh = (ahead ? undefined : vehicleMask(w, v, true, 40, exc?.id ?? 0)) ?? w.nav.bodyMask([], v.halfW);
+  const f = truckFits(w, v, exc);
+  return { r: v.turnR, veh, work: [], back: false, backOut: 0, straightBack: [], vFwd: TRUCK_MAN_V, vRev: V_REV, expand: TRUCK_SEARCH, fits: (m, road) => f(m, road) };
+}
+/**
+ * What a dump truck's way onto loading spot `s` beside excavator `exc` in `pit` costs (src/sim/maneuver.ts's costs),
+ * each part in one manoeuvre at a truck's turning radius, clear of the excavator. Backing onto it: turned round on the
+ * pit floor, from one of the points of the pit's way in nearest it (facing along the way in), or — a pit too tight to
+ * turn round in — backed all the way down from one of the way in's points past the holding bay (facing back up it:
+ * it turns round above, Vehicle.plan searching for that from the holding bay). Then off it onto one of the first few
+ * points of the way out: forwards all the way (its load on); where it cannot, turning round on the way, at a cost
+ * (LOADED_TURN: a spot it drives off forwards is the better one). Null if it cannot do both: Pit.truckSpot then
+ * weighs another.
+ */
+function truckSpotCost(pit: { zone: string }, f: (p: Pose) => boolean, fOut: (p: Pose) => boolean, s: Pose): { cost: number; down: boolean } | null {
+  const z = zoneById.get(pit.zone);
+  if (!z || !z.exits.length || z.exits[0].pts.length < 2) return null;
+  if (!f(s)) return null;
+  const turn = new Map<string, Pose & { d: number }>(), down = new Map<string, Pose & { d: number }>();
+  for (const en of z.entries) for (let k = Math.max(1, en.hold ?? 1); k < en.pts.length; k++) {
+    const p = en.pts[k], q = en.pts[k - 1], d = Math.hypot(p.x - s.x, p.z - s.z);
+    if (p.x === q.x && p.z === q.z) continue;
+    turn.set(`${p.x},${p.z}`, { x: p.x, z: p.z, yaw: Math.atan2(p.x - q.x, p.z - q.z), d });
+    if (k > (en.hold ?? 0)) down.set(`${p.x},${p.z}`, { x: p.x, z: p.z, yaw: Math.atan2(q.x - p.x, q.z - p.z), d });
+  }
+  let cin: number | null = null, isDown = false;
+  for (const a of [...turn.values()].sort((p, q) => p.d - q.d).slice(0, 3)) {
+    const m = maneuver(a, s, TRUCK_BODY.turnR, f, { lastRev: true, maxCusps: 3, maxLen: a.d * 2.5 + 25 });
+    if (m) { cin = m.cost; break; }
+  }
+  for (const a of [...down.values()].sort((p, q) => p.d - q.d)) {
+    const m = maneuver(a, s, TRUCK_BODY.turnR, f, { firstRev: true, lastRev: true, maxCusps: 0, maxLen: a.d * 1.6 + 12 });
+    if (m) { if (cin === null || m.cost < cin) { cin = m.cost; isDown = true; } break; }
+  }
+  if (cin === null) return null;
+  const out = z.exits[0].pts;
+  for (const fwd of [true, false]) for (let k = 0; k < Math.min(out.length - 1, 3); k++) {
+    const p = out[k], q = out[k + 1];
+    if (p.x === q.x && p.z === q.z) continue;
+    const maxLen = Math.hypot(p.x - s.x, p.z - s.z) * 2.5 + 25;
+    const m = maneuver(s, { x: p.x, z: p.z, yaw: Math.atan2(q.x - p.x, q.z - p.z) }, TRUCK_BODY.turnR, fOut, fwd ? { firstRev: false, lastRev: false, maxCusps: 0, maxLen } : { lastRev: false, maxCusps: 3, maxLen });
+    if (m) return { cost: cin + m.cost + (fwd ? 0 : LOADED_TURN), down: isDown };
+  }
+  return null;
+}
+
+/** For Pit.truckSpot, the loading spots of excavator `exc` in `pit`: whether a truck's body fits on one (truckFits,
+ *  clear of the excavator), and what its way onto it and off costs (truckSpotCost): off it, round the next truck
+ *  waiting in the holding bay (it waits there while this one is loaded). */
+function truckWay(w: World, pit: { zone: string }, exc: Vehicle) {
+  const holds: { ax: number; az: number; bx: number; bz: number; r: number }[] = [];
+  for (const en of zoneById.get(pit.zone)?.entries ?? []) {
+    if (en.hold === undefined || en.hold < 1) continue;
+    const h = en.pts[en.hold], q = en.pts[en.hold - 1], l = Math.hypot(h.x - q.x, h.z - q.z) || 1, fx = (h.x - q.x) / l, fz = (h.z - q.z) / l;
+    // (stopped a little short of the point, HOLD_SHORT)
+    const cx = h.x - fx * HOLD_SHORT, cz = h.z - fz * HOLD_SHORT, rear = TRUCK_BODY.rearExtent() - TRUCK_BODY.halfW, front = TRUCK_BODY.halfL - TRUCK_BODY.halfW;
+    holds.push({ ax: cx - fx * rear, az: cz - fz * rear, bx: cx + fx * front, bz: cz + fz * front, r: TRUCK_BODY.halfW });
+  }
+  const fits = truckFits(w, TRUCK_BODY, exc);
+  const f = fits(w.nav.bodyMask([], TRUCK_BODY.halfW), false), fOut = fits(w.nav.bodyMask(holds, TRUCK_BODY.halfW), false);
+  return { fits: f, cost: (s: Pose) => truckSpotCost(pit, f, fOut, s) };
 }
 
 // ===================================================================== Wheel loader
@@ -1130,24 +1322,18 @@ export class Loader extends Vehicle {
     if (!legs.length) { this.route = []; this.arrived = true; this.zoneId = this.destZone; void w; return; }
     this.route = legs; this.ci = 0; this.si = 0; this.arrived = false; this.destPort = '';
   }
-  private legsOf(m: Maneuver): Chunk[] {
-    return maneuverLegs(m).map((l) => {
-      let len = 0; for (let k = 2; k < l.p.length; k += 2) len += Math.hypot(l.p[k] - l.p[k - 2], l.p[k + 1] - l.p[k - 1]);
-      return { p: l.p, yaw: l.yaw, rev: l.rev, vmax: l.rev ? 1.7 : 2.4, ev: [], len, san: true };
-    });
-  }
   /**
    * Off to one of the poses `alts` (the first it can manage, in that order), arriving in zone `zone` (or none):
    * lined up on the way there, never squared up on the spot (docs/EARTHWORK.md, pose planning). See planPose.
    * False only for a `direct` re-plan that cannot be done in one go.
    */
-  private toPose(w: World, alts: Pose[], zone: string, o: PoseOpts = {}): boolean {
+  private toPose(w: World, alts: Pose[], zone: string, o: LoaderPoseOpts = {}): boolean {
     const pl = this.planPose(w, alts, o);
     if (!pl) return false;
     this.takePlan(w, pl, alts, zone, o);
     return true;
   }
-  private takePlan(w: World, pl: PosePlan, alts: Pose[], zone: string, o: PoseOpts) {
+  private takePlan(w: World, pl: PosePlan, alts: Pose[], zone: string, o: LoaderPoseOpts) {
     this.destZone = zone; this.destPort = '';
     this.goal = { x: pl.goal.x, z: pl.goal.z, yaw: pl.goal.yaw };
     this.goalAlts = alts.map((a) => ({ x: a.x, z: a.z, yaw: a.yaw })); this.goalTruck = o.truck?.id ?? 0; this.goalEdge = !!o.edge;
@@ -1155,147 +1341,16 @@ export class Loader extends Vehicle {
     if (!pl.exact) w.stats.count('loaderPoseMiss');
     this.follow(w, pl.legs);
   }
-  /**
-   * The way from where it stands to one of the poses `alts`, lined up on the way: close by in one manoeuvre
-   * (src/sim/maneuver.ts: arcs at its turning radius and straights, backing where it has to, backing straight out
-   * first from where it worked); further off across the site along Nav.find's way, with a manoeuvre from where it
-   * stands onto that way and one from it onto the pose (out of a cut in the face, backing straight out of it first).
-   * Round the areas where machines are at work and the vehicles standing in the way if it can; through a work area
-   * only when there is no other way (as a way out); the plain way as a last resort, the traffic rules then holding it
-   * back. It keeps to the roads where they serve on a long way (Nav.find prefers them), never standing on one to
-   * work. No lane or zone bookings: it is a site machine, not a truck coming in. `exact` false: it gets near the
-   * pose but not lined up on it (no manoeuvre onto it found); null only for `direct` without a manoeuvre.
-   */
-  private planPose(w: World, alts: Pose[], o: PoseOpts = {}): PosePlan | null {
-    const g0 = alts[0];
+  /** The way from where it stands to one of the poses `alts`, lined up on the way (src/sim/posePlan.ts, planPose):
+   *  planned at LOADER_R, backing out of where it worked first (backOut), its body clear of the truck it tips into. */
+  private planPose(w: World, alts: Pose[], o: LoaderPoseOpts = {}): PosePlan | null {
     const veh = o.bare ? w.nav.bodyMask([], this.halfW) : this.others(w);
-    const work = w.earth.workAreas(w).filter((r) => !inRect(r, this.x, this.z) && !inRect(r, g0.x, g0.z));
-    const both = work.length ? w.nav.rectMask(work, veh.slice()) : veh;
-    const masks = work.length ? [both, veh] : [veh];
-    const start: Pose = { x: this.x, z: this.z, yaw: this.yaw };
-    const back = this.backOut, nose = o.edge ? 'edge' as const : 'full' as const;
-    // (backing out of where it worked, its nose is not checked for the first BACK_OUT metres, nor while it backs
-    // straight out along the way it came in)
-    const mo = (m: Uint8Array, road: boolean, maxCusps: number) => ({
-      firstRev: back ? true : undefined, lastRev: o.lastRev, skip: back ? BACK_OUT : 0.6, okNear: back ? this.fits(w, m, undefined, road, 'out') : undefined,
-      straightBack: back ? STRAIGHT_BACK : undefined, maxCusps,
-    });
-    const near = Math.hypot(g0.x - this.x, g0.z - this.z) < 30;
-    // close by: one manoeuvre all the way, off the roads if it can (a three-point turn only if nothing simpler will do)
-    if (near) for (const maxC of [2, 3]) for (const road of [false, true]) for (const m of masks) for (const g of alts) {
-      const man = maneuver(start, g, LOADER_R, this.fits(w, m, o.truck, road, nose), { ...mo(m, road, maxC), maxLen: Math.hypot(g.x - this.x, g.z - this.z) * 2.5 + 25 });
-      if (man) return { legs: this.legsOf(man), goal: g, exact: true };
-    }
-    // nothing in one go close by: searched for (a turn somewhere with room first, then on to it)
-    if (near) {
-      const man = this.search(w, start, alts, masks, o, back, nose);
-      if (man) return { legs: this.legsOf(man.m), goal: man.g, exact: true };
-    }
-    if (o.direct) return null;
-    const legs: Chunk[] = [];
-    // further off (or nothing in one go). Out of a cut in the face first: straight back until all of it is clear
-    let from = start;
-    if (back) {
-      const f = this.fits(w, veh, undefined, true), fx = Math.sin(start.yaw), fz = Math.cos(start.yaw);
-      for (let d = 1; d <= 16; d++) {
-        const p = { x: start.x - fx * d, z: start.z - fz * d, yaw: start.yaw };
-        if (!this.fits(w, veh, undefined, true, 'out')(p)) break;
-        if (!f(p)) continue;
-        from = p;
-        legs.push({ p: [start.x, start.z, p.x, p.z], yaw: [start.yaw, start.yaw], rev: true, vmax: 1.7, ev: [], len: d, san: true });
-        break;
-      }
-    }
-    // then Nav.find's way across, round work areas and vehicles where it can, in the right-hand lane where it runs
-    // along a road (keepRight)
-    const found = this.pathTo(w, from.x, from.z, g0.x, g0.z, both, work.length > 0, veh);
-    const mask = found?.mask ?? veh;
-    const way = found ? keepRight(w, [{ x: from.x, z: from.z }, ...found.path], (x, z) => w.nav.passable(x, z, 1) && !w.nav.masked(mask, x, z)).slice(1) : [{ x: g0.x, z: g0.z }];
-    const P = [from.x, from.z];
-    for (const q of way) P.push(q.x, q.z);
-    const cum = [0];
-    for (let k = 2; k < P.length; k += 2) cum.push(cum[cum.length - 1] + Math.hypot(P[k] - P[k - 2], P[k + 1] - P[k - 1]));
-    const L = cum[cum.length - 1];
-    const at = (s: number): Pose => {
-      const pt = (u: number) => {
-        u = clamp(u, 0, L);
-        let k = 1; while (k < cum.length - 1 && cum[k] < u) k++;
-        const l = cum[k] - cum[k - 1] || 1, f = (u - cum[k - 1]) / l;
-        return { x: P[k * 2 - 2] + (P[k * 2] - P[k * 2 - 2]) * f, z: P[k * 2 - 1] + (P[k * 2 + 1] - P[k * 2 - 1]) * f };
-      };
-      const p = pt(s), a = pt(s - 1.5), b = pt(s + 1.5);
-      return { x: p.x, z: p.z, yaw: Math.atan2(b.x - a.x, b.z - a.z) };
+    const rig: PoseRig = {
+      r: LOADER_R, veh, work: w.earth.workAreas(w), back: this.backOut, backOut: BACK_OUT, straightBack: STRAIGHT_BACK,
+      vFwd: 2.4, vRev: 1.7, expand: SEARCH_EXPAND,
+      fits: (m, road, nose, goal) => this.fits(w, m, goal ? o.truck : undefined, road, nose),
     };
-    const backPre = back && from === start;
-    // onto the way a few metres along it, unless it already faces along it
-    let sA = 0, pre: Maneuver | null = null, ok = true;
-    if (L > 1 && (backPre || Math.abs(angleDiff(from.yaw, at(Math.min(3, L)).yaw)) > 0.35)) {
-      for (const s of [4, 6, 9, 12, 16]) {
-        if (s > L - 4) break;
-        const A = at(s);
-        for (const maxC of [2, 3]) for (const road of [false, true]) {
-          if (pre) break;
-          const f = this.fits(w, mask, undefined, road);
-          if (!f(A)) continue;
-          const opt = backPre ? mo(mask, road, maxC) : { maxCusps: maxC, skip: 0.6 };
-          pre = maneuver(from, A, LOADER_R, f, { ...opt, lastRev: false, maxLen: s * 2.5 + 25 });
-        }
-        if (pre) { sA = s; break; }
-      }
-      if (!pre && L > 13) {
-        const s = Math.min(9, L - 4), m = this.search(w, from, [at(s)], [mask], { lastRev: false }, backPre, 'full');
-        if (m) { pre = m.m; sA = s; }
-      }
-      if (!pre) ok = false;
-    }
-    // and off it onto the pose, from a few metres short of its end
-    let sB = L, post: Maneuver | null = null, goal = g0;
-    for (const b of [6, 9, 12, 15, 19]) {
-      const s = L - b;
-      if (s < sA + 1) break;
-      const B = at(s);
-      for (const road of [false, true]) {
-        const f = this.fits(w, mask, o.truck, road, nose);
-        if (!f(B)) continue;
-        for (const maxC of [2, 3]) for (const g of alts) {
-          if (post) break;
-          post = maneuver(B, g, LOADER_R, f, { firstRev: false, lastRev: o.lastRev, maxLen: b * 2.5 + 20, maxCusps: maxC });
-          if (post) goal = g;
-        }
-        if (post) break;
-      }
-      if (post) { sB = s; break; }
-    }
-    if (!post && L - 12 > sA + 1) {
-      const s = L - 12, m = this.search(w, at(s), alts, [mask], o, false, nose);
-      if (m) { post = m.m; goal = m.g; sB = s; }
-    }
-    if (pre) legs.push(...this.legsOf(pre));
-    // the way between (from where the manoeuvre onto it ends to where the one off it starts)
-    const mid = pre ? [at(sA).x, at(sA).z] : [from.x, from.z];
-    for (let k = 1; k < cum.length; k++) if (cum[k] > sA + 0.3 && cum[k] < sB - 0.3) mid.push(P[k * 2], P[k * 2 + 1]);
-    const end = post ? at(sB) : { x: P[P.length - 2], z: P[P.length - 1] };
-    mid.push(end.x, end.z);
-    let len = 0; for (let k = 2; k < mid.length; k += 2) len += Math.hypot(mid[k] - mid[k - 2], mid[k + 1] - mid[k - 1]);
-    // (at V_FREE, as any vehicle driving off-road: nosing out onto a road it is one coming off the site, and backs off
-    // for the road's traffic, see Vehicle.drive)
-    if (len > 0.05) legs.push({ p: mid, rev: false, vmax: V_FREE, ev: [], len, san: !!pre || legs.length > 0 });
-    if (post) legs.push(...this.legsOf(post));
-    return { legs, goal, exact: ok && !!post };
-  }
-  /** A manoeuvre from `from` to one of `alts` searched for (maneuver.ts, searchManeuver) round what stands in the way,
-   *  in the ground round both (keeping clear of the cells in the first of `masks` it can, off the roads if it can). */
-  private search(w: World, from: Pose, alts: Pose[], masks: Uint8Array[], o: PoseOpts, back: boolean, nose: 'full' | 'edge'): { m: Maneuver; g: Pose } | null {
-    const g = alts[0], M = 12;
-    const bounds = { x0: Math.min(from.x, g.x) - M, z0: Math.min(from.z, g.z) - M, x1: Math.max(from.x, g.x) + M, z1: Math.max(from.z, g.z) + M };
-    for (const [m, road] of [[masks[0], false], [masks[masks.length - 1], true]] as [Uint8Array, boolean][]) {
-      const man = searchManeuver(from, g, LOADER_R, this.fits(w, m, o.truck, road, nose), {
-        bounds, lastRev: o.lastRev, firstRev: back ? true : undefined, skip: back ? BACK_OUT : 0.6,
-        okNear: back ? this.fits(w, m, undefined, road, 'out') : undefined, maxCusps: 4, maxExpand: SEARCH_EXPAND,
-      });
-      if (man) return { m: man, g };
-    }
-    return null;
+    return planPose(w, { x: this.x, z: this.z, yaw: this.yaw }, alts, rig, { lastRev: o.lastRev, nose: o.edge ? 'edge' : 'full', direct: o.direct });
   }
   /** Got to a planned manoeuvre off its start (along a way across the site it does not keep to exactly, or backed
    *  off to let someone by): the last manoeuvre planned again from here, if it can be done in one go. */
@@ -1305,23 +1360,13 @@ export class Loader extends Vehicle {
     const last = this.route[this.route.length - 1];
     return this.toPose(w, this.goalAlts, this.destZone, { lastRev: last ? last.rev : undefined, truck, edge: this.goalEdge, direct: true });
   }
-  /** Nav.find's way across the site from (fx, fz) to (x, z): round the work areas and the vehicles (`both`), else
-   *  round the vehicles (`veh`), else the plain way (with the mask it kept clear of); null when there is none. */
-  private pathTo(w: World, fx: number, fz: number, x: number, z: number, both: Uint8Array, hasWork: boolean, veh: Uint8Array): { path: { x: number; z: number }[]; mask: Uint8Array } | null {
-    let p = w.nav.find(fx, fz, x, z, 1, 14000, both);
-    if (p) return { path: p, mask: both };
-    p = hasWork ? w.nav.find(fx, fz, x, z, 1, 14000, veh) : null;
-    if (p) return { path: p, mask: veh };
-    p = w.nav.find(fx, fz, x, z, 1);
-    return p ? { path: p, mask: new Uint8Array(veh.length) } : null;
-  }
   protected override legAvoid(w: World): Uint8Array { return this.others(w); }
   /** Off with a full bucket to a stand on the pit edge, facing where it tips: the deepest it can get to lined up so
    *  (Earthworks.backfillPoint with this as its test; `clear`: the cells to keep clear of). False if vehicles stand
    *  in the way of every one it could get to so (it waits with its load: 'holdLoad'). Only where even with nothing
    *  about there is none it could get to lined up does it make for the deepest one, as near as it gets. */
   private toTip(w: World, t: Task, clear: Uint8Array): boolean {
-    const zone = w.earth.pits[t.d.b]?.zone ?? '', o: PoseOpts = { lastRev: false, edge: true };
+    const zone = w.earth.pits[t.d.b]?.zone ?? '', o: LoaderPoseOpts = { lastRev: false, edge: true };
     const pose = (st: { x: number; z: number; dx: number; dz: number }): Pose => ({ x: st.x, z: st.z, yaw: Math.atan2(st.dx - st.x, st.dz - st.z) });
     let plan: PosePlan | null = null;
     const bf = w.earth.backfillPoint(w, t.d.b, clear, this, (st) => { const pl = this.planPose(w, [pose(st)], o); plan = pl?.exact ? pl : null; return plan !== null; });
@@ -1343,7 +1388,7 @@ export class Loader extends Vehicle {
   }
 }
 
-interface PoseOpts {
+interface LoaderPoseOpts {
   /** Arrive backing (true) or forwards (false: bucket first); either if unset. */
   lastRev?: boolean;
   /** The truck it drives up to, to tip into (its bucket reaching over the bed). */
@@ -1355,7 +1400,6 @@ interface PoseOpts {
   /** As if no other vehicle stood about: to tell a way that vehicles stand in from no way at all. */
   bare?: boolean;
 }
-interface PosePlan { legs: Chunk[]; goal: Pose; exact: boolean }
 
 /** From a truck's centre back to the middle of its bed (m), and from there out to where a loader stands to tip into
  *  it (its centre, the bucket then reaching over the bed). */
@@ -1399,7 +1443,8 @@ const inRect = (r: Rect, x: number, z: number) => x >= r.x0 && x <= r.x1 && z >=
  * Where a site machine parked with nothing to do (`self`: where it finished its last job) goes to get out of the way
  * of vehicle `by`, which waits for it (the roller compacting the plot the bulldozer has just graded, or the other way
  * round): off the area `by` is working (its task's rect, with room for self's length), if self stands in it; else to
- * the side of by's line. On ground self can drive (nav class `cls`) and get to, off the roads. Null: nowhere.
+ * the side of by's line, clear of the way by has still to go (a truck's manoeuvre may turn back across it). On ground
+ * self can drive (nav class `cls`) and get to, off the roads. Null: nowhere.
  */
 function standAside(w: World, self: Vehicle, by: Entity, cls: 1 | 2): { x: number; z: number } | null {
   const t = by.taskId ? w.tasks.get(by.taskId) : undefined, r = t?.d.rect as Rect | undefined;
@@ -1408,12 +1453,15 @@ function standAside(w: World, self: Vehicle, by: Entity, cls: 1 | 2): { x: numbe
   {
     const md = (by as Vehicle).moveDir ?? 1, fx = Math.sin(by.yaw) * md, fz = Math.cos(by.yaw) * md;
     const lat = (self.x - by.x) * fz - (self.z - by.z) * fx, side = lat >= 0 ? 1 : -1;
-    for (const sd of [side, -side]) for (const k of [0, 1.5, 3]) {
+    for (const sd of [side, -side]) for (const k of [0, 1.5, 3, 5, 8]) {
       const d = sd * (self.halfW + by.halfW + 1.5 + k) - lat;
       cands.push({ x: self.x + fz * d, z: self.z - fx * d });
     }
   }
-  return firstReachable(w, self, cands, cls, []);
+  const way = by instanceof Vehicle ? by.route.slice(by.ci).flatMap((c) => c.p) : [];
+  const clear = self.halfL + by.halfW + 0.5;
+  const offWay = (c: { x: number; z: number }) => { for (let k = 0; k + 1 < way.length; k += 2) if (Math.hypot(way[k] - c.x, way[k + 1] - c.z) < clear) return false; return true; };
+  return firstReachable(w, self, cands.filter(offWay), cls, []);
 }
 /** The nearest place clear of all of `rects` (with room for self's length round them), on ground self can drive
  *  (nav class `cls`) and get to, off the roads; null if there is none. */

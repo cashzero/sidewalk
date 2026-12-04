@@ -104,6 +104,8 @@ const SPOT_AXIS = 3.05, SPOT_CLEAR = 3.0;
 const SPOT_LEN = 4.3;
 /** How far past the holding point a truck waiting there reaches (m: its nose, stopped some 0.6 m short of it). */
 const HOLD_NOSE = 3.0;
+/** How many of the loading spots a truck fits on Pit.truckSpot weighs by a truck's way onto and off each. */
+const SPOT_TRIES = 32;
 function segDist(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const vx = bx - ax, vz = bz - az, l2 = vx * vx + vz * vz;
   const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / l2)) : 0;
@@ -121,7 +123,9 @@ export class Pit {
   zone: string;
   verts: number[] = [];
   rank: number[] = [];
-  spots: Record<number, { x: number; z: number; yaw: number }> = {};
+  /** Each excavator's trucks' loading spot; `lined`: a truck backs onto it and drives off it lined up (truckSpot);
+   *  `down`: backing onto it all the way down the way in, turned round above it (a pit too tight to turn round in). */
+  spots: Record<number, { x: number; z: number; yaw: number; lined?: boolean; down?: boolean }> = {};
   loading: Record<number, number> = {};
   totalVol = 0;
   done = false;
@@ -417,6 +421,15 @@ export class Pit {
     for (const c of cands.slice(0, 4)) if (w.nav.find(this.entry.x, this.entry.z, c.x, c.z, 1, 3000)) return { x: c.x, z: c.z };
     return this.entry;
   }
+  /**
+   * Where its trucks come in from: the holding bay on the way in (else the entrance; a shallow pit's anchor). A loading
+   * spot is one only if a truck gets to it from there — not from inside the pit, whose way in the excavator may have
+   * cut off (digging the ground beside it last, from a stand inside).
+   */
+  truckFrom(): { x: number; z: number } {
+    for (const en of zoneById.get(this.zone)?.entries ?? []) if (en.hold !== undefined) return en.pts[en.hold];
+    return this.shallow ? this.anchor : this.entry;
+  }
   /** A loading spot stays usable only while the ground under the whole truck is open (and finished). */
   spotValid(w: World, s: { x: number; z: number; yaw: number }): boolean {
     const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
@@ -426,8 +439,14 @@ export class Pit {
     }
     return true;
   }
-  /** Truck loading spot near an excavator, reachable from the zone anchor. */
-  truckSpot(w: World, ex: number, ez: number): { x: number; z: number; yaw: number } | null {
+  /**
+   * Truck loading spot near an excavator. With `way` (whether a truck's body fits on the spot, and what its way onto
+   * it and off it again costs, lined up: null if it cannot back onto it and drive off it so, docs/EARTHWORK.md §6
+   * 砂石車的裝載位), the cheapest of the first SPOT_TRIES it fits on (those nearest the way in and facing its way out
+   * first), a truck standing on it the way the spot faces; without, or with none it gets onto lined up, the nearest
+   * it gets to at all from where its trucks come in (truckFrom: it then stands the way it drove in).
+   */
+  truckSpot(w: World, ex: number, ez: number, way?: { fits: (s: { x: number; z: number; yaw: number }) => boolean; cost: (s: { x: number; z: number; yaw: number }) => { cost: number; down: boolean } | null }): { x: number; z: number; yaw: number; lined?: boolean; down?: boolean } | null {
     const preHold: { x: number; z: number }[] = [];
     // the way in up to the holding bay, and on past it as far as the nose of a truck waiting there: a truck loading
     // must stand clear of both with all of its body, or the next one cannot get to the bay (docs/TRAFFIC.md P5)
@@ -443,11 +462,12 @@ export class Pit {
     }
     // (the truck stands there the way it drove in: Vehicle.plan leaves the way in at its point nearest the spot, from
     // the holding bay on, and drives across to it, so it faces away from that point, whatever the spot's yaw)
-    const clearOfWayIn = (x: number, z: number) => {
+    // (standing the way `yaw` says, given: lined up with the spot)
+    const clearOfWayIn = (x: number, z: number, yaw?: number) => {
       if (!keep.length) return true;
       let d = past[0];
       for (const p of past) if (Math.hypot(p.x - x, p.z - z) < Math.hypot(d.x - x, d.z - z)) d = p;
-      const l = Math.hypot(x - d.x, z - d.z) || 1, fx = (x - d.x) / l, fz = (z - d.z) / l;
+      const l = Math.hypot(x - d.x, z - d.z) || 1, fx = yaw === undefined ? (x - d.x) / l : Math.sin(yaw), fz = yaw === undefined ? (z - d.z) / l : Math.cos(yaw);
       // (nor any of it on a road: P5)
       for (const s of [-SPOT_LEN, 0, SPOT_LEN]) for (const q of [-1, 1]) if (w.isRoadAt(x + fx * s + fz * q * 1.25, z + fz * s - fx * q * 1.25)) return false;
       for (let s = -SPOT_AXIS; s <= SPOT_AXIS + 1e-6; s += 0.5) {
@@ -456,7 +476,7 @@ export class Pit {
       }
       return true;
     };
-    const cands: { x: number; z: number; yaw: number; d: number; clear: boolean }[] = [];
+    const cands: { x: number; z: number; yaw: number; d: number; clear: boolean; clearYaw: boolean }[] = [];
     for (const R of [4.8, 5.6, 6.4]) for (let a = 0; a < 16; a++) {
       const ang = (a / 16) * Math.PI * 2;
       const x = ex + Math.sin(ang) * R, z = ez + Math.cos(ang) * R;
@@ -476,11 +496,22 @@ export class Pit {
         // prefer spots whose nose points back toward the way in (easy exit) and that are close to it
         const toA = Math.atan2(this.entry.x - x, this.entry.z - z);
         const align = Math.abs(Math.atan2(Math.sin(toA - yaw), Math.cos(toA - yaw)));
-        cands.push({ x, z, yaw, d: Math.hypot(x - this.entry.x, z - this.entry.z) * 0.5 + align * 3 + (nearApproach ? 25 : 0), clear });
+        const d = Math.hypot(x - this.entry.x, z - this.entry.z) * 0.5 + align * 3 + (nearApproach ? 25 : 0);
+        cands.push({ x, z, yaw, d, clear, clearYaw: !!way && clearOfWayIn(x, z, yaw) });
       }
     }
+    if (way) {
+      // lined up: of the first it fits on, the one a truck's way onto and off costs least (clear of the way in first)
+      const fit = cands.filter((c) => way.fits(c)).sort((a, b) => a.d - b.d);
+      for (const list of [fit.filter((c) => c.clearYaw), fit.filter((c) => !c.clearYaw)]) {
+        let best: (typeof cands)[number] | null = null, bc = Infinity, down = false;
+        for (const c of list.slice(0, SPOT_TRIES)) { const k = way.cost(c); if (k && k.cost < bc) { bc = k.cost; best = c; down = k.down; } }
+        if (best) return { x: best.x, z: best.z, yaw: best.yaw, lined: true, ...(down ? { down } : {}) };
+      }
+      w.stats.count('truckSpotNotLined');
+    }
     cands.sort((a, b) => a.d - b.d);
-    const from = this.shallow ? this.anchor : this.entry;
+    const from = this.truckFrom();
     // clear of the way in first; only where none is (the excavator digging right by it), the best of the rest
     for (const list of [cands.filter((c) => c.clear), cands.filter((c) => !c.clear)]) for (const c of list.slice(0, 10)) {
       if (w.nav.find(from.x, from.z, c.x, c.z, 1, 6000)) return { x: c.x, z: c.z, yaw: c.yaw };

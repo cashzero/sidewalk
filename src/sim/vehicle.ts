@@ -5,12 +5,18 @@ import type { World } from './world.ts';
 import { angleDiff, clamp, wrapAngle, type V2 } from '../core/math.ts';
 import { zoneById, EDGE_PORTS, GATE_TILES, ROUND_THE_BLOCK, tileCx, tileCz, tileOf, laneOffsetFor, washingOut, type ZoneDef } from './layout.ts';
 import { DX, DZ, dirOf } from './nav.ts';
+import type { Pose } from './reedsShepp.ts';
 
 export interface LockEv { s: number; acq?: string; cap?: number; rel?: string; hold?: number; done?: boolean }
 /** A leg of a route driven one way. `yaw` (with a heading for each point) marks a planned manoeuvre
  *  (src/sim/maneuver.ts): it is driven along exactly, `s` its progress (m) and `off` how far the vehicle stood off
- *  its start when it began it ([dx, dz, dyaw], faded out over the first metres). */
-export interface Chunk { p: number[]; rev: boolean; vmax: number; ev: LockEv[]; len: number; san?: boolean; yaw?: number[]; s?: number; off?: number[] }
+ *  its start when it began it ([dx, dz, dyaw], faded out over the first metres). `goal`: the pose the manoeuvre ends
+ *  at and how it gets there ([x, z, yaw, arriving 1 backing / 0 forwards / -1 either, 1 forwards all the way / 0]), the
+ *  same on each of its legs, for
+ *  Vehicle.poseLeg to plan it again from where the vehicle stands when it gets to it off its start. `ahead`: its first
+ *  leg, planned before the way was clear (the vehicles about not looked at): looked at again as it gets to it, once
+ *  the locks it waits for there are its own, and planned again if a vehicle stands in its way. */
+export interface Chunk { p: number[]; rev: boolean; vmax: number; ev: LockEv[]; len: number; san?: boolean; yaw?: number[]; s?: number; off?: number[]; goal?: number[]; ahead?: boolean }
 
 /** Remove short stubs that reverse direction (cusps) — they make pursuit controllers orbit. */
 export function sanitizeChunk(ch: Chunk, x: number, z: number) {
@@ -38,6 +44,12 @@ export function sanitizeChunk(ch: Chunk, x: number, z: number) {
 const REROUTE_MAX = 3, REROUTE_CLEAR = 8;
 /** Further off the start of a planned manoeuvre than this (m) when it gets to it, a vehicle plans it again. */
 const RAIL_REPLAN = 0.3;
+/** From how many of the points of a zone's way in nearest a pose (the nearest first) a vehicle tries to plan its way
+ *  onto it lined up in one go (Vehicle.plan, poseLeg); for a `down` target it then searches for one from the holding
+ *  bay. */
+const POSE_FROM = 3;
+/** Onto how many of the first points of a zone's way out a vehicle leaving it tries to drive lined up in one go. */
+const EXIT_FROM = 3;
 /** What a vehicle stands off a planned manoeuvre's start fades out over this many metres of it. */
 const RAIL_FADE = 2.5;
 /** The pose at arc length `s` along a planned manoeuvre (between its points, the heading turned the short way). */
@@ -56,9 +68,21 @@ function railAt(ch: Chunk, s: number): { x: number; z: number; yaw: number } {
   return { x: P[m - 2], z: P[m - 1], yaw: Y[Y.length - 1] };
 }
 
+/** Two legs belong to the same planned manoeuvre (Chunk.goal). */
+const sameGoal = (a: number[] | undefined, b: number[]) => !!a && a.length === b.length && a.every((v, i) => v === b[i]);
+
 /** `wait`: extra locks to take at the zone's hold point before its single-lane access (e.g. the
- *  excavator's loading slot, so a truck never goes down the ramp to queue behind another one). */
-export type Dest = { zone: string; target?: { x: number; z: number; yaw?: number }; wait?: string[] } | { port: string };
+ *  excavator's loading slot, so a truck never goes down the ramp to queue behind another one). A target with a `yaw`
+ *  is a pose, which a vehicle planning its poses in that zone (Vehicle.posesIn) arrives at lined up, backing in with
+ *  `rev` (a dump truck to its loading spot); `down`: backing all the way down the zone's way in, turned round above
+ *  (its way searched for from the holding bay). */
+export type Dest = { zone: string; target?: { x: number; z: number; yaw?: number; rev?: boolean; down?: boolean }; wait?: string[] } | { port: string };
+
+/** How Vehicle.poseLeg plans: arriving backing (`lastRev` true), forwards (false) or either; `fwd`: forwards all the
+ *  way, never backing (a truck with a load on); `direct`: only in one go from where it starts; `quick`: so, and only
+ *  in one of the shapes worked out at once, not searched for (a cheap first try); `ahead`: before the way is clear
+ *  (vehicles about not looked at; Chunk.ahead). */
+export interface PoseLegOpts { lastRev?: boolean; fwd?: boolean; direct?: boolean; quick?: boolean; ahead?: boolean }
 
 /** Speed limits (m/s): city streets, site roads, off-road legs (a zone's way in or out, a site machine's way across the
  *  site: driving at it forward is what `merging` recognises as coming off the site onto a road), reversing. */
@@ -140,11 +164,11 @@ export function rerouteOffroad(w: World, self: Vehicle, cls: 1 | 2, go: (x: numb
   return true;
 }
 /** The other vehicles on site within `r` m of `self` (with `still`, only those standing still: arrived, or stopped), as
- *  Nav.bodyMask cells for `self` to route round; undefined if there are none. */
-export function vehicleMask(w: World, self: Vehicle, still: boolean, r: number): Uint8Array | undefined {
+ *  Nav.bodyMask cells for `self` to route round, all but `except`; undefined if there are none. */
+export function vehicleMask(w: World, self: Vehicle, still: boolean, r: number, except = 0): Uint8Array | undefined {
   const bodies: { ax: number; az: number; bx: number; bz: number; r: number }[] = [];
   for (const e of w.list) {
-    if (!(e instanceof Vehicle) || e === self || e.removed || !e.active || e.offsite || Math.hypot(e.x - self.x, e.z - self.z) > r) continue;
+    if (!(e instanceof Vehicle) || e === self || (except && e.id === except) || e.removed || !e.active || e.offsite || Math.hypot(e.x - self.x, e.z - self.z) > r) continue;
     if (still && !e.arrived && Math.abs(e.speed) > 0.3) continue;
     const fx = Math.sin(e.yaw), fz = Math.cos(e.yaw), hl = Math.max(0, e.halfL - e.halfW), rear = Math.max(0, e.rearExtent() - e.halfW);
     bodies.push({ ax: e.x - fx * rear, az: e.z - fz * rear, bx: e.x + fx * hl, bz: e.z + fz * hl, r: e.halfW });
@@ -158,9 +182,21 @@ class RouteBuilder {
   lastX: number; lastZ: number;
   constructor(x: number, z: number) { this.lastX = x; this.lastZ = z; }
   private open(rev: boolean, vmax: number) {
-    if (this.cur && this.cur.rev === rev && this.cur.vmax === vmax) return;
+    if (this.cur && !this.cur.yaw && this.cur.rev === rev && this.cur.vmax === vmax) return;
     this.cur = { p: [this.lastX, this.lastZ], rev, vmax, ev: [], len: 0 };
     this.chunks.push(this.cur);
+  }
+  /** A planned manoeuvre's legs (Chunk.yaw), from where the route has got to. Events waiting at a leg not yet driven
+   *  (a lock to take before setting off) go to the start of the first; events after it, to the end of the last. */
+  addRail(legs: Chunk[]) {
+    if (!legs.length) return;
+    if (this.cur && !this.cur.yaw && this.cur.p.length === 2 && this.chunks[this.chunks.length - 1] === this.cur) {
+      for (const ev of this.cur.ev) legs[0].ev.push({ ...ev, s: 0 });
+      this.chunks.pop();
+    }
+    for (const c of legs) this.chunks.push(c);
+    const last = legs[legs.length - 1];
+    this.cur = last; this.lastX = last.p[last.p.length - 2]; this.lastZ = last.p[last.p.length - 1];
   }
   add(x: number, z: number, rev: boolean, vmax: number) {
     if (Math.hypot(x - this.lastX, z - this.lastZ) < 0.6) return;
@@ -298,10 +334,23 @@ export class Vehicle extends Entity {
     if (!ch) { this.finishRoute(w); return true; }
     if (!ch.san && this.si === 0 && ch.ev.length === 0) sanitizeChunk(ch, this.x, this.z);
     if (ch.yaw && ch.s === undefined) {
+      if (ch.ahead) {
+        // a manoeuvre planned ahead (Chunk.ahead): once the locks it waits for at its start are its own (it stands
+        // still for them here), looked at again against the vehicles about now (the one it waited for gone), and
+        // planned again from here only if one stands in its way (railClear)
+        for (const ev of ch.ev) {
+          if (!ev.acq || ev.done || ev.s > 0.5) continue;
+          if (!w.locks.acquire(ev.acq, this.id, ev.cap ?? 1)) { this.speed = 0; this.wait = this.lastWait = 'queue'; return false; }
+          if (!this.held.includes(ev.acq)) this.held.push(ev.acq);
+          if (!ev.rel) ev.done = true;
+        }
+        ch.ahead = false;
+        if (!this.railClear(w, this.goalLegs()) && this.replanManeuver(w)) return false;
+      }
       // starting a planned manoeuvre: from where it stands now (normally its very start; pushed off it, the
       // vehicle may plan it again from here)
-      const off = [this.x - ch.p[0], this.z - ch.p[1], angleDiff(ch.yaw[0], this.yaw)];
-      if ((Math.hypot(off[0], off[1]) > RAIL_REPLAN || Math.abs(off[2]) > 0.1) && this.replanManeuver(w)) return false;
+      const off = [this.x - ch.p[0], this.z - ch.p[1], angleDiff(ch.yaw[0], this.yaw)], [tolD, tolA] = this.railTolerance();
+      if ((Math.hypot(off[0], off[1]) > tolD || Math.abs(off[2]) > tolA) && this.replanManeuver(w)) return false;
       ch.s = 0; ch.off = off;
     }
     const P = ch.p, n = P.length / 2;
@@ -624,8 +673,12 @@ export class Vehicle extends Entity {
             const lane = this.zoneLocks ? z.lane : undefined;
             if (this.zoneLocks) for (const key of dest.wait ?? []) rb.event({ acq: key }, 0);
             if (lane) rb.event({ acq: lane }, 0);
-            const ok = this.innerLeg(w, rb, dest.target.x, dest.target.z);
-            if (!ok) return false;
+            // (to a pose: lined up on the way, if it plans its poses here)
+            const tg = dest.target;
+            // (round the vehicles about now: it sets off at once, its locks taken here)
+            const legs = tg.yaw !== undefined && this.posesIn(w, z.id) ? this.poseLeg(w, { x: this.x, z: this.z, yaw: this.yaw }, { x: tg.x, z: tg.z, yaw: tg.yaw }, { lastRev: tg.rev }) : null;
+            if (legs) rb.addRail(legs);
+            else if (!this.innerLeg(w, rb, tg.x, tg.z)) return false;
             if (lane) rb.event({ rel: lane });
           }
           this.commit(w, rb, dest);
@@ -651,7 +704,26 @@ export class Vehicle extends Entity {
           let bd = Infinity;
           for (let k = 0; k < best.pts.length - 1; k++) { const d = Math.hypot(best.pts[k].x - this.x, best.pts[k].z - this.z); if (d < bd) { bd = d; k0 = k; } }
         }
-        if (z.inner) { if (!this.innerLeg(w, rb, best.pts[k0].x, best.pts[k0].z)) rb.add(best.pts[k0].x, best.pts[k0].z, false, V_FREE); }
+        if (z.inner) {
+          // (planning its poses here: onto the way out lined up with it, onto the first of its first few points it
+          // gets to so in one go: forwards all the way if it can — a truck loaded at a pit drives out nose first — else
+          // turning round on the way; round the vehicles standing about now, setting off at once. Not searched for)
+          let legs: Chunk[] | null = null;
+          if (this.posesIn(w, z.id)) {
+            const tries: { k: number; fwd: boolean }[] = [];
+            for (const fwd of [true, false]) for (let k = k0; k < Math.min(best.pts.length - 1, k0 + EXIT_FROM); k++) tries.push({ k, fwd });
+            for (const t of tries) {
+              const p = best.pts[t.k], q = best.pts[t.k + 1];
+              if (q.x === p.x && q.z === p.z) continue;
+              legs = this.poseLeg(w, { x: this.x, z: this.z, yaw: this.yaw }, { x: p.x, z: p.z, yaw: Math.atan2(q.x - p.x, q.z - p.z) }, { lastRev: false, fwd: t.fwd, quick: true });
+              if (legs) { k0 = t.k; break; }
+            }
+            if (!legs) w.stats.count('poseExitMiss');
+          }
+          const p = best.pts[k0];
+          if (legs) rb.addRail(legs);
+          else if (!this.innerLeg(w, rb, p.x, p.z)) rb.add(p.x, p.z, false, V_FREE);
+        }
         // clear of the way in (by default: back on the road): hand back the lane, loading slot and
         // zone place — only now may the next truck leave the holding bay, and any re-plan past
         // Exit.clear starts from the exit road tile instead of re-claiming the single-lane exit
@@ -696,6 +768,7 @@ export class Vehicle extends Entity {
     // which the target can actually be reached (e.g. stop at the top of a ramp that is still being
     // cut, or on the undug side of a shallow pit, instead of driving into a hole first)
     let last = bestE.pts.length - 1;
+    let poseLegs: Chunk[] | null = null;
     if (dest.target && z.inner && rf >= 999) {
       const tg = dest.target, cls = this.tracked ? 2 : this.navCls;
       // (never short of the hold point: the lane locks are taken there)
@@ -706,7 +779,21 @@ export class Vehicle extends Entity {
       const av = this.legAvoid(w);
       const clearTo = (k: number) => { for (let q = k0; q <= k; q++) if (w.nav.masked(av!, bestE.pts[q].x, bestE.pts[q].z)) return false; return true; };
       let found = false;
-      if (av) for (const o of order) { if (clearTo(o.k) && w.nav.find(bestE.pts[o.k].x, bestE.pts[o.k].z, tg.x, tg.z, cls, 4000, av)) { last = o.k; found = true; break; } }
+      // a pose, for a vehicle planning its poses here: from the nearest of the first few points of the way in from
+      // which it gets to it lined up in one go (backing in, if it is to: turning round on the floor of a pit with room
+      // for it), facing along the way in there; or (`down`: a pit too tight to turn round in) from the holding bay,
+      // the way searched for: turning round above, and backing all the way down
+      if (tg.yaw !== undefined && this.posesIn(w, z.id)) {
+        const tries = order.slice(0, POSE_FROM).map((o) => ({ k: o.k, quick: true }));
+        if (tg.down) tries.push({ k: k0, quick: false });
+        for (const t of tries) {
+          if (av && !clearTo(t.k)) continue;
+          const p = bestE.pts[t.k], q = bestE.pts[t.k - 1];
+          poseLegs = this.poseLeg(w, { x: p.x, z: p.z, yaw: Math.atan2(p.x - q.x, p.z - q.z) }, { x: tg.x, z: tg.z, yaw: tg.yaw }, { lastRev: tg.rev, ahead: true, quick: t.quick });
+          if (poseLegs) { last = t.k; found = true; break; }
+        }
+      }
+      if (av && !found) for (const o of order) { if (clearTo(o.k) && w.nav.find(bestE.pts[o.k].x, bestE.pts[o.k].z, tg.x, tg.z, cls, 4000, av)) { last = o.k; found = true; break; } }
       if (!found) for (const o of order) { if (w.nav.find(bestE.pts[o.k].x, bestE.pts[o.k].z, tg.x, tg.z, cls, 4000)) { last = o.k; break; } }
     }
     for (let k = 0; k <= last; k++) {
@@ -721,7 +808,8 @@ export class Vehicle extends Entity {
     }
     // in its bay: the next one may come into the holding bay
     if (hb) rb.event({ rel: hb });
-    if (dest.target && z.inner) {
+    if (poseLegs) rb.addRail(poseLegs);
+    else if (dest.target && z.inner) {
       // unreachable targets end at the zone anchor (safe) instead of a straight line through obstacles
       this.innerLeg(w, rb, dest.target.x, dest.target.z);
     }
@@ -752,8 +840,44 @@ export class Vehicle extends Entity {
   protected legAvoid(_w: World): Uint8Array | undefined { return undefined; }
   /** About to drive a planned manoeuvre (Chunk.yaw) from somewhere off its start (it came along a way it does not
    *  follow exactly, or backed off to let someone by): plan it again from here, returning true if it did. By
-   *  default it blends in from where it stands. */
-  protected replanManeuver(_w: World): boolean { return false; }
+   *  default, a manoeuvre planned by poseLeg (Chunk.goal) is planned again by it, in one go, its lock events kept
+   *  (those at its start at the start of the new one, the rest at its end); otherwise, or if it cannot be done in one
+   *  go from here, it blends in from where it stands. */
+  /** The legs of the planned manoeuvre it is on (from the current one on, those with its Chunk.goal). */
+  private goalLegs(): Chunk[] {
+    const g = this.route[this.ci]?.goal;
+    if (!g) return [];
+    let j = this.ci;
+    while (j + 1 < this.route.length && sameGoal(this.route[j + 1].goal, g)) j++;
+    return this.route.slice(this.ci, j + 1);
+  }
+  protected replanManeuver(w: World): boolean {
+    const g = this.route[this.ci]?.goal;
+    if (!g) return false;
+    const j = this.ci + this.goalLegs().length - 1;
+    const legs = this.poseLeg(w, { x: this.x, z: this.z, yaw: this.yaw }, { x: g[0], z: g[1], yaw: g[2] }, { lastRev: g[3] < 0 ? undefined : g[3] > 0, fwd: g[4] === 1, direct: true });
+    if (!legs || !legs.length) return false;
+    const first = legs[0], last = legs[legs.length - 1];
+    for (let k = this.ci; k <= j; k++) for (const ev of this.route[k].ev) {
+      if (ev.done) continue;
+      if (k === this.ci && ev.s <= 0.5) first.ev.push({ ...ev, s: 0 }); else last.ev.push({ ...ev, s: last.len });
+    }
+    this.route.splice(this.ci, j - this.ci + 1, ...legs);
+    this.si = 0;
+    w.stats.count('poseReplan');
+    return true;
+  }
+  /** Whether its legs inside zone `zone` to a target with a heading are planned as poses (poseLeg). */
+  protected posesIn(_w: World, _zone: string): boolean { return false; }
+  /** How far off the start of a planned manoeuvre it may stand when it gets to it, and still drive it as planned (m,
+   *  rad; what it stands off fades out over RAIL_FADE metres): further off, it plans it again from there. */
+  protected railTolerance(): [number, number] { return [RAIL_REPLAN, 0.1]; }
+  /** Whether a manoeuvre planned ahead (Chunk.ahead) is still clear of the vehicles about now, all the way: then it is
+   *  driven as planned, not planned again. Not by default. */
+  protected railClear(_w: World, _legs: Chunk[]): boolean { return false; }
+  /** A manoeuvre (legs to drive along exactly, Chunk.yaw, each with its Chunk.goal) from `from` to `to` (PoseLegOpts).
+   *  Null where it has none (it then drives the plain way, Nav.find's). None by default. */
+  protected poseLeg(_w: World, _from: Pose, _to: Pose, _o: PoseLegOpts = {}): Chunk[] | null { return null; }
   /** Held up for a few seconds by `b` in the way (a vehicle standing still, or nose to nose with one waiting for it;
    *  a person standing about): re-route round it (or give up the trip), returning true if it did. By default it
    *  waits, and pushes through as a last resort (see drive). */

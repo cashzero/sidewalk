@@ -47,6 +47,54 @@ test('pit C ramp: one truck at a time, the next one waits off the road, nobody p
   assert.ok(p1 > p0 + 0.06, `excavation went on (${(p0 * 100).toFixed(0)}% → ${(p1 * 100).toFixed(0)}%)`);
 });
 
+test('pit C: an empty truck backs onto its loading spot lined up (turned round above the pit, too tight to turn in); loaded, it drives out nose first', () => {
+  // pit C is too tight for a truck's 7 m turning circle: it turns round above (the holding bay, the site road) and
+  // backs all the way down the ramp to the excavator; loaded, straight up the ramp — no turning on the pit floor
+  const w = newGame();
+  const PIT = { x0: 16, z0: 3.5, x1: 42, z1: 24 };
+  const st = new Map<number, { x: number; z: number; yaw: number; phase: string; back: number; whole: boolean; hist: { s: number; yaw: number }[]; s: number; yawAcc: number }>();
+  const arrivals: string[] = [], askew: string[] = [], loadedBack: string[] = [], spun: string[] = [];
+  let backedIn = 0, whole = 0;
+  const r = run(w, 4, {
+    until: (ww) => {
+      for (const t of trucks(ww) as (Vehicle & { phase: string; loaded: boolean; dock: unknown })[]) {
+        const p = st.get(t.id);
+        if (!p) { st.set(t.id, { x: t.x, z: t.z, yaw: t.yaw, phase: t.phase, back: 0, whole: false, hist: [], s: 0, yawAcc: t.yaw }); continue; }
+        const d = Math.hypot(t.x - p.x, t.z - p.z), inPit = inside(PIT, t.x, t.z);
+        // (a trip watched from its start: not one already on its way when the run began)
+        if (t.phase === 'toLoad' && p.phase !== 'toLoad') { p.back = 0; p.whole = true; }
+        if (t.phase === 'toLoad' && t.moveDir < 0) p.back += d;
+        if (t.phase === 'toDump' && t.loaded && inPit && t.moveDir < 0 && d > 0.05) loadedBack.push(`${t.name} backed ${d.toFixed(1)} m at (${t.x.toFixed(1)}, ${t.z.toFixed(1)})`);
+        if (p.phase === 'toLoad' && t.phase === 'loading') {
+          const tk = t.taskId ? ww.tasks.get(t.taskId) : undefined, sp = tk?.d.pit === 'C' ? ww.earth.pits.C.spots[tk.d.exc] : undefined;
+          if (sp) {
+            const off = Math.hypot(sp.x - t.x, sp.z - t.z), a = Math.abs(Math.atan2(Math.sin(t.yaw - sp.yaw), Math.cos(t.yaw - sp.yaw)));
+            arrivals.push(t.name);
+            if (!sp.lined || off > 0.3 || a > 5 / 57.3 || t.dock) askew.push(`${t.name} ${off.toFixed(2)} m, ${(a * 57.3).toFixed(0)}° off its spot${sp.lined ? '' : ' (not one to get onto lined up)'}${t.dock ? ', settling onto it' : ''}`);
+            if (p.whole) { whole++; if (p.back > 8) backedIn++; }
+          }
+          p.back = 0; p.whole = false;
+        }
+        // turning on the pit floor sharper than its turning circle: heading change beyond what the distance driven allows
+        p.s += d; p.yawAcc += Math.atan2(Math.sin(t.yaw - p.yaw), Math.cos(t.yaw - p.yaw));
+        p.hist.push({ s: p.s, yaw: p.yawAcc });
+        while (p.hist.length > 2 && p.s - p.hist[1].s > 3) p.hist.shift();
+        let worst = 0;
+        for (const q of p.hist) worst = Math.max(worst, Math.abs(p.yawAcc - q.yaw) - (p.s - q.s) / t.turnR);
+        if (inPit && worst > 12 / 57.3) { spun.push(`${t.name} at (${t.x.toFixed(1)}, ${t.z.toFixed(1)}) ${(worst * 57.3).toFixed(0)}° too sharp`); p.hist = [{ s: p.s, yaw: p.yawAcc }]; }
+        p.x = t.x; p.z = t.z; p.yaw = t.yaw; p.phase = t.phase;
+      }
+      return false;
+    },
+  });
+  assert.deepEqual(r.violations, [], fmt(r));
+  assert.ok(arrivals.length >= 4, `trucks loaded at pit C: ${arrivals.length}`);
+  assert.deepEqual(askew, [], 'a truck got to its loading spot not lined up with it');
+  assert.ok(whole >= 3 && backedIn === whole, `trucks that backed down onto their spot: ${backedIn} of ${whole} watched from the start of their trip`);
+  assert.deepEqual(loadedBack, [], 'a loaded truck backed in the pit');
+  assert.deepEqual(spun, [], 'a truck turned sharper than it steers in the pit');
+});
+
 test('pit B: trucks and the excavator get in and out without passing through the parked mobile crane', () => {
   const w = greenfield();
   const AREA = { x0: -62, z0: 6, x1: -26, z1: 36 };
