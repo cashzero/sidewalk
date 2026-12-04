@@ -12,7 +12,7 @@ import type { Vehicle } from './vehicle.ts';
 import type { Entity } from './entity.ts';
 import { DumpTruck } from './agents/earthmovers.ts';
 import type { Worker } from './agents/worker.ts';
-import { craneLanding, handLanding, liftLandingsOpen } from './landing.ts';
+import { DECK_EMPTY, craneLanding, deckHold, handLanding, liftLandingsOpen } from './landing.ts';
 import { isPaintPourElem, pourCursor, pourCrewSpot } from './pour.ts';
 import { clamp } from '../core/math.ts';
 import { opRigDone, opRigReady, partDropped, partPicked } from './craneWorks.ts';
@@ -63,6 +63,7 @@ export class Logistics {
     this.spawnDeliveries(w);
     this.planUnloads(w);
     this.planLifts(w);
+    this.clearDecks(w);
     this.planTransfers(w);
     this.dispatchMixers(w);
   }
@@ -220,6 +221,12 @@ export class Logistics {
     // lifts still waiting for a crane whose floor landing has since closed over (or is about to): hand delivery
     // takes over on the next pass
     for (const t of w.tasks.list()) if (t.type === 'lift' && t.state === 'pending' && !t.d.unload && !liftLandingsOpen(w, t)) this.liftFailed(t);
+    // deliveries not yet picked up to a deck now kept clear for its pour (landing.ts deckHold): called off
+    for (const t of w.tasks.list()) {
+      if (t.state !== 'pending' || (t.type !== 'lift' && t.type !== 'carry') || t.d.unload) continue;
+      const to = w.inv.stores[t.type === 'lift' ? (t.d.to.type === 'store' ? t.d.to.id : '') : t.d.to];
+      if (to && deckHold(w, to)) this.liftFailed(t);
+    }
     const ear = this.earmarks(w);
     const spare = (s: Store, m: Material) => this.spare(w, s, m, ear);
     const open = w.tasks.countBy((t) => t.type === 'lift' && !t.d.unload);
@@ -243,6 +250,7 @@ export class Logistics {
     for (const d of sorted) {
       const st = w.inv.stores[d.store]; if (!st) continue;
       if (!handLanding(w, st)) continue;   // no floor under that landing yet
+      if (deckHold(w, st)) continue;       // a deck about to be poured, or setting, takes nothing
       const m = d.mat;
       let need = d.units - st.stock[m] - st.inbound[m];
       if (need <= 1e-6) continue;          // any shortfall (a 0.05 cut-off deadlocked on float residue)
@@ -378,6 +386,45 @@ export class Logistics {
       if (need <= 1e-6 || open >= max) break;
     }
     return need;
+  }
+  /**
+   * A deck whose pour is due is cleared first: what still stands on its landing (the rebar and formwork left over
+   * from the work on it) goes back to the nearest yard pad or laydown with room for it — by crane while the landing is
+   * open to the sky and a crane reaches both ends, by hand otherwise. The pour waits for it (Construction, 'deckClear').
+   */
+  clearDecks(w: World) {
+    for (const k in w.inv.stores) {
+      const s = w.inv.stores[k];
+      if (s.kind !== 'stage' || deckHold(w, s) !== 'pour') continue;
+      const b = w.bmap[s.b], prio = 6 + b.priority;
+      for (const m of MATERIALS) {
+        let left = w.inv.available(s, m);
+        if (left <= DECK_EMPTY) continue;
+        const pads = [...w.inv.pads(m), ...w.inv.pads(m, 'laydown')].filter((p) => w.inv.space(p, m) > DECK_EMPTY)
+          .sort((a, c) => Math.hypot(a.x - s.x, a.z - s.z) - Math.hypot(c.x - s.x, c.z - s.z) || (a.id < c.id ? -1 : 1));
+        if (!pads.length) { w.stats.flag('yardFull'); continue; }
+        const crane = craneLanding(w, s) ? pads.filter((p) => craneLanding(w, p) && this.craneCanReach(w, s, p)) : [];
+        for (const p of crane) {
+          while (left > DECK_EMPTY) {
+            const u = Math.min(LIFT_CAP[m], left, w.inv.space(p, m));
+            if (u <= DECK_EMPTY) break;
+            s.reserved[m] += u; p.inbound[m] += u; left -= u;
+            w.tasks.add(w, { type: 'lift', prio, kinds: ['towerCrane', 'mobileCrane'], x: s.x, z: s.z, zone: s.b, b: s.b, label: `清空澆置面 ${MATERIAL_LABEL[m]} → ${w.storeLabel(p)}`, d: { from: { type: 'store', id: s.id }, to: { type: 'store', id: p.id }, mat: m, units: u } });
+          }
+        }
+        if (left <= DECK_EMPTY) continue;
+        // no crane for it: carried off by hand, a few carriers at a time
+        let open = w.tasks.countBy((t) => t.type === 'carry' && t.d.from === s.id);
+        for (const p of pads) {
+          while (left > DECK_EMPTY && open < 3) {
+            const u = Math.min(1, left, w.inv.space(p, m));
+            if (u <= DECK_EMPTY) break;
+            s.reserved[m] += u; p.inbound[m] += u; left -= u; open++;
+            w.tasks.add(w, { type: 'carry', prio: prio - 0.5, kinds: ['worker'], trade: 'laborer', x: s.x, z: s.z, y: s.y, zone: s.b, b: s.b, label: `清空澆置面 搬運 ${MATERIAL_LABEL[m]} → ${w.storeLabel(p)}`, d: { from: s.id, to: p.id, mat: m, units: u } });
+          }
+        }
+      }
+    }
   }
   /** Forklift transfers yard → laydown B (only when a mobile crane serves B). */
   planTransfers(w: World) {

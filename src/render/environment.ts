@@ -439,8 +439,7 @@ export class Environment {
         for (let k = 0; k < 4; k++) g.add(box(0.5, 0.4, 0.15, lm, { x: (k % 2 - 0.5) * 0.6, y: 9 + Math.floor(k / 2) * 0.45, z: 0.15 }));
         const sl = new THREE.SpotLight(0xffeed2, 0, 70, 1.1, 1.0, 1.3); // full penumbra: soft pool, no hard crescent
         sl.position.set(0, 9.2, 0.3); const tgt = new THREE.Object3D(); tgt.position.set(0, 0, 12); g.add(tgt); sl.target = tgt;
-        g.add(sl); this.lampLights.push(sl);
-        g.rotation.y = Math.atan2(-p.x, -p.z);
+        g.add(sl); this.lampLights.push(sl);   // (its yaw, facing the middle of the site, comes from layout.ts)
         break;
       }
       case 'guardHouse': {

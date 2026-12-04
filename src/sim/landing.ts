@@ -5,7 +5,7 @@
 // Everything here is derived live from element and task state (the geometry index is static), so it is identical
 // after save / load.
 import type { World } from './world.ts';
-import { F, type Building, type Elem } from './building.ts';
+import { F, WPS, type Building, type Elem, type WPKind } from './building.ts';
 import type { Store } from './inventory.ts';
 import type { Task } from './tasks.ts';
 
@@ -16,7 +16,8 @@ export const LANDING_HX = 3.0, LANDING_HZ = 1.9;
  *  close over it (no new lifts); 'covered': the deck above is being formed or built over it. */
 export type LandingState = 'none' | 'open' | 'closing' | 'covered';
 
-interface LandingIx { over: number[]; under: number[] }
+/** `deck`: the deck elements (slab and beam, or raft and ground beam) of the landing's own level under it. */
+interface LandingIx { over: number[]; under: number[]; deck: number[] }
 const cache = new WeakMap<Building, Map<number, LandingIx>>();
 
 const overlaps = (e: Elem, x: number, z: number) =>
@@ -29,14 +30,16 @@ export function landingElems(b: Building, level: number): LandingIx {
   let ix = m.get(level);
   if (ix) return ix;
   const { x, z } = b.def.staging;
-  const over: number[] = [], under: number[] = [];
+  const over: number[] = [], under: number[] = [], deck: number[] = [];
   for (const e of b.elems) {
-    if (e.t !== 'slab' && e.t !== 'beam') continue;
+    if (e.t !== 'slab' && e.t !== 'beam' && e.t !== 'raft' && e.t !== 'gbeam') continue;
     if (!overlaps(e, x, z)) continue;
+    if (e.lv === level) deck.push(e.id);
+    if (e.t !== 'slab' && e.t !== 'beam') continue;
     if (e.lv === level + 1) over.push(e.id);
     else if (e.lv === level && e.t === 'slab') under.push(e.id);
   }
-  ix = { over, under };
+  ix = { over, under, deck };
   m.set(level, ix);
   return ix;
 }
@@ -84,6 +87,35 @@ export function liftLandingsOpen(w: World, t: Task): boolean {
   };
   return ok(t.d.from) && ok(t.d.to);
 }
+/** The cure after each flat pour: until it is done the fresh concrete takes no load. */
+const SET_AFTER: Partial<Record<WPKind, WPKind>> = { blinding: 'blindingCure', raftPour: 'raftCure', slabPour: 'slabSet' };
+/** Less than this on a landing counts as nothing (float residue of the inventory sums). */
+export const DECK_EMPTY = 1e-3;
+/**
+ * Whether the deck a floor landing stands on is to be kept clear for its concrete: 'pour' from the time the flat pour
+ * (blinding, raft, slab) covering the landing is due — its forms and rebar done — until it is cast, 'setting' while
+ * that concrete sets. Concrete is never placed round material left on the deck: the landing takes no more material
+ * in that time, what is still on it when the pour falls due is taken off (Logistics.clearDecks), and the pour waits
+ * for it ('deckClear'). Derived from work package state, nothing stored.
+ */
+export function deckHold(w: World, s: Store): 'pour' | 'setting' | null {
+  if (s.kind !== 'stage') return null;
+  const b = w.bmap[s.b];
+  const ix = landingElems(b, s.level);
+  let hold: 'pour' | 'setting' | null = null;
+  for (const id of b.wps) {
+    const wp = w.wps[id];
+    const set = SET_AFTER[wp.kind];
+    if (!set || wp.state === 'locked' || WPS[wp.kind].stand(wp.lv, b.base, b.top) !== s.level) continue;
+    if (!wp.items.some((i) => ix.deck.includes(i))) continue;
+    if (wp.state !== 'done') return 'pour';
+    const cure = b.wps.map((c) => w.wps[c]).find((c) => c.kind === set && c.deps.includes(wp.id));
+    if (cure && cure.state !== 'done') hold = 'setting';
+  }
+  return hold;
+}
+/** Material on a floor landing, or on its way there. */
+export const deckLoad = (w: World, s: Store) => w.inv.total(s) + w.inv.totalIn(s);
 /** Crane lifts already under way (assigned) to or from this floor landing. */
 export function liftsAtLanding(w: World, stageId: string): number {
   return w.tasks.countBy((t) => t.type === 'lift' && t.state !== 'pending'

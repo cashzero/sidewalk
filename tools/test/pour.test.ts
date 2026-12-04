@@ -1,8 +1,9 @@
 // Tests for paintbrush concrete pouring (src/sim/pour.ts + pump tracking + flow gating + crew following).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newGame, progress, run } from './kit.ts';
-import { F } from '../../src/sim/building.ts';
+import { newGame, progress, run, fmt } from './kit.ts';
+import { F, WPS } from '../../src/sim/building.ts';
+import { DECK_EMPTY, deckHold, deckLoad, landingElems } from '../../src/sim/landing.ts';
 import { activeStrokePoints, evalPourHeight, pourCrewSpot, pourCursor, pourSpec } from '../../src/sim/pour.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
 import { PumpTruck } from '../../src/sim/agents/trucks.ts';
@@ -246,4 +247,35 @@ test('stationary pipeline only moves when operated by a pour worker, stays conti
   assert.equal(s0.x, s1.x, 'riser X stays fixed across columns');
   assert.equal(s0.z, s1.z, 'riser Z stays fixed across columns');
   assert.equal(s0.y, s1.y, 'riser top Y stays fixed across columns');
+});
+
+test('a flat pour starts only on a cleared deck, and nothing is landed on the deck until its concrete has set', () => {
+  // the demo site's B raft: the raft rebar crew leaves bars over on the landing on the raft (stg:B:0); they used to be
+  // poured round (the bundle then lay on top of the fresh concrete)
+  const w = newGame();
+  const FLAT = new Set(['blinding', 'raftPour', 'slabPour']);
+  const bad: string[] = [];
+  const started = new Set<number>(), clearing = new Set<string>();
+  let raftCured = false;
+  const rep = run(w, 14, {
+    until: () => {
+      for (const t of w.tasks.list()) if (t.label.startsWith('清空澆置面')) clearing.add(t.label);
+      for (const b of w.buildings) for (const id of b.wps) {
+        const wp = w.wps[id];
+        if (!FLAT.has(wp.kind)) continue;
+        const st = w.inv.stores[`stg:${b.id}:${WPS[wp.kind].stand(wp.lv, b.base, b.top)}`];
+        if (!st || !landingElems(b, st.level).deck.some((i) => wp.items.includes(i))) continue;
+        const hold = deckHold(w, st);
+        if (wp.state === 'active' && !started.has(id)) started.add(id);
+        if ((wp.state === 'active' || hold === 'setting') && deckLoad(w, st) > DECK_EMPTY && bad.length < 5)
+          bad.push(`${b.id} ${wp.kind} lv${wp.lv} z${wp.zn} (${wp.state}, ${hold}): ${deckLoad(w, st).toFixed(2)} on the landing`);
+      }
+      raftCured = w.findWP('B', 'raftCure')?.state === 'done';
+      return raftCured;
+    },
+  });
+  assert.equal(fmt(rep), '');
+  assert.deepEqual(bad, [], 'material on a deck being poured or setting');
+  assert.ok(raftCured, 'B raft poured and cured within the run');
+  assert.ok([...clearing].some((l) => l.includes('鋼筋')), `the rebar left over on B's raft was taken off first (${[...clearing].join(', ') || 'no clearing'})`);
 });

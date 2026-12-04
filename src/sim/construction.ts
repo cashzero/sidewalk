@@ -9,7 +9,7 @@ import type { Demand } from './logistics.ts';
 import type { Worker, Loc } from './agents/worker.ts';
 import type { Store } from './inventory.ts';
 import { bRect } from './layout.ts';
-import { landingElems, landingState, liftsAtLanding } from './landing.ts';
+import { DECK_EMPTY, deckHold, deckLoad, landingElems, landingState, liftsAtLanding } from './landing.ts';
 import { hash2 } from '../core/rng.ts';
 import { approach } from '../core/math.ts';
 import { rebarKindFor, rebarLayout, rebarCursor, rebarSpot, rebarOverhead, PLACE_F } from './rebar.ts';
@@ -145,6 +145,9 @@ export class Construction {
             if (wp.state === 'ready') {
               if (!w.isWorkTime()) { wp.block = 'night'; break; }
               if (w.weather.rain > 0.5) { wp.block = 'weather'; break; }
+              // nothing left standing on the deck: the leftovers on its landing go off first (Logistics.clearDecks)
+              const st = w.inv.stores[`stg:${b.id}:${spec.stand(wp.lv, b.base, b.top)}`];
+              if (st && deckHold(w, st) === 'pour' && deckLoad(w, st) > DECK_EMPTY) { wp.block = 'deckClear'; break; }
               if (w.logistics.startPour(w, wp)) { wp.state = 'active'; wp.t0 = w.gm; }
             } else {
               const job = Object.values(w.logistics.jobs).find((j) => j.wp === wp.id);

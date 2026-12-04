@@ -5,6 +5,7 @@ export const WAIT_LABEL: Record<string, string> = {
   noTruck: '等待砂石車', noPump: '等待泵浦車', noMixer: '等待預拌車', noCrew: '人力不足', noMaterial: '工作面缺料', yardEmpty: '材料場缺料', yardFull: '材料場已滿',
   craneBusy: '等待吊車', noRigger: '等待吊掛手', hoist: '等待施工電梯', traffic: '交通壅塞', queue: '排隊等候', weather: '天候停工', night: '夜間停工', curing: '混凝土養護',
   loading: '裝載中', unloading: '卸貨中', route: '路線受阻', gate: '門禁檢查', waitPump: '等待泵送', formwork: '模板不足', excavator: '等待挖土機', landing: '等待吊料口吊運完成',
+  deckClear: '澆置面清空中：剩料移出後才開始澆置',
   noSoil: '土堆無土可鏟，等候購土進場', standTaken: '作業站位被其他車輛佔用，等它移開', lagging: '擋土橫板還沒裝到開挖深度，等候普工安裝',
   goRound: '場外繞行：在路上排隊時擋到要通過的車，先開出工地繞一圈，回來再排',
   // tower crane works (docs/TOWER_CRANE.md): the crane's own waits and why lifts are not dispatched to it

@@ -359,10 +359,17 @@ P('generator', 33, -40.5, 0);
 P('rebarShed', -21, -34, 0, 16, 10, 5.5);
 // Pipe stacks / misc materials
 P('pipeStack', -40, -38, 0); P('pipeStack', -45, -38, 0.1); P('pipeStack', -50, -38.5, -0.05);
-P('pallets', -55, -38, 0); P('pallets', -58, -34, 0.3); P('skip', -60, -40, Math.PI / 2); P('skip', -48, 39.5, 0);
+// (props stand off the roads and clear of every vehicle's way, tools/test/props.test.ts: the second skip used to stand
+// in R4's eastbound lane, where every mixer bound for pump B drove through it; the open ground north of R2 west of the
+// rebar shed is where mixers turn round)
+P('pallets', -55, -38, 0); P('pallets', -58, -34, 0.3); P('skip', -60, -40, Math.PI / 2); P('skip', -33.5, -31, 0);   // beside the rebar shed (offcuts)
 P('sandPile', -40, -31, 0); P('cableReel', -46, -31, 0); P('cableReel', -47.5, -31.4, 0);
 P('formStack', -56, -29, 0); P('formStack', -56, -25, 0);
-P('lightTower', -62, -12, 0); P('lightTower', 62.5, 6, 0); P('lightTower', -8, -21.5, 0); P('lightTower', 10, 27.5, 0); P('lightTower', -62, 41, 0);
+// light towers face the middle of the site; each stands clear of the roads' corner sweeps, of where trucks turn round
+// and of the ways in and out of the bays and work areas (at (-62, -12) mixers turning off R2 onto R5 clipped one, at
+// (-8, -21.5) R2's westbound lane and unload bay 2's way out, at (10, 27.5) plot D's ripping and its way in, at
+// (-62, 41) vehicles turning from R5 onto R4)
+for (const [x, z] of [[-62.5, -27], [62.5, 6], [-17, -26], [11, 17], [24, -5]]) P('lightTower', x, z, Math.atan2(-x, -z));
 P('guardHouse', 28.9, -42, 0); // the one guard house, at the one gate
 P('wheelWash', WHEEL_WASH.x, WHEEL_WASH.z, 0);
 P('jersey', 33.8, -44 + 0.6, 0); P('jersey', 14.2, -44 + 0.6, 0);
@@ -382,10 +389,56 @@ P('canteen', 60.5, -27, Math.PI / 2, 2.44, 9.1, 2.6);
 P('bench', 56.5, -28, Math.PI / 2);
 P('meetingArea', 54, -27, 0);
 export const REST_POINT: V2 = { x: 55, z: -28.5 };
+
+/**
+ * Ground footprint of each kind of prop, as rectangles in the prop's own frame (x across, z along, before its yaw):
+ * the solid parts people and machines must go round, from the prop's model (src/render/environment.ts). A prop
+ * kind missing here has nothing standing on the ground (the wheel wash's grating is driven over: only its spray
+ * frames are solid; the meeting area's canopy is stood under: only its posts are).
+ */
+type LocalRect = [x0: number, z0: number, x1: number, z1: number];
+const sym = (hx: number, hz: number, ox = 0, oz = 0): LocalRect => [ox - hx, oz - hz, ox + hx, oz + hz];
+const PROP_FOOT: Record<string, (p: PropDef) => LocalRect[]> = {
+  container: (p) => [sym(p.w! / 2, p.d! / 2)],
+  canteen: (p) => [sym(p.w! / 2, p.d! / 2)],
+  rebarShed: (p) => [sym(p.w! / 2, p.d! / 2)],
+  officeStair: () => [sym(0.7, 2.0, 0, 0.3)],
+  toilet: () => [sym(0.6, 0.6)],
+  waterTank: () => [sym(1.0, 1.0)],
+  generator: () => [sym(1.4, 0.6)],
+  guardHouse: () => [sym(1.35, 1.35)],
+  pipeStack: () => [sym(2.1, 1.2)],
+  pallets: () => [sym(1.3, 0.55, 0.65)],
+  skip: () => [sym(1.1, 2.3)],
+  sandPile: () => [sym(2.6, 2.6)],
+  cableReel: () => [sym(0.8, 0.42)],
+  formStack: () => [sym(1.2, 0.6)],
+  lightTower: () => [sym(0.7, 1.1)],
+  jersey: () => [sym(2.95, 0.3)],
+  cones: () => [sym(2.6, 0.2)],
+  signBoard: () => [sym(1.6, 0.2)],
+  bench: () => [sym(1.0, 0.25)],
+  wheelWash: () => [sym(0.15, 3, -4.9), sym(0.15, 3, 4.9)],
+  meetingArea: () => [[-1.9, -1.4], [1.9, -1.4], [-1.9, 1.4], [1.9, 1.4]].map(([x, z]) => sym(0.04, 0.04, x, z)),
+};
+/** World-axis-aligned rectangles round the solid parts of a prop (rotated by its yaw, like its model). */
+export function propFootprint(p: PropDef): Rect[] {
+  const f = PROP_FOOT[p.type];
+  if (!f) return [];
+  const c = Math.cos(p.yaw), s = Math.sin(p.yaw);
+  return f(p).map(([x0, z0, x1, z1]) => {
+    // three.js rotation.y: x' = x cos + z sin, z' = -x sin + z cos
+    const xs: number[] = [], zs: number[] = [];
+    for (const [x, z] of [[x0, z0], [x1, z0], [x0, z1], [x1, z1]]) { xs.push(p.x + x * c + z * s); zs.push(p.z - x * s + z * c); }
+    return { x0: Math.min(...xs), z0: Math.min(...zs), x1: Math.max(...xs), z1: Math.max(...zs) };
+  });
+}
 export const MUSTER_POINT: V2 = { x: 30, z: -38 };
 export const WORKER_GATE: V2 = { x: 15.5, z: -46.5 }; // pedestrian gate on the sidewalk
 export const WORKER_SPAWN: V2[] = [{ x: -10, z: -46.5 }, { x: 40, z: -46.5 }];
 
+/** Clearance kept round a prop's footprint (like the storage pads' 0.2 m). */
+export const PROP_MARGIN = 0.2;
 /** Rectangles that block ground navigation. mask: 1 workers, 2 vehicles. */
 export interface Blocker { r: Rect; mask: number }
 export function staticBlockers(): Blocker[] {
@@ -405,6 +458,8 @@ export function staticBlockers(): Blocker[] {
   B(-55.3, 16.4, -50.6, 29.6, 2);
   // Pit C timber lagging staging stack (north of pit C, clear of roads and parking bays)
   B(26.7, -0.5, 29.3, 0.9);
+  // every prop standing on the ground (skips, sand pile, cable reels, form stacks, pallets, light towers, ...)
+  for (const p of PROPS) for (const r of propFootprint(p)) B(r.x0 - PROP_MARGIN, r.z0 - PROP_MARGIN, r.x1 + PROP_MARGIN, r.z1 + PROP_MARGIN);
   return out;
 }
 

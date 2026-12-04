@@ -1,0 +1,91 @@
+// Site props (skips, sand pile, cable reels, form stacks, pallets, light towers, ...) are solid: people and machines go
+// round them, and none stands where vehicles drive.
+//   node --experimental-strip-types --no-warnings --test tools/test/props.test.ts
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { newGame, greenfield, STEPS_PER_HOUR } from './kit.ts';
+import { PROPS, propFootprint, initialRoads, tileCx, tileCz, ZONES, type PropDef } from '../../src/sim/layout.ts';
+import { TILE } from '../../src/sim/config.ts';
+import type { Rect, V2 } from '../../src/core/math.ts';
+import { Vehicle } from '../../src/sim/vehicle.ts';
+
+const name = (p: PropDef) => `${p.type} (${p.x}, ${p.z})`;
+const solid = PROPS.filter((p) => propFootprint(p).length);
+/** Points every 0.25 m over a rectangle. */
+function grid(r: Rect): V2[] {
+  const out: V2[] = [];
+  for (let x = r.x0; x <= r.x1 + 1e-6; x += 0.25) for (let z = r.z0; z <= r.z1 + 1e-6; z += 0.25) out.push({ x: Math.min(x, r.x1), z: Math.min(z, r.z1) });
+  return out;
+}
+const rectDist = (a: Rect, b: Rect) => Math.hypot(Math.max(a.x0 - b.x1, 0, b.x0 - a.x1), Math.max(a.z0 - b.z1, 0, b.z0 - a.z1));
+/** Distance from a rectangle to a segment (sampled along it every 0.1 m). */
+function segDist(r: Rect, a: V2, b: V2): number {
+  const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.1));
+  let d = Infinity;
+  for (let k = 0; k <= n; k++) {
+    const x = a.x + (b.x - a.x) * k / n, z = a.z + (b.z - a.z) * k / n;
+    d = Math.min(d, Math.hypot(Math.max(r.x0 - x, 0, x - r.x1), Math.max(r.z0 - z, 0, z - r.z1)));
+  }
+  return d;
+}
+/** The gate's wheel wash frames and the jersey barriers beside it: trucks turning in off the street cut across the
+ *  gate corner with their front (docs/TRAFFIC.md, 大門轉彎切角) — the gate's geometry, not where these stand. */
+const GATE_PROPS = new Set(['wheelWash', 'jersey']);
+
+test('props: every solid prop is a nav blocker for people and vehicles', () => {
+  const w = newGame();
+  const open: string[] = [];
+  for (const p of solid) for (const r of propFootprint(p)) {
+    for (const q of grid(r)) for (const cls of [0, 1, 2] as const) {
+      if (w.nav.passable(q.x, q.z, cls)) { open.push(`${name(p)} at (${q.x.toFixed(2)}, ${q.z.toFixed(2)}) for class ${cls}`); break; }
+    }
+  }
+  assert.deepEqual(open.slice(0, 10), [], 'prop ground left passable');
+});
+
+test('props: none stands on a road or in a way into or out of a bay or work area', () => {
+  const roads = initialRoads().map((t) => ({ x0: tileCx(t.i) - TILE / 2, z0: tileCz(t.j) - TILE / 2, x1: tileCx(t.i) + TILE / 2, z1: tileCz(t.j) + TILE / 2 }));
+  // the widest road vehicle (a mobile crane, 1.3 m half width) beside the way's centre line, and half a metre to spare
+  const WAY_CLEAR = 1.3 + 0.5, ROAD_CLEAR = 1.0;
+  const bad: string[] = [];
+  for (const p of solid) {
+    if (GATE_PROPS.has(p.type)) continue;
+    for (const r of propFootprint(p)) {
+      const dr = Math.min(...roads.map((t) => rectDist(r, t)));
+      if (dr < ROAD_CLEAR) bad.push(`${name(p)}: ${dr.toFixed(2)} m from a road tile`);
+      for (const z of ZONES) for (const way of [...z.entries, ...z.exits]) for (let k = 1; k < way.pts.length; k++) {
+        const d = segDist(r, way.pts[k - 1], way.pts[k]);
+        if (d < WAY_CLEAR) { bad.push(`${name(p)}: ${d.toFixed(2)} m from the way in / out of ${z.id}`); break; }
+      }
+    }
+  }
+  assert.deepEqual(bad, [], 'props in the way');
+});
+
+for (const [scene, make] of [['demo site, B raft pour day', () => newGame()], ['empty lot, site prep and digging', () => greenfield()]] as const)
+test(`props: no vehicle drives through one and nobody walks through one (${scene})`, () => {
+  const w = make();
+  const props = solid.filter((p) => !GATE_PROPS.has(p.type)).map((p) => ({ p, rs: propFootprint(p) }));
+  const inside = (x: number, z: number, m = 0) => props.find((q) => q.rs.some((r) => x > r.x0 - m && x < r.x1 + m && z > r.z0 - m && z < r.z1 + m));
+  const hits = new Map<string, string>();
+  for (let k = 0; k < 6 * STEPS_PER_HOUR; k++) {
+    w.step();
+    if (k % 4) continue;
+    for (const e of w.list) {
+      if (e.removed) continue;
+      if (e.kind === 'worker') {
+        if (!(e as any).onSite) continue;
+        const q = inside(e.x, e.z, 0.15);
+        if (q && !hits.has(`${e.kind}#${e.id}`)) hits.set(`${e.kind}#${e.id}`, `${name(q.p)} at (${e.x.toFixed(1)}, ${e.z.toFixed(1)})`);
+        continue;
+      }
+      if (!(e instanceof Vehicle) || !e.active || e.offsite || e.kind === 'towerCrane' || e.kind === 'hoist' || e.kind === 'car') continue;
+      const fx = Math.sin(e.yaw), fz = Math.cos(e.yaw);
+      for (let f = -e.rearExtent(); f <= e.halfL + 1e-6; f += 0.25) for (let l = -e.halfW; l <= e.halfW + 1e-6; l += 0.25) {
+        const q = inside(e.x + fx * f + fz * l, e.z + fz * f - fx * l);
+        if (q && !hits.has(`${e.kind}#${e.id}`)) hits.set(`${e.kind}#${e.id}`, `${name(q.p)} at (${e.x.toFixed(1)}, ${e.z.toFixed(1)})`);
+      }
+    }
+  }
+  assert.deepEqual([...hits].map(([k, v]) => `${k} through ${v}`).slice(0, 12), [], 'bodies inside props');
+});
