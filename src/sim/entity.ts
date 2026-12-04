@@ -42,4 +42,7 @@ export class Entity {
   /** Whether the entity can accept a new task now. */
   available(_w: World): boolean { return this.active && !this.removed && this.taskId === 0; }
   label(): string { return this.name; }
+  /** Vehicle `by` has waited a couple of seconds for this entity standing still in its way: get out of its way if it
+   *  can (someone or something with nothing to do). By default it stays. */
+  makeWay(_w: World, _by: Entity): void {}
 }

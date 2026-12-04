@@ -96,6 +96,19 @@ export const LOADER_WAIT = { x: 61.5, z: 18 };
 /** How far behind its stand the loader's tail reaches (m), checked on drivable ground with the nav's one-cell
  *  vehicle margin on top (half the loader's 7.2 m length). */
 const LOADER_TAIL = 2.6;
+/** A dump truck's body axis, either side of its centre (m: its half length less its half width, as Traffic.gapAhead
+ *  models it), and how far a loading truck's axis keeps from the way in to the holding bay (two half widths, the
+ *  0.25 m Traffic.gapAhead allows and as much again): the next truck gets to the bay past it. */
+const SPOT_AXIS = 3.05, SPOT_CLEAR = 3.0;
+/** A dump truck's half length (m): none of its body (corners at ±SPOT_LEN, ±its half width) on a road. */
+const SPOT_LEN = 4.3;
+/** How far past the holding point a truck waiting there reaches (m: its nose, stopped some 0.6 m short of it). */
+const HOLD_NOSE = 3.0;
+function segDist(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const vx = bx - ax, vz = bz - az, l2 = vx * vx + vz * vz;
+  const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / l2)) : 0;
+  return Math.hypot(px - ax - vx * t, pz - az - vz * t);
+}
 
 export interface RetainingPile { x: number; z: number; horiz: boolean; inward: number; driven: number }
 export interface LaggingBay { x: number; z: number; horiz: boolean; inward: number; len: number; depth: number; wx: number; wz: number }
@@ -416,16 +429,41 @@ export class Pit {
   /** Truck loading spot near an excavator, reachable from the zone anchor. */
   truckSpot(w: World, ex: number, ez: number): { x: number; z: number; yaw: number } | null {
     const preHold: { x: number; z: number }[] = [];
+    // the way in up to the holding bay, and on past it as far as the nose of a truck waiting there: a truck loading
+    // must stand clear of both with all of its body, or the next one cannot get to the bay (docs/TRAFFIC.md P5)
+    const keep: number[][] = [], past: { x: number; z: number }[] = [];
     for (const en of zoneById.get(this.zone)?.entries ?? []) {
-      if (en.hold !== undefined) for (let k = 0; k <= en.hold; k++) preHold.push(en.pts[k]);
+      if (en.hold === undefined) continue;
+      for (let k = 0; k <= en.hold; k++) preHold.push(en.pts[k]);
+      for (let k = en.hold; k < en.pts.length; k++) past.push(en.pts[k]);
+      const line = en.pts.slice(0, en.hold + 1).flatMap((p) => [p.x, p.z]);
+      const h = en.pts[en.hold], q = en.pts[Math.max(0, en.hold - 1)], l = Math.hypot(h.x - q.x, h.z - q.z) || 1;
+      line.push(h.x + ((h.x - q.x) / l) * HOLD_NOSE, h.z + ((h.z - q.z) / l) * HOLD_NOSE);
+      keep.push(line);
     }
-    const cands: { x: number; z: number; yaw: number; d: number }[] = [];
+    // (the truck stands there the way it drove in: Vehicle.plan leaves the way in at its point nearest the spot, from
+    // the holding bay on, and drives across to it, so it faces away from that point, whatever the spot's yaw)
+    const clearOfWayIn = (x: number, z: number) => {
+      if (!keep.length) return true;
+      let d = past[0];
+      for (const p of past) if (Math.hypot(p.x - x, p.z - z) < Math.hypot(d.x - x, d.z - z)) d = p;
+      const l = Math.hypot(x - d.x, z - d.z) || 1, fx = (x - d.x) / l, fz = (z - d.z) / l;
+      // (nor any of it on a road: P5)
+      for (const s of [-SPOT_LEN, 0, SPOT_LEN]) for (const q of [-1, 1]) if (w.isRoadAt(x + fx * s + fz * q * 1.25, z + fz * s - fx * q * 1.25)) return false;
+      for (let s = -SPOT_AXIS; s <= SPOT_AXIS + 1e-6; s += 0.5) {
+        const px = x + fx * s, pz = z + fz * s;
+        for (const L of keep) for (let k = 0; k + 3 < L.length; k += 2) if (segDist(px, pz, L[k], L[k + 1], L[k + 2], L[k + 3]) < SPOT_CLEAR) return false;
+      }
+      return true;
+    };
+    const cands: { x: number; z: number; yaw: number; d: number; clear: boolean }[] = [];
     for (const R of [4.8, 5.6, 6.4]) for (let a = 0; a < 16; a++) {
       const ang = (a / 16) * Math.PI * 2;
       const x = ex + Math.sin(ang) * R, z = ez + Math.cos(ang) * R;
       if (!this.shallow && !this.onDesign(w, x, z, 0.3)) continue;
       // penalise spots lying on the approach before the holding bay (avoid folding back past hold)
       const nearApproach = preHold.some((p) => Math.hypot(x - p.x, z - p.z) < 4.5);
+      const clear = clearOfWayIn(x, z);
       for (let o = 0; o < 8; o++) {
         const yaw = (o / 8) * Math.PI * 2;
         const fx = Math.sin(yaw), fz = Math.cos(yaw);
@@ -438,12 +476,13 @@ export class Pit {
         // prefer spots whose nose points back toward the way in (easy exit) and that are close to it
         const toA = Math.atan2(this.entry.x - x, this.entry.z - z);
         const align = Math.abs(Math.atan2(Math.sin(toA - yaw), Math.cos(toA - yaw)));
-        cands.push({ x, z, yaw, d: Math.hypot(x - this.entry.x, z - this.entry.z) * 0.5 + align * 3 + (nearApproach ? 25 : 0) });
+        cands.push({ x, z, yaw, d: Math.hypot(x - this.entry.x, z - this.entry.z) * 0.5 + align * 3 + (nearApproach ? 25 : 0), clear });
       }
     }
     cands.sort((a, b) => a.d - b.d);
     const from = this.shallow ? this.anchor : this.entry;
-    for (const c of cands.slice(0, 10)) {
+    // clear of the way in first; only where none is (the excavator digging right by it), the best of the rest
+    for (const list of [cands.filter((c) => c.clear), cands.filter((c) => !c.clear)]) for (const c of list.slice(0, 10)) {
       if (w.nav.find(from.x, from.z, c.x, c.z, 1, 6000)) return { x: c.x, z: c.z, yaw: c.yaw };
     }
     return null;
@@ -645,6 +684,9 @@ export class Earthworks {
         const p = zoneById.get(id)?.pose;
         if (p) out.push({ x0: p.x - m, z0: p.z - m, x1: p.x + m, z1: p.z + m });
       }
+      // and the holding bay beside it, where the next mixer stands (ZoneDef.holdLock)
+      const en = zoneById.get(job.mixStation)?.entries[0], h = en?.hold !== undefined ? en.pts[en.hold] : undefined;
+      if (h && zoneById.get(job.mixStation)?.holdLock) out.push({ x0: h.x - 5, z0: h.z - 5, x1: h.x + 5, z1: h.z + 5 });
     }
     return out;
   }

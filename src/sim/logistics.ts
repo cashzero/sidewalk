@@ -42,6 +42,9 @@ const SCAF_DROPS: Record<string, [number, number][]> = {
 };
 
 const LIFT_CAP: Record<Material, number> = { rebar: 6, formwork: 4, facade: 2, mep: 2, blocks: 2 };
+/** Loaded mixers out to one pour at a time: one at the pump, one in the mixer bay's holding bay (ZoneDef.holdLock),
+ *  one waiting off site until that is free (Mixer 'toSite'): none waits on a road (docs/TRAFFIC.md P1, P2). */
+const MIXERS_OUT = 3;
 
 export class Logistics {
   jobs: Record<number, PourJob> = {};
@@ -541,6 +544,8 @@ export class Logistics {
     for (const id of job.crewTasks) { const t = w.tasks.get(id); if (t && t.state === 'executing') n++; }
     return n;
   }
+  /** Sends the next mixer to a pour once its interval is up (the plant's dispatching), with at most MIXERS_OUT loaded
+   *  at a time. */
   dispatchMixers(w: World) {
     for (const k in this.jobs) {
       const job = this.jobs[k];
@@ -550,7 +555,7 @@ export class Logistics {
       if (!job.pump) { job.waitReason = 'noPump'; continue; }
       job.mixers = job.mixers.filter((id) => { const m = w.ent(id); return m && !m.removed; });
       const live = job.mixers.filter((id) => { const m = w.ent(id) as Mixer; return m.load > 0.01; }).length;
-      if (job.ordered < job.need - 0.01 && live < 3 && w.gm - job.lastDispatch >= w.settings.concreteInterval && w.isDeliveryTime()) {
+      if (job.ordered < job.need - 0.01 && live < MIXERS_OUT && w.gm - job.lastDispatch >= w.settings.concreteInterval && w.isDeliveryTime()) {
         const vol = Math.min(MIXER_CAPACITY, job.need - job.ordered);
         const cost = vol * CONCRETE_COST_M3;
         w.inv.pay(w.gm, cost, 'concrete', `混凝土 ${vol.toFixed(1)} m³`);

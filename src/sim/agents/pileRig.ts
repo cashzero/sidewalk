@@ -3,7 +3,8 @@
 // and drives H-beam soldier piles around deep excavation pits.
 import type { World } from '../world.ts';
 import type { Task } from '../tasks.ts';
-import { Vehicle } from '../vehicle.ts';
+import { Vehicle, rerouteOffroad, vehicleMask } from '../vehicle.ts';
+import type { Entity } from '../entity.ts';
 import { angleDiff, approach } from '../../core/math.ts';
 import { CONCRETE_COST_M3 } from '../config.ts';
 import { F, type Elem } from '../building.ts';
@@ -35,6 +36,17 @@ export class PileRig extends Vehicle {
   }
 
   override rearExtent() { return this.mast <= 0.005 ? PILE_RIG.rear : this.halfL; }
+  /** Held up crawling from pile to pile (or off the ramp) by a vehicle in its way: round it, if there is a way. */
+  protected override blockedBy(w: World, _b: Entity): boolean {
+    const ch = this.route[this.ci];
+    return !!ch && ch.vmax < 3 && rerouteOffroad(w, this, 2, (x, z) => {
+      const m = vehicleMask(w, this, false, 60)!, path = w.nav.find(this.x, this.z, x, z, 2, 14000, m)!;
+      const p = [this.x, this.z];
+      for (const q of path) p.push(q.x, q.z);
+      let len = 0; for (let k = 2; k < p.length; k += 2) len += Math.hypot(p[k] - p[k - 2], p[k + 1] - p[k - 1]);
+      this.route = [{ p, rev: false, vmax: ch.vmax, ev: [], len }]; this.ci = 0; this.si = 0; this.arrived = false;
+    });
+  }
 
   canTake(_w: World, t: Task) { return t.type === 'pile' || t.type === 'drivePile'; }
   onAssign(_w: World, t: Task) { this.phase = 'pick'; this.curIdx = -1; this.workT = 0; t.state = 'assigned'; }
@@ -116,7 +128,9 @@ export class PileRig extends Vehicle {
     if (d < 0.35) { this.route = []; this.arrived = true; return; }
     // long cross-site move: use road network into target zone if available
     if (d > 22 && zone && this.mast <= 0.01 && this.plan(w, { zone, target: { x: sx, z: sz } })) return;
-    const path = w.nav.find(this.x, this.z, sx, sz, 2, 12000);
+    // round the vehicles standing about if it can (the pump at its station on the pit edge), else the plain way
+    const m = vehicleMask(w, this, true, 40);
+    const path = (m && w.nav.find(this.x, this.z, sx, sz, 2, 12000, m)) || w.nav.find(this.x, this.z, sx, sz, 2, 12000);
     const p = [this.x, this.z];
     if (path) for (const q of path) p.push(q.x, q.z);
     else p.push(sx, sz);

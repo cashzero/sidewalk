@@ -101,6 +101,12 @@ export function why(w: World, e: Entity): Why | null {
   const t = e.taskId ? w.tasks.get(e.taskId) : undefined;
   // waiting for a crane while the tower crane is held by its own works: say so
   const label = (r: string) => (r === 'craneBusy' || r === 'craneOp' ? craneHold(w) : '') || (WAIT_LABEL[r] ?? r);
+  // going round the block to let someone by (Vehicle.goRound): for whom, and since when
+  const rf = (e as Vehicle).roundFor;
+  if (typeof rf === 'number' && rf) {
+    const by = live(w, rf);
+    return { reason: 'goRound', label: `${WAIT_LABEL.goRound}${by ? `（讓 ${by.name} 通過）` : ''}`, mins: w.gm - (e as Vehicle).roundSince };
+  }
   if (NOT_WAITING.has(e.wait)) {
     if (t?.wait && !NOT_WAITING.has(t.wait)) return { reason: t.wait, label: label(t.wait), mins: -1 };
     if (e.kind === 'flatbed' && e.wait === 'unloading') {
@@ -197,7 +203,7 @@ export function wpsOf(w: World, b: Building) {
 export interface LockRow { key: string; label: string; cap: number; holders: Entity[]; queue: Entity[] }
 /** Every lock in use (held or queued for), zones first, then single-lane accesses, loading slots, the gate. */
 export function lockRows(w: World): LockRow[] {
-  const order = (k: string) => ['z', 'lane', 'ramp', 'slot', 'gate'].indexOf(k.split(':')[0]) + 1 || 9;
+  const order = (k: string) => ['z', 'hold', 'lane', 'ramp', 'slot', 'gate'].indexOf(k.split(':')[0]) + 1 || 9;
   return Object.keys(w.locks.m)
     .filter((k) => w.locks.m[k].holders.length || w.locks.m[k].queue.length)
     .sort((a, b) => order(a) - order(b) || a.localeCompare(b))

@@ -360,9 +360,9 @@ export class RoadNet {
 
   /**
    * Directional A*: start at tile s moving in sDir, end at goal entering with gDir (or any).
-   * cityOnly restricts to city tiles (ambient traffic).
+   * cityOnly restricts to city tiles (ambient traffic); noUturn never turns round in the road (driving on instead).
    */
-  find(si: number, sj: number, sDir: number, gi: number, gj: number, gDir: number, cityOnly = false): [number, number][] | null {
+  find(si: number, sj: number, sDir: number, gi: number, gj: number, gDir: number, cityOnly = false, noUturn = false): [number, number][] | null {
     if (!this.at(si, sj) || !this.at(gi, gj)) return null;
     const gen = ++this.curGen;
     const heap = this.heap; heap.clear();
@@ -390,7 +390,7 @@ export class RoadNet {
         let c = kind === 1 ? 0.8 : kind === 3 ? 1.3 : 1.0;
         c += this.load[nt] * 1.2;
         if (k === 1 || k === 2) c += 0.35;
-        if (k === 3) c += 25;
+        if (k === 3) { if (noUturn) continue; c += 25; }
         const ns = (nt << 2) | nd;
         const ng = this.g[st] + c;
         if (this.gen[ns] !== gen || ng < this.g[ns]) {

@@ -91,7 +91,9 @@ test('fixers walk with the raft mat, column cages, beam cages and slab mats they
 
 test('basement walls and columns: fixers walk along the wall and tie the high bars from a step ladder', () => {
   const w = basement();
-  const r = watch(w, 5);
+  // the demo opens with the tower crane jacking itself up three sections (docs/TOWER_CRANE.md): held off other lifts
+  // while it climbs, it brings C's bars down between strokes, and the storey's columns finish about 1.5 h after (≈ 8.6 h)
+  const r = watch(w, 10);
   for (const k of ['wall', 'col']) assert.ok(r.seen.has(k), `${k} rebar was put in during the run`);
   assert.ok(r.ladderSteps > 0, 'high hoops / wall bars are tied from a step ladder');
   assert.ok(Object.values(w.wps).some((p) => p.b === 'C' && p.kind === 'colRebar' && p.state === 'done'), 'the basement storey\'s rebar finishes');

@@ -8,7 +8,7 @@ import { MAT_CODE } from './cranes.ts';
 import type { Store } from '../inventory.ts';
 import { craneJibCeiling, skylineProfile } from '../skyline.ts';
 import { BED, FORK_CAP, FORK_LOAD_DY, FORK_REACH, bedUnit, padUnit, padSide, topOfLastStack, type UnitPos } from '../cargo.ts';
-import { PAD_SIZE } from '../layout.ts';
+import { PAD_SIZE, zoneById } from '../layout.ts';
 
 // ===================================================================== Concrete pump truck
 export const PUMP_FOLDED_REAR = 8.03;
@@ -19,9 +19,11 @@ const OLD_FOLD = [0.06, -2.95, 2.9, -2.85];
 export const PUMP_OUTLET_DROP = 3.2;
 const LIM = [[0.0, 1.45], [-2.95, 0.6], [-2.9, 2.9], [-2.85, 1.2]];
 /** Boom stood up (sections near vertical): the pose used while slewing over the work. */
-const HIGH = [1.4, 0.12, 0, 0];
+export const PUMP_HIGH = [1.4, 0.12, 0, 0];
+const HIGH = PUMP_HIGH;
 /** Transit pose keeping section 4 tucked down (peak 28.4 m, same a2=0 side as HIGH, clear of isFolded limit) so unfolding/slewing stays below a low tower-crane jib. */
-const HIGH_LOW = [1.25, 0.0, 0.0, -2.6];
+export const PUMP_HIGH_LOW = [1.25, 0.0, 0.0, -2.6];
+const HIGH_LOW = PUMP_HIGH_LOW;
 /** Clearance kept between the boom centre line and anything built or the ground. */
 const CLEAR = 0.9;
 const PS0 = -14, PS1 = 34, PDS = 0.5;
@@ -409,12 +411,20 @@ export class Mixer extends Vehicle {
     this.drumV = approach(this.drumV, tv, dt * 1.2);
     this.drum += this.drumV * dt;
     switch (this.phase) {
-      case 'toSite':
-        if (!job) { this.phase = 'leave'; this.plan(w, { port: 'NE' }); break; }
+      case 'toSite': {
+        if (!job) { this.offsite = false; this.active = true; this.phase = 'leave'; this.plan(w, { port: 'NE' }); break; }
+        // its bay's holding bay booked before it drives in (docs/TRAFFIC.md P2): while the one before it still stands
+        // there, it waits off site, out of sight, and never queues on a road
+        const hb = zoneById.get(job.mixStation)?.holdLock;
+        if (hb && !this.held.includes(hb) && this.route.length === 0 && this.arrived) {
+          if (!w.locks.acquire(hb, this.id)) { this.offsite = true; this.active = false; this.wait = 'queue'; this.setState('offsiteWait'); break; }
+          this.held.push(hb); this.offsite = false; this.active = true; this.wait = '';
+        }
         if (this.route.length === 0 && this.arrived) { if (!this.plan(w, { zone: job.mixStation })) { this.wait = 'route'; break; } }
         this.setState('enRoute');
         if (this.drive(w, dt) && this.zoneId === job.mixStation) { this.phase = 'dock'; this.stateT = 0; const p = w.logistics.zonePose(job.mixStation); if (p) this.dock = p; }
         break;
+      }
       case 'dock':
         this.drive(w, dt);
         this.chute = Math.min(1, this.chute + dt / 3);

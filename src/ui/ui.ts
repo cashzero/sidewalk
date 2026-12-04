@@ -507,7 +507,7 @@ export class UI {
       const kinds = legendFor(o.grid).filter((k) => o.present.has(k));
       parts.push(`<div class="lg"><h5>可通行網格 · ${GRID_MODES[o.grid].label}</h5><div class="lis">${kinds.map((k) => li(sw(CELL[k].rgba), CELL[k].label)).join('')}</div></div>`);
     }
-    if (o.zones) parts.push(`<div class="lg"><h5>區域</h5><div class="lis">${li(ln(0x34d399), '進場路徑')}${li(ln(0xf472b6), '出場路徑')}${li(dot('#facc15'), '坑口等候位')}${li(dot('#fff'), '交還通道處')}${li(sw([248, 113, 113, 140]), '已佔用')}</div>${o.zoneTagsShown ? '' : '<div class="tip">拉近顯示區域名稱；點區域看佔用與排隊</div>'}</div>`);
+    if (o.zones) parts.push(`<div class="lg"><h5>區域</h5><div class="lis">${li(ln(0x34d399), '進場路徑')}${li(ln(0xf472b6), '出場路徑')}${li(dot('#facc15'), '等候位')}${li(dot('#fff'), '交還通道處')}${li(sw([248, 113, 113, 140]), '已佔用')}</div>${o.zoneTagsShown ? '' : '<div class="tip">拉近顯示區域名稱；點區域看佔用與排隊</div>'}</div>`);
     if (o.path) {
       const e = this.sel?.type === 'entity' ? this.w.ent(this.sel.id) : undefined;
       const pv = e ? pathOf(this.w, e) : null;
@@ -720,6 +720,7 @@ export class UI {
     };
     let h = row('z:' + id, '佔用');
     if (z.lane) h += row(z.lane, `單車通道（${esc(lockName(w, z.lane))}）`);
+    if (z.holdLock) h += row(z.holdLock, '等候位');
     h += `<div class="sec">${this.row('進場路徑', `${z.entries.length} 條`)}${this.row('出場路徑', `${z.exits.length} 條`)}<div class="tip">開啟「區域」可在場上看到進出路徑與等候位。</div></div>`;
     return h;
   }

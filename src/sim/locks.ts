@@ -49,6 +49,7 @@ export class Locks {
 export function lockLabel(key: string, nameOf: (id: number) => string | undefined = () => undefined): string {
   const [k, v = ''] = key.split(':');
   if (k === 'z') return zoneById.get(v)?.label ?? key;
+  if (k === 'hold') return `${zoneById.get(v)?.label ?? v} 等候位`;
   if (k === 'slot') return `裝載位（${nameOf(Number(v)) ?? v}）`;
   if (k === 'lane') return `單車通道 ${v}`;
   if (k === 'ramp') return `坡道 ${v}`;

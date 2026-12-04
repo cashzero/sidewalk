@@ -10,12 +10,16 @@ const RENTABLE: MachineKind[] = ['excavator', 'dumpTruck', 'bulldozer', 'loader'
 
 test('rent every machine type: it drives in, reaches its station and goes to work', () => {
   const w = newGame();
+  // (one pour at a time in these hours: with the site's own pump free to take it, a second one would stand idle)
+  assert.ok(cmd.offHire(w, w.list.find((e) => e.kind === 'pump')!.id));
   const rented = RENTABLE.map((k) => cmd.rent(w, k) as Vehicle);
   const worked = new Set<number>();
   run(w, 10, { onHour: () => { for (const v of rented) if (v.taskId) worked.add(v.id); } });
   for (const v of rented) {
     assert.ok(!v.removed, `${v.kind} still on site`);
-    assert.ok(v.x > -66 && v.x < 66 && v.z > -46 && v.z < 46, `${v.kind} inside the lot (at ${v.x.toFixed(0)},${v.z.toFixed(0)})`);
+    // (a dump truck out on a haul to the tip off site, there or back, is at work, not lost)
+    const hauling = v.offsite || (!!v.lastDest && 'port' in v.lastDest && !v.leaving);
+    assert.ok(hauling || (v.x > -66 && v.x < 66 && v.z > -46 && v.z < 46), `${v.kind} inside the lot (at ${v.x.toFixed(0)},${v.z.toFixed(0)})`);
   }
   // machines that always have work in this scenario
   for (const k of ['excavator', 'dumpTruck', 'pump', 'forklift'] as const) {

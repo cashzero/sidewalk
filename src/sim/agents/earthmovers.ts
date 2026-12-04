@@ -1,6 +1,7 @@
 import type { World } from '../world.ts';
 import type { Task } from '../tasks.ts';
-import { Vehicle, type Chunk } from '../vehicle.ts';
+import { Vehicle, V_FREE, keepRight, onRoad, rerouteOffroad, vehicleMask, type Chunk } from '../vehicle.ts';
+import type { Entity } from '../entity.ts';
 import { maneuver, maneuverLegs, searchManeuver, type Maneuver } from '../maneuver.ts';
 import type { Pose } from '../reedsShepp.ts';
 import { angleDiff, approach, approachAngle, clamp, type Rect } from '../../core/math.ts';
@@ -290,6 +291,26 @@ export class DumpTruck extends Vehicle {
     this.kind = 'dumpTruck'; this.halfL = 4.3; this.halfW = 1.25; this.maxV = 7.5; this.turnR = 7; this.wheelR = 0.55; this.wheelBase = 4.6;
     this.j = [0, 0, 0, 0];
   }
+  /** Its legs inside a pit or the stockpile area (Vehicle.innerLeg) go round the vehicles standing still there (a
+   *  truck waiting in the holding bay, the excavator at its new stand), if they can: Nav.find knows only the ground. */
+  protected override legAvoid(w: World): Uint8Array | undefined { return vehicleMask(w, this, true, 40); }
+  /** Held up off the road (in a pit, on its way in or out) by a vehicle standing still that has come to a stop in its
+   *  way since it set off (the excavator moved to a new stand): the same trip planned again from here, round it.
+   *  Not with a lock still to take on the way (the holding bay's: it waits there as it should). */
+  protected override blockedBy(w: World, b: Entity): boolean {
+    const ch = this.route[this.ci], d = this.lastDest;
+    if (!(b instanceof Vehicle) || !d || !ch || ch.rev || ch.vmax > V_FREE + 0.01 || (this.phase !== 'toLoad' && this.phase !== 'toDump')) return false;
+    if (this.route.some((c) => c.ev.some((e) => e.acq && !e.done))) return false;
+    const m = vehicleMask(w, this, true, 40);
+    if (!m || !w.nav.masked(m, b.x, b.z)) return false;
+    // (only if there is a way round it to where this leg goes: else the new plan would drive the same way again)
+    const ex = ch.p[ch.p.length - 2], ez = ch.p[ch.p.length - 1];
+    if (w.nav.masked(m, ex, ez) || !w.nav.find(this.x, this.z, ex, ez, 1, 14000, m)) return false;
+    const before = this.route;
+    if (!this.plan(w, d)) { this.route = before; return false; }
+    w.stats.count('truckReroute');
+    return true;
+  }
   canTake(w: World, t: Task) {
     if (t.type !== 'haul' || this.load >= 0.5) return false;
     if (t.d.src === 'pit') {
@@ -493,6 +514,10 @@ export class DumpTruck extends Vehicle {
             }
             this.held.push(zk);
           }
+          // called half way into a parking bay (off the road, on its way in): park first and set off from the bay.
+          // Planned from there, the way to the pit started back on the road behind it: it turned round into the
+          // oncoming lane and met the trucks leaving nose to nose (docs/TRAFFIC.md T13)
+          if (!this.arrived && this.destZone.startsWith('park') && !onRoad(this)) { this.drive(w, dt); return; }
           const spot = pit!.spots[t.d.exc];
           // one truck per excavator goes in (down the ramp / through the entrance); the next waits in
           // the holding bay outside for the loading slot and the free way in (a pit without a
@@ -986,12 +1011,25 @@ export class Loader extends Vehicle {
   }
   /**
    * A vehicle has stopped in its way off the road (a pump that pulled up at its station on the pit edge, a mixer
-   * waiting for it, the bulldozer parked at the pile): go round it, or to another stand if it stands on this one
-   * or closes off the way to it, instead of waiting to push through it.
+   * waiting for it, the bulldozer parked at the pile), or meets one nose to nose that waits for it, or a person
+   * stands in its way: go round it, or to another stand if it stands on this one or closes off the way to it, instead
+   * of waiting to push through it. Held up by a person, this one plan also goes round the people standing about
+   * (Vehicle.drive asks only after a few seconds: walking past, they are gone by then).
    */
-  protected override blockedBy(w: World, _b: Vehicle): boolean {
+  protected override blockedBy(w: World, b: Entity): boolean {
+    roundPeople = !(b instanceof Vehicle);
+    try { return this.reroute(w); } finally { roundPeople = false; }
+  }
+  private reroute(w: World): boolean {
     const g = this.goal, t = this.taskId ? w.tasks.get(this.taskId) : undefined;
-    if (!g || !['toDump', 'travel', 'toPile', 'retreat'].includes(this.phase)) return false;
+    if (!g) return false;
+    // on its way to its bay (nothing to do, or waiting there: for a truck, a stand, soil): round it to the bay (someone
+    // standing in the bay itself: it waits for them to move)
+    if (this.phase === '' || this.phase === 'pick' || this.phase === 'holdLoad') {
+      if (!this.goalAlts.length || w.nav.masked(this.others(w), g.x, g.z)) return false;
+      return this.toPose(w, this.goalAlts, this.destZone);
+    }
+    if (!['toDump', 'travel', 'toPile', 'retreat'].includes(this.phase)) return false;
     const avoid = this.others(w);
     // the place itself taken, or only to be got to past the vehicle: somewhere else
     if (w.nav.masked(avoid, g.x, g.z) || !w.nav.find(this.x, this.z, g.x, g.z, 1, 14000, avoid)) {
@@ -1017,11 +1055,17 @@ export class Loader extends Vehicle {
   }
   /** Where the other vehicles on site stand now, as Nav.bodyMask cells this loader cannot drive through (the same
    *  bodies and clearance Traffic.gapAhead stops for): its off-road legs and stands go round them. Not the truck
-   *  it is loading (ignoreId), which it drives up to, unless `withTruck` (choosing where to scoop). */
+   *  it is loading (ignoreId), which it drives up to, unless `withTruck` (choosing where to scoop). While it plans
+   *  its way round a person in its way (roundPeople), the people standing on the ground nearby too. */
   private others(w: World, withTruck = false): Uint8Array {
     const bodies: { ax: number; az: number; bx: number; bz: number; r: number }[] = [];
     for (const e of w.list) {
-      if (!(e instanceof Vehicle) || e === this || (e.id === this.ignoreId && !withTruck) || e.removed || !e.active || e.offsite) continue;
+      if (e.removed || !e.active || e === this) continue;
+      if (roundPeople && e.kind === 'worker' && w.traffic.isBody(e) && e.speed < 0.05 && Math.hypot(e.x - this.x, e.z - this.z) < PEOPLE_R) {
+        bodies.push({ ax: e.x, az: e.z, bx: e.x, bz: e.z, r: 0.35 });
+        continue;
+      }
+      if (!(e instanceof Vehicle) || (e.id === this.ignoreId && !withTruck) || e.offsite) continue;
       const fx = Math.sin(e.yaw), fz = Math.cos(e.yaw), hl = Math.max(0, e.halfL - e.halfW), rear = Math.max(0, e.rearExtent() - e.halfW);
       bodies.push({ ax: e.x - fx * rear, az: e.z - fz * rear, bx: e.x + fx * hl, bz: e.z + fz * hl, r: e.halfW });
     }
@@ -1159,11 +1203,13 @@ export class Loader extends Vehicle {
         break;
       }
     }
-    // then Nav.find's way across, round work areas and vehicles where it can
+    // then Nav.find's way across, round work areas and vehicles where it can, in the right-hand lane where it runs
+    // along a road (keepRight)
     const found = this.pathTo(w, from.x, from.z, g0.x, g0.z, both, work.length > 0, veh);
     const mask = found?.mask ?? veh;
+    const way = found ? keepRight(w, [{ x: from.x, z: from.z }, ...found.path], (x, z) => w.nav.passable(x, z, 1) && !w.nav.masked(mask, x, z)).slice(1) : [{ x: g0.x, z: g0.z }];
     const P = [from.x, from.z];
-    for (const q of found?.path ?? [{ x: g0.x, z: g0.z }]) P.push(q.x, q.z);
+    for (const q of way) P.push(q.x, q.z);
     const cum = [0];
     for (let k = 2; k < P.length; k += 2) cum.push(cum[cum.length - 1] + Math.hypot(P[k] - P[k - 2], P[k + 1] - P[k - 1]));
     const L = cum[cum.length - 1];
@@ -1228,7 +1274,9 @@ export class Loader extends Vehicle {
     const end = post ? at(sB) : { x: P[P.length - 2], z: P[P.length - 1] };
     mid.push(end.x, end.z);
     let len = 0; for (let k = 2; k < mid.length; k += 2) len += Math.hypot(mid[k] - mid[k - 2], mid[k + 1] - mid[k - 1]);
-    if (len > 0.05) legs.push({ p: mid, rev: false, vmax: 3, ev: [], len, san: !!pre || legs.length > 0 });
+    // (at V_FREE, as any vehicle driving off-road: nosing out onto a road it is one coming off the site, and backs off
+    // for the road's traffic, see Vehicle.drive)
+    if (len > 0.05) legs.push({ p: mid, rev: false, vmax: V_FREE, ev: [], len, san: !!pre || legs.length > 0 });
     if (post) legs.push(...this.legsOf(post));
     return { legs, goal, exact: ok && !!post };
   }
@@ -1324,6 +1372,10 @@ const TRUCK_NOSE = 1.0;
 const LOADER_R = 4.3, LOADER_STEER_R = 3.9;
 /** A bucket filled less than this is no load to drive off with (it scoops again). */
 const DRY = 0.3;
+/** Planning its way round a person in its way (Loader.blockedBy): the loader's `others` then also has the people
+ *  standing on the ground within PEOPLE_R metres of it. Set only for the length of that one call. */
+let roundPeople = false;
+const PEOPLE_R = 30;
 /** Where the bulldozer waits at the stockpile when it has pushed it up: on the bench along the top of the pile at its
  *  far (north) end, nose south (on level ground there while the pile is still low), out of the way of the trucks
  *  tipping at the foot of the pile, the loader working its south face and the trucks it loads, south of the pile;
@@ -1340,6 +1392,62 @@ const inStockWork = (x: number, z: number) => x > 52 && x < 64 && z > 7 && z < 4
  *  the loader keeps off soil it cannot drive on there (DRIVE_ON). */
 const nearStock = (x: number, z: number) => x > 52 && x < 64 && z > 0 && z < 44;
 const inRect = (r: Rect, x: number, z: number) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1;
+/**
+ * Where a site machine parked with nothing to do (`self`: where it finished its last job) goes to get out of the way
+ * of vehicle `by`, which waits for it (the roller compacting the plot the bulldozer has just graded, or the other way
+ * round): off the area `by` is working (its task's rect, with room for self's length), if self stands in it; else to
+ * the side of by's line. On ground self can drive (nav class `cls`) and get to, off the roads. Null: nowhere.
+ */
+function standAside(w: World, self: Vehicle, by: Entity, cls: 1 | 2): { x: number; z: number } | null {
+  const t = by.taskId ? w.tasks.get(by.taskId) : undefined, r = t?.d.rect as Rect | undefined;
+  if (r && inRect(r, self.x, self.z)) return outOf(w, self, [r], cls);
+  const cands: { x: number; z: number }[] = [];
+  {
+    const md = (by as Vehicle).moveDir ?? 1, fx = Math.sin(by.yaw) * md, fz = Math.cos(by.yaw) * md;
+    const lat = (self.x - by.x) * fz - (self.z - by.z) * fx, side = lat >= 0 ? 1 : -1;
+    for (const sd of [side, -side]) for (const k of [0, 1.5, 3]) {
+      const d = sd * (self.halfW + by.halfW + 1.5 + k) - lat;
+      cands.push({ x: self.x + fz * d, z: self.z - fx * d });
+    }
+  }
+  return firstReachable(w, self, cands, cls, []);
+}
+/** The nearest place clear of all of `rects` (with room for self's length round them), on ground self can drive
+ *  (nav class `cls`) and get to, off the roads; null if there is none. */
+function outOf(w: World, self: Vehicle, rects: Rect[], cls: 1 | 2): { x: number; z: number } | null {
+  const m = self.halfL + 1.5, cands: { x: number; z: number }[] = [];
+  for (const r of rects) {
+    const R = { x0: r.x0 - m, z0: r.z0 - m, x1: r.x1 + m, z1: r.z1 + m };
+    for (let x = R.x0; x <= R.x1 + 1e-6; x += 2) cands.push({ x, z: R.z0 }, { x, z: R.z1 });
+    for (let z = R.z0 + 2; z < R.z1; z += 2) cands.push({ x: R.x0, z }, { x: R.x1, z });
+  }
+  cands.sort((a, b) => Math.hypot(a.x - self.x, a.z - self.z) - Math.hypot(b.x - self.x, b.z - self.z));
+  return firstReachable(w, self, cands, cls, rects.map((r) => ({ x0: r.x0 - m + 0.5, z0: r.z0 - m + 0.5, x1: r.x1 + m - 0.5, z1: r.z1 + m - 0.5 })));
+}
+function firstReachable(w: World, self: Vehicle, cands: { x: number; z: number }[], cls: 1 | 2, notIn: Rect[]) {
+  let tries = 0;
+  // (all of it off the roads, whichever way it ends up facing: nothing within its half length of the spot)
+  const offRoad = (x: number, z: number) => !w.isRoadAt(x, z) && [0, 1, 2, 3, 4, 5, 6, 7].every((k) => !w.isRoadAt(x + Math.sin(k * Math.PI / 4) * (self.halfL + 0.3), z + Math.cos(k * Math.PI / 4) * (self.halfL + 0.3)));
+  for (const c of cands) {
+    if (!w.nav.passable(c.x, c.z, cls) || !offRoad(c.x, c.z) || notIn.some((r) => inRect(r, c.x, c.z))) continue;
+    if (w.nav.find(self.x, self.z, c.x, c.z, cls, 6000)) return c;
+    if (++tries >= 6) break;
+  }
+  return null;
+}
+/** Parked with nothing to do inside an area where another machine is at work (Earthworks.workAreas: the plot being
+ *  graded or compacted, a pit being dug and its way in and out, a pour's pump and mixer bays): off out of it, once it
+ *  has stood there a few seconds. True if it set off. */
+function leaveWorkArea(w: World, self: Vehicle, cls: 1 | 2, go: (x: number, z: number) => void): boolean {
+  if (self.taskId || !self.arrived || self.leaving || self.stateT < 5) return false;
+  const areas = w.earth.workAreas(w).filter((r) => inRect(r, self.x, self.z));
+  if (!areas.length) return false;
+  const to = outOf(w, self, areas, cls);
+  if (!to) return false;
+  go(to.x, to.z);
+  w.stats.count('leftWorkArea');
+  return true;
+}
 
 // ===================================================================== Bulldozer
 export class Bulldozer extends Vehicle {
@@ -1379,6 +1487,8 @@ export class Bulldozer extends Vehicle {
       if (this.held.includes(STOCK_FACE)) freeStockFace(w, this);
       this.ripper = approach(this.ripper, 0, dt * 0.75); this.blade = approach(this.blade, this.carryLift(w), dt * 1.2);
       if (!this.arrived) this.drive(w, dt);
+      // parked in an area where another machine is at work (the plot the roller is to compact): out of it
+      else if (leaveWorkArea(w, this, 2, (x, z) => this.offroad(w, x, z))) this.stateT = 0;
       // parked where the loader wants to work (it is waiting for this dozer to move): out of its way
       else if (this.stateT > 20 && w.list.some((e) => e instanceof Loader && e.wait === 'standTaken' && e.waitFor === this.id)) {
         const to = DOZER_STANDBY.find((s) => Math.hypot(s.x - this.x, s.z - this.z) > 4 && w.nav.passable(s.x, s.z, 2));
@@ -1392,6 +1502,17 @@ export class Bulldozer extends Vehicle {
     this.ripper = approach(this.ripper, 0, dt * 0.75);
     this.j[4] = this.ripper;
     return this.ripper === 0;
+  }
+  /** Parked with nothing to do where a vehicle wants to go (the roller compacting the plot it has just graded): off
+   *  out of its way (standAside). */
+  override makeWay(w: World, by: Entity) {
+    if (this.taskId || !this.arrived || this.leaving) return;
+    const to = standAside(w, this, by, 2);
+    if (to) { this.offroad(w, to.x, to.z); this.stateT = 0; w.stats.count('madeWay'); }
+  }
+  /** Held up on its way across the site (to its next lane, or out of someone's way): round what is in the way. */
+  protected override blockedBy(w: World, _b: Entity): boolean {
+    return (this.phase === 'toLane' || !this.taskId) && rerouteOffroad(w, this, 2, (x, z) => this.offroad(w, x, z));
   }
   private zoneFor(t: Task) { return t.d.zone ?? (t.type === 'spread' ? 'stockpile' : ''); }
   /** The blade's lift (Bulldozer.j[2]: its edge 0.75 m higher per unit, in the body's frame as it rides on the ground)
@@ -1655,8 +1776,24 @@ export class Roller extends Vehicle {
     this.stateT += dt;
     const t = this.taskId ? w.tasks.get(this.taskId) : undefined;
     if (t) this.work(w, t, dt);
-    else { this.vib = 0; if (!this.arrived) this.drive(w, dt); this.setState('idle'); this.wait = ''; }
+    else {
+      this.vib = 0;
+      if (!this.arrived) this.drive(w, dt);
+      else if (leaveWorkArea(w, this, 1, (x, z) => this.offroad(w, x, z))) this.stateT = 0;
+      this.setState('idle'); this.wait = '';
+    }
     this.j[2] = this.vib;
+  }
+  /** Parked with nothing to do where a vehicle wants to go (the bulldozer grading the plot it waits to compact): off
+   *  out of its way (standAside). */
+  override makeWay(w: World, by: Entity) {
+    if (this.taskId || !this.arrived || this.leaving) return;
+    const to = standAside(w, this, by, 1);
+    if (to) { this.offroad(w, to.x, to.z); this.stateT = 0; w.stats.count('madeWay'); }
+  }
+  /** Held up on its way across the site (to its next lane, or out of someone's way): round what is in the way. */
+  protected override blockedBy(w: World, _b: Entity): boolean {
+    return (this.phase === 'toLane' || !this.taskId) && rerouteOffroad(w, this, 1, (x, z) => this.offroad(w, x, z));
   }
   private compactUnder(w: World, dt: number) {
     const T = w.terrain;
@@ -1725,8 +1862,10 @@ export class Roller extends Vehicle {
     this.route = [{ p: [this.x, this.z, x, z], rev, vmax: 1.5, ev: [], len: Math.hypot(x - this.x, z - this.z) }];
     this.ci = 0; this.si = 0; this.arrived = false; this.destZone = this.zoneId; this.destPort = '';
   }
+  /** Off across the site to (x, z): round the vehicles about if it can (as the bulldozer does), else the plain way. */
   offroad(w: World, x: number, z: number) {
-    const path = w.nav.find(this.x, this.z, x, z, 1);
+    const m = vehicleMask(w, this, false, 60);
+    const path = (m ? w.nav.find(this.x, this.z, x, z, 1, 14000, m) : null) ?? w.nav.find(this.x, this.z, x, z, 1);
     const p = [this.x, this.z];
     if (path) for (const q of path) p.push(q.x, q.z); else p.push(x, z);
     let len = 0; for (let k = 2; k < p.length; k += 2) len += Math.hypot(p[k] - p[k - 2], p[k + 1] - p[k - 1]);

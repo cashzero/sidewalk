@@ -10,12 +10,25 @@ export const tileOf = (x: number, z: number): [number, number] => [Math.floor((x
 export type RoadKind = 0 | 1 | 2 | 3; // none, city, site, gate
 export interface RoadSeed { i: number; j: number; kind: RoadKind }
 
+/** The city streets round the site (road tiles): columns i0 and i1, rows j0 and j1, each running out to the map edge. */
+export const CITY_RING = { i0: 7, i1: 44, j0: 7, j1: 34 } as const;
+/**
+ * Once round the site on the streets outside it, from the gate's junction on the north street: the corners of the
+ * city ring with the heading each is entered on (0 +x, 1 +z, 2 −x, 3 −z), driven clockwise (east, south, west, north)
+ * so that every turn is a right turn (right-hand traffic) — out of the gate, round, and back in at the gate
+ * (docs/TRAFFIC.md 場外繞行).
+ */
+export const ROUND_THE_BLOCK: [number, number, number][] = [
+  [CITY_RING.i1, CITY_RING.j0, 0], [CITY_RING.i1, CITY_RING.j1, 1], [CITY_RING.i0, CITY_RING.j1, 2], [CITY_RING.i0, CITY_RING.j0, 3],
+];
+
 export function initialRoads(): RoadSeed[] {
   const out: RoadSeed[] = [];
   const add = (i: number, j: number, kind: RoadKind) => out.push({ i, j, kind });
   // City ring (single tile rows, rendered wide)
-  for (let i = 0; i < 52; i++) { add(i, 7, 1); add(i, 34, 1); }
-  for (let j = 0; j < 42; j++) { if (j !== 7 && j !== 34) { add(7, j, 1); add(44, j, 1); } }
+  const { i0, i1, j0, j1 } = CITY_RING;
+  for (let i = 0; i < 52; i++) { add(i, j0, 1); add(i, j1, 1); }
+  for (let j = 0; j < 42; j++) { if (j !== j0 && j !== j1) { add(i0, j, 1); add(i1, j, 1); } }
   // The one site gate (north), with its connector to the city road: every vehicle comes in and goes
   // out here, past the single guard house and through the wheel wash
   add(31, 8, 1); add(31, 9, 3);
@@ -116,16 +129,31 @@ export interface ZoneDef {
   /** Lock key of a single-lane access (pit ramp): taken at the entry's hold point, kept down the
    *  lane, and on the way out until the vehicle is back on the road clear of the lane mouth. */
   lane?: string;
+  /** Lock key of the zone's holding bay (one vehicle, off the road and clear of the way out), for a bay of its own
+   *  (mixer bays): a visiting vehicle takes it at the road end instead of the zone's place, takes the place at the
+   *  entry's hold point, waiting there for the vehicle in the bay to leave, and hands the holding bay back once in. */
+  holdLock?: string;
 }
 
 const yawFor = (dx: number, dz: number) => Math.atan2(dx, dz);
 
-interface LayByOpts { pre?: number; post?: number; over?: number }
+interface LayByOpts { pre?: number; post?: number; over?: number; hold?: 'ahead' | 'side'; holdAt?: number; holdOff?: number }
+/** Turning radius the mixer holding bays' ways in and out are laid out at (the mixer's own is 7.5 m). */
+const HOLD_R = 8;
+/** Points every ~2 m along an arc round (cs, co) from angle a0 to a1 (radians; s = cs + r cos a, o = co + r sin a). */
+const arcPts = (cs: number, co: number, r: number, a0: number, a1: number): [number, number][] => {
+  const n = Math.max(2, Math.ceil(Math.abs(a1 - a0) * r / 2));
+  return Array.from({ length: n }, (_, k) => { const a = a0 + (a1 - a0) * (k + 1) / n; return [cs + r * Math.cos(a), co + r * Math.sin(a)]; });
+};
 /**
  * Lay-by alongside a straight road. `dir` is the travel direction (and final heading)
  * along `axis`; `bayOff` is the lateral offset of the bay from the road centre,
  * positive = right of travel. With `over` the vehicle passes the bay, then reverses in
- * (used by mixer trucks docking tail-to-tail with a pump).
+ * (used by mixer trucks docking tail-to-tail with a pump). With `hold` (instead of `over`) the way in leads past the
+ * bay to a holding bay for the next vehicle (ZoneDef.holdLock), where every vehicle stops and from which it reverses
+ * into the bay: 'ahead' `holdAt` (16) m on, on the bay's line or `holdOff` m further off the road, so it reverses straight in; 'side' nose in on open ground to the
+ * bay's side of the road (off it by a turn's radius), reached by a left turn off the road, so it reverses round a
+ * quarter turn into the bay. Either stands clear of the way out, so the one in the bay drives off past it.
  */
 function layBy(id: string, label: string, axis: 'x' | 'z', roadLine: number, along: number, dir: 1 | -1, bayOff: number, o: LayByOpts = {}): ZoneDef {
   const pre = o.pre ?? 14, post = o.post ?? 14;
@@ -137,8 +165,29 @@ function layBy(id: string, label: string, axis: 'x' | 'z', roadLine: number, alo
     : { x: roadLine + rx * off, z: along + s * dir };
   const pose = P(0, bayOff);
   const a = P(-pre, L);
-  let pts: V2[]; let revFrom: number | undefined;
-  if (o.over) {
+  let pts: V2[]; let revFrom: number | undefined; let hold: number | undefined;
+  const Q = ([s, off]: [number, number]) => P(s, off);
+  if (o.hold === 'ahead') {
+    // past the bay on the lane, an S-bend (two arcs) across to the holding bay's line, 3 m straight on to it (to stand
+    // square to it, not with its tail still swung out)
+    const sh = o.holdAt ?? 16, s2 = sh - 3, oh = bayOff + Math.sign(bayOff) * (o.holdOff ?? 0), d = oh - L, sg = Math.sign(d);
+    const th = Math.acos(1 - Math.abs(d) / 2 / HOLD_R), half = HOLD_R * Math.sin(th), s1 = s2 - 2 * half;
+    const c1o = L + sg * HOLD_R, c2o = oh - sg * HOLD_R;
+    const bend = [
+      ...arcPts(s1, c1o, HOLD_R, -sg * Math.PI / 2, -sg * Math.PI / 2 + sg * th),
+      ...arcPts(s2, c2o, HOLD_R, sg * (Math.PI / 2 + th), sg * Math.PI / 2),
+    ];
+    pts = [a, P((s1 - pre) * 0.5, L), P(s1, L), ...bend.map(Q), P(sh, oh)];
+    hold = revFrom = pts.length - 1;
+    pts.push(P(sh * 0.5, (oh + bayOff) * 0.5), pose);
+  } else if (o.hold === 'side') {
+    // past the bay, a left turn off the lane onto the open ground beside it, nose in to the holding bay; from there
+    // back round a quarter turn onto the bay's line and on into the bay
+    const se = 2, sh = se + HOLD_R, oh = bayOff - HOLD_R;
+    pts = [a, P((se - pre) * 0.5, L), P(se, L), ...arcPts(se, L - HOLD_R, HOLD_R, Math.PI / 2, 0).map(Q), P(sh, oh)];
+    hold = revFrom = pts.length - 1;
+    pts.push(...arcPts(se, oh, HOLD_R, 0, Math.PI / 2).map(Q), pose);
+  } else if (o.over) {
     const m = P(o.over, L);
     pts = [a, P((o.over - pre) * 0.5, L), m, P(o.over * 0.55, (L + bayOff) * 0.5), P(2.2, bayOff), pose];
     revFrom = 2;
@@ -152,8 +201,9 @@ function layBy(id: string, label: string, axis: 'x' | 'z', roadLine: number, alo
   const eFrom: [number, number] = axis === 'x' ? [tE[0] - dir, tE[1]] : [tE[0], tE[1] - dir];
   return {
     id, label, pose: { x: pose.x, z: pose.z, yaw: yawFor(dx, dz) }, cap: 1,
-    entries: [{ fromTile: from, accessTile: tA, pts, revFrom }],
+    entries: [{ fromTile: from, accessTile: tA, pts, revFrom, hold }],
     exits: [{ pts: exitPts, exitTile: tE, exitFromTile: eFrom }],
+    ...(o.hold ? { holdLock: 'hold:' + id } : {}),
   };
 }
 
@@ -181,13 +231,15 @@ export const ZONES: ZoneDef[] = [
   layBy('unload2', '卸貨區 2', 'x', -18, 4, -1, 4.6),
   layBy('mcYard', '吊車站（材料場）', 'z', 22, -29, 1, -4.8, { pre: 10, post: 10 }),
   layBy('pumpA', '泵浦站 A', 'x', -18, -24, 1, 5.2),
-  layBy('mixA', '混凝土車位 A', 'x', -18, -34.1, -1, -5.2, { over: 11 }),
+  // (its holding bay 1 m further off R2 than the bay: clear of the tail of a mixer turning round on R2 beside it on its
+  // way out)
+  layBy('mixA', '混凝土車位 A', 'x', -18, -34.1, -1, -5.2, { hold: 'ahead', holdAt: 17, holdOff: 1 }),
   layBy('pumpB', '泵浦站 B', 'x', 38, -42, -1, 4.4),
-  layBy('mixB', '混凝土車位 B', 'x', 38, -31.9, 1, -4.4, { over: 11 }),
+  layBy('mixB', '混凝土車位 B', 'x', 38, -31.9, 1, -4.4, { hold: 'side' }),
   layBy('pumpC', '泵浦站 C', 'z', 50, 14, 1, 4.4),
-  layBy('mixC', '混凝土車位 C', 'z', 50, 3.9, -1, -4.4, { over: 11 }),
+  layBy('mixC', '混凝土車位 C', 'z', 50, 3.9, -1, -4.4, { hold: 'side' }),
   layBy('pumpD', '泵浦站 D', 'x', 38, 8, -1, 4.6),
-  layBy('mixD', '混凝土車位 D', 'x', 38, 18.1, 1, -4.6, { over: 11 }),
+  layBy('mixD', '混凝土車位 D', 'x', 38, 18.1, 1, -4.6, { hold: 'ahead', holdAt: 18 }),
   // (5 m off the road centre: at 4.6 m an excavator travelling along the road could not pass it;
   // the approach starts on the road — a 14 m one began off it, so no route led to the stand)
   layBy('mcB', '吊車站 B', 'z', -58, 23, -1, 5.0, { pre: 8.5 }),
@@ -252,7 +304,7 @@ export const ZONES: ZoneDef[] = [
   // west along the strip, round the north end of the mobile-crane stand B, to the x=-58 road (the
   // old way in, between laydown B and the crane's tail, was narrower than a truck)
   areaZone('pitB', '基坑 B', { x0: -49.5, z0: 16.5, x1: -30.5, z1: 29.5 }, { x: -44, z: 28.4, yaw: Math.PI }, [
-    { from: [19, 30], access: [18, 30], pts: [v(-29.5, 38 - L), v(-31.5, 35.3), v(-33.5, 34.0), v(-35.5, 33.6), v(-39.5, 33.4), v(-42.2, 32.6), v(-44.0, 30.6), v(-44, 28.4)], hold: 3 },
+    { from: [19, 30], access: [18, 30], pts: [v(-29.5, 38 - L), v(-31.5, 35.0), v(-33.5, 33.4), v(-35.5, 32.9), v(-39.5, 32.8), v(-42.2, 32.3), v(-44.0, 30.6), v(-44, 28.4)], hold: 3 },
   ], [
     { pts: [v(-44, 28.4), v(-44.5, 30.5), v(-46, 32.4), v(-50, 33.0), v(-55, 34.4), v(-58 - L, 37)], exitTile: [11, 30], exitFrom: [11, 29], clear: 4 },
     { pts: [v(-44, 28.4), v(-44.5, 30.5), v(-46, 32.4), v(-50, 33.0), v(-54.6, 33.4), v(-58 + L, 31.0)], exitTile: [11, 28], exitFrom: [11, 29], clear: 4 },

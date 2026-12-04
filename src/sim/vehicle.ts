@@ -3,7 +3,7 @@
 import { Entity } from './entity.ts';
 import type { World } from './world.ts';
 import { angleDiff, clamp, wrapAngle, type V2 } from '../core/math.ts';
-import { zoneById, EDGE_PORTS, GATE_TILES, tileCx, tileCz, washingOut, type ZoneDef } from './layout.ts';
+import { zoneById, EDGE_PORTS, GATE_TILES, ROUND_THE_BLOCK, tileCx, tileCz, tileOf, laneOffsetFor, washingOut, type ZoneDef } from './layout.ts';
 import { DX, DZ, dirOf } from './nav.ts';
 
 export interface LockEv { s: number; acq?: string; cap?: number; rel?: string; hold?: number; done?: boolean }
@@ -33,6 +33,9 @@ export function sanitizeChunk(ch: Chunk, x: number, z: number) {
   ch.len = len; ch.san = true;
 }
 
+/** A vehicle goes round the same one in its way (blockedBy) at most REROUTE_MAX times before it has got REROUTE_CLEAR
+ *  metres clear of where it was first held up by it. */
+const REROUTE_MAX = 3, REROUTE_CLEAR = 8;
 /** Further off the start of a planned manoeuvre than this (m) when it gets to it, a vehicle plans it again. */
 const RAIL_REPLAN = 0.3;
 /** What a vehicle stands off a planned manoeuvre's start fades out over this many metres of it. */
@@ -57,10 +60,97 @@ function railAt(ch: Chunk, s: number): { x: number; z: number; yaw: number } {
  *  excavator's loading slot, so a truck never goes down the ramp to queue behind another one). */
 export type Dest = { zone: string; target?: { x: number; z: number; yaw?: number }; wait?: string[] } | { port: string };
 
-const V_CITY = 10.5, V_SITE = 6.5, V_FREE = 3.2, V_REV = 1.7;
+/** Speed limits (m/s): city streets, site roads, off-road legs (a zone's way in or out, a site machine's way across the
+ *  site: driving at it forward is what `merging` recognises as coming off the site onto a road), reversing. */
+export const V_CITY = 10.5, V_SITE = 6.5, V_FREE = 3.2, V_REV = 1.7;
 /** Driving forward on an off-road leg (a zone's way in or out), or along a road. */
+/** Visitors that drive round the block to let someone by (Vehicle.goRound): they come and go, site machines stay. */
+const ROUNDERS = new Set(['mixer', 'dumpTruck', 'flatbed']);
+/** Seconds the one behind has been held up before a visitor queuing in its way goes round the block (after its own
+ *  blockedBy chance at 4 s). */
+const GO_ROUND_AFTER = 6;
 const merging = (v: { route: Chunk[]; ci: number }) => { const c = v.route[v.ci]; return !!c && !c.rev && Math.abs(c.vmax - V_FREE) < 0.01; };
 export const onRoad = (v: { route: Chunk[]; ci: number }) => { const c = v.route[v.ci]; return !!c && c.vmax >= V_SITE - 0.01; };
+
+/** Over this many metres a way across the site eases into (and out of) the right-hand lane of a road it follows. */
+const LANE_EASE = 3;
+/**
+ * A way across the site (`P`: Nav.find's points, its start first) kept to the right-hand lane where it runs along a
+ * road (right-hand traffic, as Roads.toPoints lays out the trucks' routes): Nav.find's grid way knows no lanes, and a
+ * site machine driving down the middle of a road, or on the left, meets the trucks nose to nose (docs/TRAFFIC.md).
+ * Resampled every metre; where it follows a road tile's axis it moves across to that road's lane offset to the right
+ * of the way it goes, easing in and out over LANE_EASE metres (none at either end). Where that would leave the ground
+ * `ok` allows, less (half), or none.
+ */
+export function keepRight(w: World, P: V2[], ok: (x: number, z: number) => boolean): V2[] {
+  const cum = [0];
+  for (let k = 1; k < P.length; k++) cum.push(cum[k - 1] + Math.hypot(P[k].x - P[k - 1].x, P[k].z - P[k - 1].z));
+  const L = cum[cum.length - 1];
+  if (P.length < 2 || L < 2 * LANE_EASE) return P;
+  const n = Math.ceil(L), S: { x: number; z: number; tx: number; tz: number }[] = [];
+  for (let m = 0, k = 1; m <= n; m++) {
+    const s = (m / n) * L;
+    while (k < P.length - 1 && cum[k] < s) k++;
+    const l = cum[k] - cum[k - 1] || 1, f = (s - cum[k - 1]) / l;
+    const tx = (P[k].x - P[k - 1].x) / l, tz = (P[k].z - P[k - 1].z) / l;
+    S.push({ x: P[k - 1].x + (P[k].x - P[k - 1].x) * f, z: P[k - 1].z + (P[k].z - P[k - 1].z) * f, tx, tz });
+  }
+  // how far across to the lane, at each sample: along a road tile's axis (within ~30°) to its lane offset off the
+  // tile's centre line, to the right of the way it goes; elsewhere nothing
+  const dx: number[] = [], dz: number[] = [];
+  for (const p of S) {
+    const [i, j] = tileOf(p.x, p.z), kind = w.roads.at(i, j);
+    let ex = 0, ez = 0;
+    if (kind) {
+      const off = laneOffsetFor(kind);
+      const ew = !!(w.roads.at(i - 1, j) || w.roads.at(i + 1, j)), ns = !!(w.roads.at(i, j - 1) || w.roads.at(i, j + 1));
+      if (ew && Math.abs(p.tx) > 1.7 * Math.abs(p.tz)) ez = tileCz(j) + Math.sign(p.tx) * off - p.z;
+      else if (ns && Math.abs(p.tz) > 1.7 * Math.abs(p.tx)) ex = tileCx(i) - Math.sign(p.tz) * off - p.x;
+    }
+    dx.push(ex); dz.push(ez);
+  }
+  const out: V2[] = [];
+  for (let m = 0; m <= n; m++) {
+    let sx = 0, sz = 0, c = 0;
+    for (let q = Math.max(0, m - LANE_EASE); q <= Math.min(n, m + LANE_EASE); q++) { sx += dx[q]; sz += dz[q]; c++; }
+    const s = (m / n) * L, ease = Math.min(1, s / LANE_EASE, (L - s) / LANE_EASE);
+    const p = S[m];
+    let q = p as V2;
+    for (const f of [1, 0.5]) {
+      const x = p.x + (sx / c) * ease * f, z = p.z + (sz / c) * ease * f;
+      if (ok(x, z)) { q = { x, z }; break; }
+    }
+    out.push({ x: q.x, z: q.z });
+  }
+  return out;
+}
+
+/** On a single off-road leg (a bulldozer's or roller's way across the site) held up by a vehicle: the same way to its
+ *  end planned again round the vehicles about, if there is one (`go`: that machine's own offroad). */
+export function rerouteOffroad(w: World, self: Vehicle, cls: 1 | 2, go: (x: number, z: number) => void): boolean {
+  const ch = self.route[self.ci];
+  if (!ch || ch.rev || self.route.length !== self.ci + 1) return false;
+  const x = ch.p[ch.p.length - 2], z = ch.p[ch.p.length - 1], m = vehicleMask(w, self, false, 60);
+  if (!m || !w.nav.find(self.x, self.z, x, z, cls, 14000, m)) return false;
+  // (still bound for the zone it set off for: the way round ends where this leg did)
+  const dz = self.destZone;
+  go(x, z);
+  self.destZone = dz;
+  w.stats.count('machineReroute');
+  return true;
+}
+/** The other vehicles on site within `r` m of `self` (with `still`, only those standing still: arrived, or stopped), as
+ *  Nav.bodyMask cells for `self` to route round; undefined if there are none. */
+export function vehicleMask(w: World, self: Vehicle, still: boolean, r: number): Uint8Array | undefined {
+  const bodies: { ax: number; az: number; bx: number; bz: number; r: number }[] = [];
+  for (const e of w.list) {
+    if (!(e instanceof Vehicle) || e === self || e.removed || !e.active || e.offsite || Math.hypot(e.x - self.x, e.z - self.z) > r) continue;
+    if (still && !e.arrived && Math.abs(e.speed) > 0.3) continue;
+    const fx = Math.sin(e.yaw), fz = Math.cos(e.yaw), hl = Math.max(0, e.halfL - e.halfW), rear = Math.max(0, e.rearExtent() - e.halfW);
+    bodies.push({ ax: e.x - fx * rear, az: e.z - fz * rear, bx: e.x + fx * hl, bz: e.z + fz * hl, r: e.halfW });
+  }
+  return bodies.length ? w.nav.bodyMask(bodies, self.halfW) : undefined;
+}
 
 class RouteBuilder {
   chunks: Chunk[] = [];
@@ -98,10 +188,16 @@ export class Vehicle extends Entity {
   held: string[] = [];
   holdT = 0;
   blockT = 0; blocker = 0; ghostT = 0;
+  /** Gone round `rrBy` (blockedBy) `rrN` times since it was held up by it at (rrX, rrZ). */
+  rrBy = 0; rrN = 0; rrX = 0; rrZ = 0;
   ignoreId = 0;
   dock: { x: number; z: number; yaw: number } | null = null;
   destZone = '';
   destPort = '';
+  /** Where its last Vehicle.plan was for (to plan the same trip again round something that stopped in its way). */
+  lastDest: Dest | null = null;
+  /** Going round the block (goRound) to let this vehicle by, since game minute roundSince; 0 once back in at the gate. */
+  roundFor = 0; roundSince = 0;
   offsite = false; offT = 0;
   tracked = false;
   navCls: 0 | 1 | 2 = 1;
@@ -119,6 +215,57 @@ export class Vehicle extends Entity {
   /** Hourly rent runs from this sim time (the minimum rental before it is prepaid on hire). */
   rentFrom = 0;
   orbKey = ''; orbBest = -1e9; orbSpin = 0;   // livelock (orbiting) guard
+
+  /**
+   * Someone has been held up behind it for a couple of seconds while it stands still (Vehicle.drive). A visitor queuing
+   * on a site road for its place (a mixer for the pump's mixer bay, a truck for the stockpile) drives on, out of the
+   * gate and once round the block, and comes back to queue again (goRound) — unless the one behind is queuing for the
+   * same place, when it only waits its turn. It goes only once the one behind has had its own chance to get round it
+   * (Vehicle.blockedBy, at 4 s) and is still held up: a lap takes the best part of half an hour, a pour waits for it.
+   */
+  override makeWay(w: World, by: Entity) {
+    if (!ROUNDERS.has(this.kind) || this.roundFor || this.offsite || !this.active || this.leaving || this.lastWait !== 'queue' || Math.abs(this.speed) > 0.05) return;
+    if (by instanceof Vehicle && by.blockT < GO_ROUND_AFTER) return;
+    // (queuing on the road part of its route: one waiting in a holding bay, off the road on its way into a zone, is
+    // where it should wait — even if a corner of it is over the road while it settles there)
+    const mine = this.pendingAcq();
+    if (!mine || (by instanceof Vehicle && by.pendingAcq() === mine) || !onRoad(this) || !this.overlapsRoad(w)) return;
+    this.goRound(w, by);
+  }
+  /** The next lock its route still has to take (the one it queues for when held at it), or ''. */
+  pendingAcq(): string {
+    for (let c = this.ci; c < this.route.length; c++) for (const ev of this.route[c].ev) if (ev.acq && !ev.done) return ev.acq;
+    return '';
+  }
+  /**
+   * Off the site and once round the streets outside it (layout ROUND_THE_BLOCK: clockwise, right turns only), then
+   * back in at the gate for the same trip (docs/TRAFFIC.md 場外繞行). It drives on along the site roads to the gate,
+   * never turning round in the road. Returns false (and changes nothing) when there is no such way.
+   */
+  goRound(w: World, by: Entity): boolean {
+    const dest = this.lastDest;
+    if (!dest || !('zone' in dest) || this.zoneId) return false;
+    if (!this.roadVia(w, this.rti, this.rtj, this.rdir, ROUND_THE_BLOCK, ROUND_THE_BLOCK[3][0], ROUND_THE_BLOCK[3][1], -1)) return false;
+    if (!this.plan(w, JSON.parse(JSON.stringify(dest)) as Dest, ROUND_THE_BLOCK)) return false;
+    this.roundFor = by.id; this.roundSince = w.gm; this.blockT = 0;
+    w.stats.count('goRound');
+    return true;
+  }
+  /**
+   * Road tiles from (si, sj) heading sdir, through each `via` tile (entered on its heading) to (gi, gj) entered on gd
+   * (-1: any); with via points it never turns round in the road. Null if there is no such way.
+   */
+  private roadVia(w: World, si: number, sj: number, sdir: number, via: readonly (readonly [number, number, number])[], gi: number, gj: number, gd: number): [number, number][] | null {
+    if (!via.length) return w.roads.find(si, sj, sdir, gi, gj, gd);
+    let out: [number, number][] = [], ci = si, cj = sj, cd = sdir;
+    for (const [vi, vj, vd] of [...via, [gi, gj, gd] as const]) {
+      const seg = w.roads.find(ci, cj, cd, vi, vj, vd, false, true);
+      if (!seg) return null;
+      out = out.length ? out.concat(seg.slice(1)) : seg;
+      ci = vi; cj = vj; cd = vd >= 0 ? vd : (seg.length > 1 ? dirOf(vi - seg[seg.length - 2][0], vj - seg[seg.length - 2][1]) : cd);
+    }
+    return out;
+  }
 
   /** Off-hire: get ready to drive away (fold booms, lift outriggers). Returns true once road-ready. */
   packUp(_w: World, _dt: number): boolean { return true; }
@@ -261,9 +408,12 @@ export class Vehicle extends Entity {
     }
     if (waitReason === 'traffic' && this.speed < 0.3) {
       this.blockT += dt;
-      const b = this.blocker ? w.ent(this.blocker) as Vehicle | undefined : undefined;
+      const b: Entity | undefined = this.blocker ? w.ent(this.blocker) : undefined;
       const mutual = b && (b as Vehicle).blockT > 6 && ((b as Vehicle).blocker === this.id || this.id < b.id);
-      const parked = b && b.speed < 0.05 && (b as Vehicle).lastWait !== 'traffic';
+      // standing still: a vehicle at the end of its route (whatever its speed field last said: one that has arrived no
+      // longer drives, so it keeps the last speed it had), or one not moving that is not itself held up in traffic; a
+      // person standing about
+      const parked = !!b && (b instanceof Vehicle ? b.arrived || (b.speed < 0.05 && b.lastWait !== 'traffic') : b.speed < 0.05);
       // nosing out of a site area onto a road and stuck nose to nose with road traffic: the one
       // coming out backs off a few metres to clear the lane (instead of either pushing through)
       const bv = b as Vehicle | undefined;
@@ -273,10 +423,25 @@ export class Vehicle extends Entity {
         this.si = 0; this.blockT = 0; w.stats.count('yieldBack');
         return false;
       }
-      // held up by something standing still: the vehicle may know a way round (or somewhere else to go)
-      if (parked && bv && this.blockT > 4 && this.blockT - dt <= 4 && this.blockedBy(w, bv)) { this.blockT = 0; return false; }
+      // held up by something standing still: the vehicle may know a way round (or somewhere else to go). Nose to nose
+      // with another vehicle waiting for it, neither on a road (so neither backs off above): from the 6th second on,
+      // once a second, it may know a way round that one too (a vehicle that cannot plan its own way keeps waiting)
+      const sec = (k: number) => this.blockT > k && Math.floor(this.blockT) !== Math.floor(this.blockT - dt);
+      // someone or something standing still in the way: after two seconds, once a second, it gets out of the way if it
+      // has nothing to do (a person standing about, a machine parked where it finished its last job)
+      if (b && parked && sec(2)) b.makeWay(w, this);
+      // (gone round the same one three times without getting clear of where it first was: no more of that, it waits —
+      // a new way that only leads back up to it would hold the clock back for ever)
+      if (this.rrBy !== b?.id || Math.hypot(this.x - this.rrX, this.z - this.rrZ) > REROUTE_CLEAR) { this.rrBy = 0; this.rrN = 0; }
+      if (bv && this.rrN < REROUTE_MAX && ((parked && this.blockT > 4 && this.blockT - dt <= 4) || (mutual && !parked && sec(6))) && this.blockedBy(w, bv)) {
+        if (!this.rrN) { this.rrBy = bv.id; this.rrX = this.x; this.rrZ = this.z; }
+        this.rrN++; this.blockT = 0;
+        return false;
+      }
       const theyBackOff = mutual && bv && !bv.tracked && merging(bv) && onRoad(this);
-      if ((this.blockT > 10 && mutual && !theyBackOff) || (this.blockT > 12 && parked) || this.blockT > 28) { this.ghostT = 3.5; this.blockT = 0; w.stats.count('deadlock'); }
+      // the last resort: through it. Nose to nose, after 10 s; anything else (a vehicle standing still is often only
+      // stopped for a while: a truck being loaded, an excavator between stands), after 28 s
+      if ((this.blockT > 10 && mutual && !theyBackOff) || this.blockT > 28) { this.ghostT = 3.5; this.blockT = 0; w.stats.count('deadlock'); }
     } else if (waitReason !== 'traffic') this.blockT = 0;
     this.lastWait = waitReason;
     if (waitReason) this.wait = waitReason; else if (this.wait === 'traffic' || this.wait === 'queue' || this.wait === 'gate') this.wait = '';
@@ -319,6 +484,8 @@ export class Vehicle extends Entity {
       const d = dirOf(ti - this.rti, tj - this.rtj);
       if (Math.abs(ti - this.rti) + Math.abs(tj - this.rtj) === 1) this.rdir = d;
       this.rti = ti; this.rtj = tj;
+      // back in at the gate from going round the block
+      if (this.roundFor && GATE_TILES.some((g) => g.i === ti && g.j === tj && DX[this.rdir] === g.inDir[0] && DZ[this.rdir] === g.inDir[1])) this.roundFor = 0;
     }
     // livelock guard: a full turn of steering without advancing along the chunk means we are
     // orbiting a target inside our turning circle. Close to the end: accept it. Otherwise back
@@ -429,13 +596,16 @@ export class Vehicle extends Entity {
   }
 
   // ------------------------------------------------------------ planning
-  /** Start position on the road network from the current zone (or road state). */
-  plan(w: World, dest: Dest): boolean {
+  /** Start position on the road network from the current zone (or road state); by way of the `via` road tiles (each
+   *  entered on its heading, see roadVia) if given. */
+  plan(w: World, dest: Dest, via: readonly (readonly [number, number, number])[] = []): boolean {
     w.locks.dequeueAll(this.id);   // a new plan re-requests what it needs; never leave a stale queue entry
     // turning away from a zone we had reserved (parking bay or pit): hand back any z:* lock that is
     // neither the zone we are still standing in nor our new destination
     for (const h of [...this.held]) {
       if (h.startsWith('z:') && h !== 'z:' + this.zoneId && !('zone' in dest && h === 'z:' + dest.zone)) this.releaseLock(w, h);
+      // (and a holding bay, kept only on the way into its zone)
+      if (h.startsWith('hold:') && !('zone' in dest && h === zoneById.get(dest.zone)?.holdLock)) this.releaseLock(w, h);
     }
     // a single-lane way in and the loading slot taken with it are only ours while in that zone (the
     // way out hands them back): any others are left over from a trip given up on the way, and two
@@ -500,7 +670,7 @@ export class Vehicle extends Entity {
     const syncExitRoad = () => { if (this.zoneId) { this.rti = si; this.rtj = sj; this.rdir = sdir; } };
     if ('port' in dest) {
       const port = EDGE_PORTS.find((p) => p.id === dest.port)!;
-      const tiles = w.roads.find(si, sj, sdir, port.i, port.j, -1);
+      const tiles = this.roadVia(w, si, sj, sdir, via, port.i, port.j, -1);
       if (!tiles) return false;
       this.addRoad(w, rb, tiles, sdir, true);
       syncExitRoad();
@@ -512,12 +682,15 @@ export class Vehicle extends Entity {
     let bestE = z.entries[0], bestTiles: [number, number][] | null = null, bc = Infinity;
     for (const en of z.entries) {
       const gd = dirOf(en.accessTile[0] - en.fromTile[0], en.accessTile[1] - en.fromTile[1]);
-      const tiles = w.roads.find(si, sj, sdir, en.accessTile[0], en.accessTile[1], gd);
+      const tiles = this.roadVia(w, si, sj, sdir, via, en.accessTile[0], en.accessTile[1], gd);
       if (tiles && tiles.length < bc) { bc = tiles.length; bestE = en; bestTiles = tiles; }
     }
     if (!bestTiles) return false;
     this.addRoad(w, rb, bestTiles, sdir, false);
-    if (this.zoneLocks) rb.event({ acq: 'z:' + z.id, cap: z.cap }, 0, false, V_SITE);
+    // a zone with a holding bay of its own (mixer bays): on the road only the holding bay is waited for; its place
+    // is waited for there, off the road and clear of the way out of the one in it
+    const hb = this.zoneLocks && z.holdLock && bestE.hold !== undefined ? z.holdLock : '';
+    if (this.zoneLocks) rb.event(hb ? { acq: hb } : { acq: 'z:' + z.id, cap: z.cap }, 0, false, V_SITE);
     const rf = bestE.revFrom ?? 999;
     // area zones with a target: follow the entry only as far as the point nearest the target from
     // which the target can actually be reached (e.g. stop at the top of a ramp that is still being
@@ -528,7 +701,13 @@ export class Vehicle extends Entity {
       // (never short of the hold point: the lane locks are taken there)
       const k0 = Math.max(1, bestE.hold ?? 1);
       const order = bestE.pts.map((p, k) => ({ k, d: Math.hypot(p.x - tg.x, p.z - tg.z) })).filter((o) => o.k >= k0).sort((a, b) => a.d - b.d || b.k - a.k);
-      for (const o of order) { if (w.nav.find(bestE.pts[o.k].x, bestE.pts[o.k].z, tg.x, tg.z, cls, 4000)) { last = o.k; break; } }
+      // (round the vehicles standing in the zone if it can, legAvoid: off the way in short of one standing on it, the
+      // excavator at a stand by it, and on round it)
+      const av = this.legAvoid(w);
+      const clearTo = (k: number) => { for (let q = k0; q <= k; q++) if (w.nav.masked(av!, bestE.pts[q].x, bestE.pts[q].z)) return false; return true; };
+      let found = false;
+      if (av) for (const o of order) { if (clearTo(o.k) && w.nav.find(bestE.pts[o.k].x, bestE.pts[o.k].z, tg.x, tg.z, cls, 4000, av)) { last = o.k; found = true; break; } }
+      if (!found) for (const o of order) { if (w.nav.find(bestE.pts[o.k].x, bestE.pts[o.k].z, tg.x, tg.z, cls, 4000)) { last = o.k; break; } }
     }
     for (let k = 0; k <= last; k++) {
       const p = bestE.pts[k];
@@ -538,7 +717,10 @@ export class Vehicle extends Entity {
         for (const key of dest.wait ?? []) rb.event({ acq: key });
         rb.event({ acq: z.lane });
       }
+      if (hb && k === bestE.hold) rb.event({ acq: 'z:' + z.id, cap: z.cap });
     }
+    // in its bay: the next one may come into the holding bay
+    if (hb) rb.event({ rel: hb });
     if (dest.target && z.inner) {
       // unreachable targets end at the zone anchor (safe) instead of a straight line through obstacles
       this.innerLeg(w, rb, dest.target.x, dest.target.z);
@@ -572,9 +754,10 @@ export class Vehicle extends Entity {
    *  follow exactly, or backed off to let someone by): plan it again from here, returning true if it did. By
    *  default it blends in from where it stands. */
   protected replanManeuver(_w: World): boolean { return false; }
-  /** Held up for a few seconds by vehicle `b` standing still in the way: re-route round it (or give up the trip),
-   *  returning true if it did. By default it waits, and pushes through as a last resort (see drive). */
-  protected blockedBy(_w: World, _b: Vehicle): boolean { return false; }
+  /** Held up for a few seconds by `b` in the way (a vehicle standing still, or nose to nose with one waiting for it;
+   *  a person standing about): re-route round it (or give up the trip), returning true if it did. By default it
+   *  waits, and pushes through as a last resort (see drive). */
+  protected blockedBy(_w: World, _b: Entity): boolean { return false; }
   private innerLeg(w: World, rb: RouteBuilder, tx: number, tz: number): boolean {
     const cls = this.tracked ? 2 : this.navCls;
     const av = this.legAvoid(w);
@@ -618,6 +801,7 @@ export class Vehicle extends Entity {
     this.ci = 0; this.si = 0; this.cs = 0;
     this.arrived = this.route.length === 0;
     this.dock = null;
+    this.lastDest = JSON.parse(JSON.stringify(dest)) as Dest;
     if ('port' in dest) {
       this.destPort = dest.port; this.destZone = '';
       if (this.arrived) this.finishRoute(w);

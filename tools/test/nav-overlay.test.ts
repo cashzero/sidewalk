@@ -17,10 +17,15 @@ test('nav.why: says passable exactly where the ground navigation is, and tells b
     assert.equal(bad, 0, `class ${cls}: cells where why() and passable() disagree`);
   }
   const at = (x: number, z: number, cls: NavClass) => { const [cx, cz] = w.nav.cellOf(x, z); return w.nav.why(w.nav.ci(cx, cz), cls); };
-  assert.equal(at(2, 6, 1), 1, 'tower crane base: a blocker for vehicles');
-  assert.equal(at(2, 6, 0), 1, 'tower crane base: a blocker for people');
-  assert.equal(at(6.5, 6, 1), 3, 'next to the crane base: inside a vehicle\'s margin');
-  assert.equal(at(6.5, 6, 0), 0, 'next to the crane base: people can walk there');
+  const tc = w.list.find((e) => e.kind === 'towerCrane')!;
+  const beside = tc.x - tc.halfL - 1.5;     // west of the base (the crane pad lies to the east)
+  assert.equal(at(tc.x, tc.z, 1), 1, 'tower crane base: a blocker for vehicles');
+  assert.equal(at(tc.x, tc.z, 0), 1, 'tower crane base: a blocker for people');
+  assert.equal(at(beside, tc.z, 1), 3, 'next to the crane base: inside a vehicle\'s margin');
+  assert.equal(at(beside, tc.z, 0), 0, 'next to the crane base: people can walk there');
+  const pad = w.site.crane.pad!;
+  assert.equal(at(pad.x, pad.z, 1), 1, 'crane pad: vehicles keep off the laid-down parts');
+  assert.equal(at(pad.x, pad.z, 0), 0, 'crane pad: people walk on it');
   // digging pit C turns its edges into cut faces nobody drives or walks across
   const inPitC = () => { let n = 0; for (let x = 15; x < 43; x++) for (let z = 3; z < 25; z++) if (at(x + 0.5, z + 0.5, 1) === 2) n++; return n; };
   const before = inPitC();
@@ -31,16 +36,18 @@ test('nav.why: says passable exactly where the ground navigation is, and tells b
 test('grid cells: roads, the gate, city streets, blockers, margins and free ground each get their colour', () => {
   const w = greenfield();
   const k = (mode: GridMode, x: number, z: number) => cellKind(w, mode, x, z);
+  const tc = w.list.find((e) => e.kind === 'towerCrane')!;
+  const beside = tc.x - tc.halfL - 1.5;
   assert.equal(k(1, 22, -46), 'gate', 'site gate');
   assert.equal(k(1, 22, -18), 'road', 'site road R1 / R2');
   assert.equal(k(1, 0, -54), 'city', 'street outside the fence (vehicles)');
   assert.equal(k(3, 0, -54), 'none', 'street outside the fence (people: not part of their grid)');
-  assert.equal(k(1, 2, 6), 'blocked', 'tower crane base');
-  assert.equal(k(1, 6.5, 6), 'margin', 'beside the crane base, for a truck');
-  assert.equal(k(3, 6.5, 6), 'free', 'beside the crane base, for a worker');
+  assert.equal(k(1, tc.x, tc.z), 'blocked', 'tower crane base');
+  assert.equal(k(1, beside, tc.z), 'margin', 'beside the crane base, for a truck');
+  assert.equal(k(3, beside, tc.z), 'free', 'beside the crane base, for a worker');
   assert.equal(k(0, 22, -18), 'none', 'grid off');
   // texels carry the colour of their cell kind
-  const px = fillCells(w, 1), MW = 208, o = (Math.floor(2 - -104) + Math.floor(6 - -84) * MW) * 4;
+  const px = fillCells(w, 1), MW = 208, o = (Math.floor(tc.x - -104) + Math.floor(tc.z - -84) * MW) * 4;
   assert.deepEqual([...px.slice(o, o + 4)], CELL.blocked.rgba, 'crane base texel');
 });
 

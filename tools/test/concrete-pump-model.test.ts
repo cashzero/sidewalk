@@ -5,7 +5,9 @@ import { Box3, Mesh, Quaternion, Vector3 } from 'three';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { bindConcretePumpAsset, pumpHoseExtend } from '../../src/render/models/concretePumpAsset.ts';
-import { PumpTruck, PUMP_L, PUMP_OUTLET_DROP, PUMP_FOLDED_REAR, solveBoom } from '../../src/sim/agents/trucks.ts';
+import { PumpTruck, PUMP_L, PUMP_OUTLET_DROP, PUMP_FOLDED_REAR, PUMP_HIGH, PUMP_HIGH_LOW, solveBoom } from '../../src/sim/agents/trucks.ts';
+import type { TowerCrane } from '../../src/sim/agents/cranes.ts';
+import { slewHeight } from '../../src/sim/craneGeometry.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
 import { buildStatic, greenfield, newGame } from '../../src/sim/scenario.ts';
 
@@ -101,7 +103,6 @@ test('pump boom unfolds and folds in stages without clipping the carrier or grou
   asset.root.rotation.set(0, 0, 0);
 
   const fold = [...new PumpTruck().a];
-  const high = [1.4, 0.12, 0, 0];
   const deckBox = new Box3(new Vector3(-1.25, 0.0, -5.3), new Vector3(1.25, 2.05, 5.15));
   const cabBox = new Box3(new Vector3(-1.2, 1.1, 3.05), new Vector3(1.2, 3.12, 5.15));
   const restBox = new Box3(new Vector3(-0.76, 2.0, -3.65), new Vector3(0.76, 3.35, -3.39));
@@ -157,9 +158,16 @@ test('pump boom unfolds and folds in stages without clipping the carrier or grou
     }
   };
 
-  // Run an actual pour unfold -> fold cycle on an open lot (both lateral and rear targets)
-  for (const [name, offset] of [['lateral', { dx: 0, dz: 16 }], ['rear', { dx: -16, dz: 0 }]] as const) {
+  // Run an actual pour unfold -> fold cycle on an open lot (both lateral and rear targets), under the greenfield
+  // crane's low jib (the boom keeps section 4 tucked: HIGH_LOW) and with the crane jacked up out of the way (HIGH)
+  const cases = [
+    ['low jib lateral', { dx: 0, dz: 16 }, 10, PUMP_HIGH_LOW], ['low jib rear', { dx: -16, dz: 0 }, 10, PUMP_HIGH_LOW],
+    ['open sky lateral', { dx: 0, dz: 16 }, 20, PUMP_HIGH], ['open sky rear', { dx: -16, dz: 0 }, 20, PUMP_HIGH],
+  ] as const;
+  for (const [name, offset, sections, high] of cases) {
     const w = greenfield();
+    const tc = w.list.find((e) => e.kind === 'towerCrane') as TowerCrane;
+    tc.sections = sections; tc.slewY = slewHeight(sections, tc.baseY);
     const pump = w.list.find((e) => e instanceof PumpTruck)!;
     // Place pump in open yard, facing +X (yaw = pi/2), so rear is -X and lateral is +Z
     pump.x = -24; pump.z = -14; pump.y = 0; pump.yaw = Math.PI / 2; pump.out = 1;
