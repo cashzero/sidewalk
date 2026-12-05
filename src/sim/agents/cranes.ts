@@ -2,14 +2,15 @@ import { Entity } from '../entity.ts';
 import type { World } from '../world.ts';
 import type { Task } from '../tasks.ts';
 import { Vehicle } from '../vehicle.ts';
-import { TOWER_CRANE, PAD_SIZE, zoneById } from '../layout.ts';
+import { TOWER_CRANE, PAD_SIZE, zoneById, MC_STAND_B } from '../layout.ts';
 import { TC, CAGE, HANDOVER_BOTTOM, LOAD_SLACK, ASM, ASM_ALL, slewHeight, partCode, mobileRated, liftWeight, type CraneType, type PartKind } from '../craneGeometry.ts';
 import { liftRefusal, partById, partLiftEnds, runOp, type CraneOp, type PartRec, type TieRec } from '../craneWorks.ts';
-import { angleDiff, approach, clamp, wrapAngle } from '../../core/math.ts';
+import { angleDiff, approach, clamp, inRect, wrapAngle } from '../../core/math.ts';
 import { MATERIALS, type Material, WIND_CRANE_LIMIT, TS } from '../config.ts';
 import { BED, CRANE_HOOK, STAGE_SLOTS, UNIT_GEOM, bedUnit, craneLoadDrop, padUnit, stageUnit, topOfLastStack } from '../cargo.ts';
 import { skylineProfile, structTop } from '../skyline.ts';
 import { liftLandingsOpen } from '../landing.ts';
+import { bodyFits, bodyRig, type PoseRig } from '../posePlan.ts';
 
 /** Longest telescopic boom extension (m). */
 const MC_BOOM_MAX = 38;
@@ -398,6 +399,13 @@ export class MobileCrane extends Vehicle {
   }
   /** Its manoeuvres are planned at its own turning radius (src/sim/posePlan.ts). */
   override poseR(): number { return this.turnR; }
+  /** Its body on ground it can drive, its stand's included: the ground there is kept clear of every other vehicle's
+   *  ways, a blocker to them (layout.ts MC_STAND_B), not to the crane that is to stand on it. */
+  protected override poseRig(w: World, ahead: boolean): PoseRig {
+    // (to the metre cells the blocker takes up: Nav rounds it out)
+    const f = bodyFits(w, this, undefined, (x, z) => inRect(MC_STAND_B, x, z, 1));
+    return { ...bodyRig(w, this, ahead), fits: (m, road) => f(m, road) };
+  }
   private swivelTo(dt: number, yaw: number): boolean {
     const e = angleDiff(this.loadYaw, yaw);
     this.loadYaw = wrapAngle(this.loadYaw + clamp(e, -SWIVEL_V * dt, SWIVEL_V * dt));
@@ -502,13 +510,27 @@ export class MobileCrane extends Vehicle {
     const h = this.hookWorld();
     return Math.abs(eS) < 0.012 && Math.hypot(h.x - tx, h.z - tz) < 0.35 && Math.abs(this.hookY - ty) < 0.15;
   }
+  /** Stand `zone`'s lock (`stand:<zone>`, one crane to it), any other stand's handed back once it has it. */
+  private takeStand(w: World, zone: string): boolean {
+    const key = 'stand:' + zone;
+    if (!w.locks.acquire(key, this.id)) return false;
+    if (!this.held.includes(key)) this.held.push(key);
+    for (const h of [...this.held]) if (h.startsWith('stand:') && h !== key) this.releaseLock(w, h);
+    return true;
+  }
   override update(w: World, dt: number) {
     this.stateT += dt;
     const home = this.homeZone();
+    // (set up on a stand — the one standing there at the start: it holds that stand)
+    if ((this.state === 'setup' || this.state === 'ready') && this.zoneId && !this.held.includes('stand:' + this.zoneId)) this.takeStand(w, this.zoneId);
     switch (this.state) {
       case 'idle': case 'travel':
         if (this.state === 'idle') {
           if (this.zoneId === home && this.arrived) { this.setState('setup'); break; }
+          // one crane to a stand (docs/TRAFFIC.md T25): its stand taken before it sets off; another crane on it or on
+          // its way there, it waits where it is, packed up — at the map edge, newly hired; on the stand it stands on
+          // (not on the road). Taken before planning: a plan drops its queue places (Locks.dequeueAll)
+          if (!this.takeStand(w, home)) { this.wait = 'standTaken'; break; }
           if (!this.plan(w, { zone: home })) { this.wait = 'route'; break; }
           this.setState('travel');
         }

@@ -159,7 +159,14 @@ test('backfill short of soil: trucks bring soil in, tip it on the stockpile as i
   // the pile all the while: how much, and how high anywhere in the stockpile area
   const sr = w.earth.stockRect;
   let most = 0, tallest = 0, tallAt = '';
+  // (each load tipped from the stand lined up: nose to the gate road, its tail to the toe — the load runs out where its
+  // tail points; 2026-12-05 one backed straight round a quarter turn tipped 36° askew, onto the pile)
+  const askew: string[] = [], phase = new Map<number, string>();
   const watch = (ww: World) => {
+    for (const e of ww.list) if (e instanceof DumpTruck && !e.removed) {
+      if (e.phase === 'tip' && phase.get(e.id) !== 'tip' && Math.abs(Math.atan2(Math.sin(e.yaw - Math.PI), Math.cos(e.yaw - Math.PI))) > 5 / 57.3) askew.push(`${e.name} ${(e.yaw * 57.3).toFixed(0)}° at (${e.x.toFixed(1)}, ${e.z.toFixed(1)})`);
+      phase.set(e.id, e.phase);
+    }
     most = Math.max(most, ww.earth.stockVolume(ww));
     for (let z = Math.ceil(sr.z0); z <= sr.z1; z++) for (let x = Math.ceil(sr.x0); x <= sr.x1; x++) {
       const h = ww.terrain.heightAt(x, z);
@@ -173,6 +180,7 @@ test('backfill short of soil: trucks bring soil in, tip it on the stockpile as i
   // tipped on a full pile, at a fixed spot once there was no stand, into a 5.5 m cone that buried the loader's bay)
   assert.ok(most <= w.earth.stockCap + 1, `stockpile at most ${most.toFixed(0)} m³ (holds ${w.earth.stockCap})`);
   assert.ok(tallest <= PILE_H + 0.3, `stockpile at most ${tallest.toFixed(2)} m high at ${tallAt} (its shape: ${PILE_H.toFixed(2)} m)`);
+  assert.deepEqual(askew, [], 'a truck tipped onto the stockpile not lined up with its stand');
   const d1 = w.earth.backfillDeficit(w, 'C'), s1 = w.earth.stockVolume(w);
   assert.ok(w.stats.n('loadsIn') >= 2, `loads bought in: ${w.stats.n('loadsIn')}`);
   assert.ok((w.inv.spent.soil ?? 0) > 0, 'bought-in soil is paid for');
@@ -303,4 +311,29 @@ test('parking bays: the cone rows marking them stay clear of trucks and pumps dr
     into(occ, 'WN');
   }
   assert.deepEqual(close, [], 'vehicles came within 0.2 m of (or ran over) a cone');
+});
+
+test('pit C: trucks turn off the road into the holding bay at their turning radius', () => {
+  const w = newGame();
+  // (the strip between the x=50 road and the ramp: in off the far lane it was all but a U-turn on fixed points)
+  const STRIP = { x0: 42, z0: 5, x1: 53, z1: 16 };
+  const st = new Map<number, { x: number; z: number; yaw: number; s: number; acc: number; h: { s: number; acc: number }[] }>();
+  const tight: string[] = [];
+  const r = run(w, 3, {
+    until: (ww: World) => {
+      for (const t of ww.list) {
+        if (!(t instanceof DumpTruck) || t.removed || !t.active || t.offsite) continue;
+        const p = st.get(t.id) ?? { x: t.x, z: t.z, yaw: t.yaw, s: 0, acc: 0, h: [] };
+        const d = Math.hypot(t.x - p.x, t.z - p.z); p.s += d; p.acc += Math.atan2(Math.sin(t.yaw - p.yaw), Math.cos(t.yaw - p.yaw));
+        p.h.push({ s: p.s, acc: p.acc }); while (p.h.length > 2 && p.s - p.h[1].s > 3) p.h.shift();
+        let worst = 0; for (const q of p.h) worst = Math.max(worst, Math.abs(p.acc - q.acc) - (p.s - q.s) / t.poseR());
+        if (worst > 12 / 57.3 && d > 0 && t.x >= STRIP.x0 && t.x <= STRIP.x1 && t.z >= STRIP.z0 && t.z <= STRIP.z1) { tight.push(`${t.name} at (${t.x.toFixed(1)}, ${t.z.toFixed(1)}) ${(worst * 57.3).toFixed(0)}° too sharp`); p.h = [{ s: p.s, acc: p.acc }]; }
+        p.x = t.x; p.z = t.z; p.yaw = t.yaw; st.set(t.id, p);
+      }
+      return false;
+    },
+  });
+  assert.deepEqual(r.violations, [], fmt(r));
+  assert.ok(w.stats.n('holdRail') >= 3, `ways into the holding bay planned: ${w.stats.n('holdRail')}`);
+  assert.deepEqual(tight.slice(0, 8), [], 'a truck turned sharper than it steers between the road and the holding bay');
 });

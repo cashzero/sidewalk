@@ -4,7 +4,7 @@ import type { World } from './world.ts';
 import { LOT, TRUCK_SOIL_CAP, DUMP_FEE } from './config.ts';
 import { TW, TH, SURF } from './terrain.ts';
 import type { BuildingDef } from './layout.ts';
-import { bRect, PLOT_D_ROUGH, tileCx, tileCz, zoneById } from './layout.ts';
+import { bRect, BUILDINGS, PLOT_D_ROUGH, tileCx, tileCz, zoneById, ZONES } from './layout.ts';
 import type { Task } from './tasks.ts';
 import type { Rect } from '../core/math.ts';
 import { F } from './building.ts';
@@ -872,7 +872,7 @@ export class Earthworks {
           w.log(`${b.def.name} 整地完成，開始壓實`, 'info', { b: b.id });
         } else if (!w.tasks.countBy((t) => t.type === 'grade' && t.b === b.id)) {
           this.gradePasses[b.id] = (this.gradePasses[b.id] ?? 0) + 1;
-          w.tasks.add(w, { type: 'grade', prio: 3, kinds: ['bulldozer'], x: area.x0, z: area.z1, zone: b.id, b: b.id, label: `${b.id}棟整地`, d: { rect: area, target: 0, zone: 'plotD' } });
+          w.tasks.add(w, { type: 'grade', prio: 3, kinds: ['bulldozer'], x: area.x0, z: area.z1, zone: b.id, b: b.id, label: `${b.id}棟整地`, d: { rect: area, target: 0, zone: 'plotD', spoil: spoilStrip(w, area, 'plotD') } });
         }
       } else if (stage === 'compact') {
         if (!w.tasks.countBy((t) => t.type === 'compact' && t.b === b.id)) {
@@ -1086,4 +1086,41 @@ export class Earthworks {
     w.stats.count(offsite ? 'loadsOff' : t.d.src === 'import' ? 'loadsIn' : 'loadsOn');
     void t; void TRUCK_SOIL_CAP;
   }
+}
+
+/** The side of plot `r` its grading pushes the soil it cuts off to, and the strip there it is laid in (Bulldozer: its
+ *  lanes run across the plot towards it, the spoil laid at their far end). The first side — west, south, east, north —
+ *  whose strip is clear of the roads, of every zone's bay and its ways in and out and of every other zone's area (a
+ *  vehicle's way is no place for a spoil berm, docs/TRAFFIC.md P5: west of plot D it buried mixer bay B's holding bay
+ *  and the way back from it, 2026-12-05); as deep as the ground there lets it be (6.5 m, down to 3 m, short of a
+ *  static blocker); west if none is. */
+/** Ring round another building's pit kept clear of grading spoil (m): its backfill and digging work stands there. */
+export const PIT_RING = 7;
+export function spoilStrip(w: World, r: Rect, own: string): { side: 'W' | 'S' | 'E' | 'N'; rect: Rect } {
+  const strip = (side: 'W' | 'S' | 'E' | 'N', d: number): Rect =>
+    side === 'W' ? { x0: r.x0 - d, z0: r.z0, x1: r.x0 - 0.5, z1: r.z1 } : side === 'E' ? { x0: r.x1 + 0.5, z0: r.z0, x1: r.x1 + d, z1: r.z1 }
+      : side === 'S' ? { x0: r.x0, z0: r.z0 - d, x1: r.x1, z1: r.z0 - 0.5 } : { x0: r.x0, z0: r.z1 + 0.5, x1: r.x1, z1: r.z1 + d };
+  const near = (q: Rect, x: number, z: number, m: number) => x >= q.x0 - m && x <= q.x1 + m && z >= q.z0 - m && z <= q.z1 + m;
+  // (a static blocker — fence, shed, pad: not the soil on the ground, its own berm from the pass before among it, so
+  // every pass at a plot picks the same side)
+  const fixed = (x: number, z: number) => { const [cx, cz] = w.nav.cellOf(x, z), i = w.nav.ci(cx, cz); return cx < 0 || cz < 0 || i >= w.nav.stat.length || w.nav.why(i, 2) === 1; };
+  const cells = (q: Rect, f: (x: number, z: number) => boolean) => { for (let x = q.x0; x <= q.x1; x += 0.5) for (let z = q.z0; z <= q.z1; z += 0.5) if (f(x, z)) return true; return false; };
+  const meets = (a: Rect, q: Rect, m: number) => !(a.x1 + m < q.x0 || a.x0 - m > q.x1 || a.z1 + m < q.z0 || a.z0 - m > q.z1);
+  // (another building's pit with the ring round it where the loader stands to backfill it, the pile rig drives its
+  // retaining piles and the trucks load: the berm there had the loader tip into tower A's pit 38° askew, 2026-12-05)
+  const pits = BUILDINGS.flatMap((b) => b.pit && !meets(b.pit, r, 0) ? [b.pit] : []);
+  const clear = (q: Rect) => !cells(q, (x, z) => fixed(x, z) || w.isRoadAt(x, z))
+    // (a bay's body round its pose, its ways in and out with a body's half width either side, another zone's area)
+    && !ZONES.some((z) => z.id !== own && (near(q, z.pose.x, z.pose.z, 5)
+      || [...z.entries, ...z.exits].some((e) => e.pts.some((p) => near(q, p.x, p.z, 2.5)))
+      || (z.inner && meets(z.inner, q, 0))))
+    && !pits.some((p) => meets(p, q, PIT_RING));
+  // the first side (west, south, east, north) with a strip clear of all of it, as deep as it is clear up to 6.5 m and
+  // no less than 3 m (a narrower strip a higher berm)
+  for (const side of ['W', 'S', 'E', 'N'] as const) {
+    let d = 7;
+    while (d > 3.5 && !clear(strip(side, d))) d -= 0.5;
+    if (clear(strip(side, d))) return { side, rect: strip(side, d) };
+  }
+  return { side: 'W', rect: strip('W', 7) };
 }

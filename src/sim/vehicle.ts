@@ -768,6 +768,13 @@ export class Vehicle extends Entity {
     if (w.roads.at(ti, tj) && (ti !== this.rti || tj !== this.rtj)) {
       const d = dirOf(ti - this.rti, tj - this.rtj);
       if (Math.abs(ti - this.rti) + Math.abs(tj - this.rtj) === 1) this.rdir = d;
+      else {
+        // (onto it across a corner — a turn planned at its turning radius cuts it, Vehicle.juncTurn: the way it is
+        // going. Left as it was, the road behind it read as ahead: a new way set off back along it, turning round on
+        // the spot, docs/TRAFFIC.md T24)
+        const h = this.yaw + (this.moveDir < 0 ? Math.PI : 0), sx = Math.sin(h), sz = Math.cos(h);
+        this.rdir = Math.abs(sx) > Math.abs(sz) ? dirOf(Math.sign(sx), 0) : dirOf(0, Math.sign(sz));
+      }
       this.rti = ti; this.rtj = tj;
       // back in at the gate from going round the block (on the gate's tile or the one inside it, heading in: one that
       // turned in off the street came onto the gate's from the side)
@@ -1100,9 +1107,27 @@ export class Vehicle extends Entity {
       poseLegs = this.poseLeg(w, { x: p.x, z: p.z, yaw }, { ...z.pose }, { lastRev: rf < 999, ahead: true });
       if (poseLegs) last = k;
     }
+    // off the road into the holding bay of a zone it plans its poses in (pit C's, on the strip beside the ramp): along
+    // a way planned at its turning radius from where the way in leaves the road, lined up with the way on from there,
+    // not the way in's points (a bend too tight for it: in off the far lane, all but a U-turn) — turning round on
+    // the strip if it has to; the points if it plans none
+    const hk = bestE.hold;
+    let holdRail: Chunk[] | null = null;
+    if (hk !== undefined && hk > 0 && hk <= last && rf >= 999 && dest.target && z.inner && this.posesIn(w, z.id)) {
+      // (from where the road's way ends, as it heads there: the way in's first point can be short of it — back the
+      // way it came)
+      const gd = dirOf(bestE.accessTile[0] - bestE.fromTile[0], bestE.accessTile[1] - bestE.fromTile[1]);
+      const c = rb.cur, n = c && !c.yaw ? c.p.length / 2 : 0;
+      const yaw = n >= 2 ? Math.atan2(c!.p[n * 2 - 2] - c!.p[n * 2 - 4], c!.p[n * 2 - 1] - c!.p[n * 2 - 3]) : c?.yaw ? c.yaw[c.yaw.length - 1] : Math.atan2(DX[gd], DZ[gd]);
+      const ph = bestE.pts[hk], pq = bestE.pts[hk - 1];
+      holdRail = this.poseLeg(w, { x: rb.lastX, z: rb.lastZ, yaw }, { x: ph.x, z: ph.z, yaw: Math.atan2(ph.x - pq.x, ph.z - pq.z) }, { lastRev: false, ahead: true });
+      if (holdRail) w.stats.count('holdRail');
+    }
     for (let k = 0; k <= last; k++) {
       const p = bestE.pts[k];
-      rb.add(p.x, p.z, k > rf, k > rf ? V_REV : V_FREE);
+      if (holdRail && k < hk!) continue;
+      if (holdRail && k === hk) rb.addRail(holdRail);
+      else rb.add(p.x, p.z, k > rf, k > rf ? V_REV : V_FREE);
       // holding bay: wait here (off the road, beside the way out) for the slot and the free lane
       if (k === bestE.hold && z.lane && this.zoneLocks) {
         for (const key of dest.wait ?? []) rb.event({ acq: key });

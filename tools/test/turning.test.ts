@@ -4,8 +4,8 @@
 //   node --experimental-strip-types --no-warnings --test tools/test/turning.test.ts
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newGame, run, fmt } from './kit.ts';
-import { YARD_RECT, GATE_TILES, gatewayRect, tileCx, tileCz } from '../../src/sim/layout.ts';
+import { newGame, run, fmt, cmd } from './kit.ts';
+import { YARD_RECT, GATE_TILES, gatewayRect, tileCx, tileCz, zoneById } from '../../src/sim/layout.ts';
 import type { World } from '../../src/sim/world.ts';
 import { siteJunction, gatewayBusy, type Vehicle } from '../../src/sim/vehicle.ts';
 import { CityCar } from '../../src/sim/agents/trucks.ts';
@@ -169,4 +169,50 @@ test('forklift: comes to stand square in front of a stack lined up, not turned r
   assert.ok(square >= approaches.length * 0.85, `came up square to the stack (under 12° turned on the spot): ${square} of ${approaches.length} — ${approaches.map((d) => d.toFixed(0)).join(' ')}`);
   assert.ok(rollerTurned > 0, 'the roller worked its lanes');
   assert.deepEqual(rollerTight.slice(0, 10), [], 'the roller turned sharper than it steers');
+});
+
+test('a vehicle cutting across a corner onto a road tile takes the way it is heading as its road direction (T24)', () => {
+  const w = newGame();
+  const truck = vehicles(w, ['dumpTruck'])[0] as Vehicle & { rti: number; rtj: number; rdir: number; drive(w: World, dt: number): boolean };
+  // (on R2 heading west, last on the tile diagonally behind it — a junction rail cuts the corner; its road direction
+  // still the way it came, north: a new way read the road behind it as ahead and turned round on the spot)
+  const x = tileCx(29), z = tileCz(16) - 1.5;
+  Object.assign(truck, { x, z, yaw: -Math.PI / 2, speed: 1, rti: 30, rtj: 15, rdir: 1, arrived: false, ci: 0, si: 0 });
+  truck.route = [{ p: [x, z, x - 6, z], rev: false, vmax: 2, ev: [], len: 6 }];
+  for (let k = 0; k < 3; k++) truck.drive(w, 0.05);
+  assert.deepEqual([truck.rti, truck.rtj, truck.rdir], [29, 16, 2], 'road tile and direction: on (29,16) heading west');
+});
+
+test('mobile crane: backs onto stand B lined up, one crane to a stand — a second one waits off the road (T25)', () => {
+  const w = newGame();
+  const mc1 = vehicles(w, ['mobileCrane'])[0];
+  const mc = cmd.rent(w, 'mobileCrane') as Vehicle & { assignZone: string; state: string };
+  mc.assignZone = 'B';
+  let ghosts = 0, onRoad = 0, gPrev = 0;
+  for (let i = 0; i < 4800 * 1.5; i++) {
+    w.step();
+    if ((mc.ghostT ?? 0) > 3.4 && gPrev <= 0.05) ghosts++;
+    gPrev = mc.ghostT ?? 0;
+    // (on a road in the site — not at the map edge it came in at, off site)
+    if (mc.wait === 'standTaken' && w.isRoadAt(mc.x, mc.z) && Math.abs(mc.x) < 70 && Math.abs(mc.z) < 70) onRoad++;
+  }
+  assert.equal(mc.wait, 'standTaken', `the second crane waits for stand B (${mc.state} ${mc.wait})`);
+  assert.equal(ghosts, 0, 'it pushed through the crane on stand B');
+  assert.equal(onRoad, 0, 'it waited on a site road');
+  // MC-1 off-hired: the stand is free, the new crane goes onto it — backed on from past it, lined up
+  w.offHire(mc1.id);
+  const pose = zoneById.get('mcB')!.pose;
+  let tight = 0, s = 0, acc = 0, px = mc.x, pz = mc.z, pyaw = mc.yaw; const h: { s: number; acc: number }[] = [];
+  for (let i = 0; i < 4800 * 3 && !(mc.state === 'ready' && mc.zoneId === 'mcB'); i++) {
+    w.step();
+    const d = Math.hypot(mc.x - px, mc.z - pz); s += d; acc += Math.atan2(Math.sin(mc.yaw - pyaw), Math.cos(mc.yaw - pyaw));
+    h.push({ s, acc }); while (h.length > 2 && s - h[1].s > 3) h.shift();
+    let worst = 0; for (const q of h) worst = Math.max(worst, Math.abs(acc - q.acc) - (s - q.s) / mc.poseR());
+    if (worst > 12 / 57.3 && d > 0 && Math.hypot(mc.x - pose.x, mc.z - pose.z) < 25) { tight++; h.splice(0, h.length, { s, acc }); }
+    px = mc.x; pz = mc.z; pyaw = mc.yaw;
+  }
+  assert.equal(mc.zoneId, 'mcB', `on stand B (${mc.state} ${mc.wait})`);
+  assert.ok(Math.hypot(mc.x - pose.x, mc.z - pose.z) < 0.3 && Math.abs(Math.atan2(Math.sin(mc.yaw - pose.yaw), Math.cos(mc.yaw - pose.yaw))) < 5 / 57.3,
+    `lined up on stand B: (${mc.x.toFixed(2)}, ${mc.z.toFixed(2)}, ${(mc.yaw * 57.3).toFixed(0)}°)`);
+  assert.equal(tight, 0, 'it turned sharper than it steers on its way onto stand B');
 });

@@ -315,8 +315,10 @@ export class DumpTruck extends Vehicle {
    *  truck waiting in the holding bay, the excavator at its new stand), if they can: Nav.find knows only the ground. */
   protected override legAvoid(w: World): Uint8Array | undefined { return vehicleMask(w, this, true, 40); }
   /** In a pit its way to the loading spot and from it onto the way out are planned as poses (docs/TRAFFIC.md, pose
-   *  planning): it backs onto the spot beside the excavator, lined up with it, and leaves nose first. */
+   *  planning): it backs onto the spot beside the excavator, lined up with it, and leaves nose first. On the
+   *  stockpile likewise onto the stand it tips at (toStockpile). */
   protected override posesIn(w: World, zone: string): boolean {
+    if (zone === 'stockpile') return true;
     for (const k in w.earth.pits) if (w.earth.pits[k].zone === zone) return true;
     return false;
   }
@@ -454,8 +456,20 @@ export class DumpTruck extends Vehicle {
   /** Drive to the stockpile and back up against the toe of the pile: in at the entrance, pull
    *  forward and round until the nose points at the gate road, then reverse up to the pile. */
   private toStockpile(w: World): boolean {
-    if (!this.plan(w, { zone: 'stockpile' })) return false;
     const st = w.earth.dumpStand(w) ?? { x: 57.8, z: 18.6 };
+    // backed onto the stand lined up with it, planned at its turning radius on the way (its load runs out behind it,
+    // where it is facing: tipped askew, onto the pile — 2026-12-05, 36° off at the end of a straight reverse round a
+    // quarter turn, 0.35 m above the pile's shape); the fixed way in if it plans none
+    // (its tail is up against the toe there, on the slope's first cells: planned short of it if need be, the rest
+    // backed straight on, lined up)
+    for (const back of [0, 0.7, 1.4]) {
+      if (this.plan(w, { zone: 'stockpile', target: { x: st.x, z: st.z - back, yaw: Math.PI, rev: true } }) && this.route[this.route.length - 1]?.yaw) {
+        if (back) this.appendLeg([{ x: st.x, z: st.z }], true);
+        return true;
+      }
+    }
+    w.stats.count('tipStandMiss');
+    if (!this.plan(w, { zone: 'stockpile' })) return false;
     this.appendLeg([{ x: 57.4, z: 18.7 }, { x: 58.3, z: 18.0 }, { x: st.x + 0.5, z: 17.0 }], false);
     this.appendLeg([{ x: st.x + 0.2, z: 17.9 }, { x: st.x, z: st.z }], true);
     return true;
@@ -1471,8 +1485,11 @@ export class Bulldozer extends Vehicle {
     const r: Rect = t.d.rect;
     // (pushing the stockpile up: each pass planned as it goes, pushWork)
     if (t.type === 'spread') return out;
-    // push from east to west; excess soil is carried off the plot into a spoil berm
-    for (let z = r.z0 + 1.6; z <= r.z1 - 1.6; z += 3.0) out.push([r.x1 + 0.5, z, r.x0 - 1.5, z]);
+    // pushed across the plot towards the side its spoil goes to (earthworks.ts spoilStrip; west in a task without
+    // one), the soil it cuts off carried off the plot into a berm there
+    const side = t.d.spoil?.side ?? 'W';
+    if (side === 'W' || side === 'E') for (let z = r.z0 + 1.6; z <= r.z1 - 1.6; z += 3.0) out.push(side === 'W' ? [r.x1 + 0.5, z, r.x0 - 1.5, z] : [r.x0 - 0.5, z, r.x1 + 1.5, z]);
+    else for (let x = r.x0 + 1.6; x <= r.x1 - 1.6; x += 3.0) out.push(side === 'S' ? [x, r.z1 + 0.5, x, r.z0 - 1.5] : [x, r.z0 - 0.5, x, r.z1 + 1.5]);
     void w;
     return out;
   }
@@ -1696,11 +1713,11 @@ export class Bulldozer extends Vehicle {
         if (this.blade < 0.05) {
           const target = t.d.road ? 0 : (t.d.target ?? 0);
           const r: Rect | undefined = t.d.rect;
-          if (!r || (bx >= r.x0 - 0.2 && bx <= r.x1 + 0.2)) this.bladeLoad = w.terrain.blade(bx, bz, this.yaw, 1.8, 0.6, target, this.bladeLoad, 4, dt * 0.5);
+          if (!r || (bx >= r.x0 - 0.2 && bx <= r.x1 + 0.2 && bz >= r.z0 - 0.2 && bz <= r.z1 + 0.2)) this.bladeLoad = w.terrain.blade(bx, bz, this.yaw, 1.8, 0.6, target, this.bladeLoad, 4, dt * 0.5);
         }
         if (this.drive(w, dt)) {
           if (this.bladeLoad > 0.05) {
-            const spoil = t.d.rect && !t.d.road && t.type === 'grade' ? { x0: t.d.rect.x0 - 7, z0: t.d.rect.z0, x1: t.d.rect.x0 - 0.5, z1: t.d.rect.z1 } : undefined;
+            const spoil = t.d.rect && !t.d.road && t.type === 'grade' ? (t.d.spoil?.rect ?? { x0: t.d.rect.x0 - 7, z0: t.d.rect.z0, x1: t.d.rect.x0 - 0.5, z1: t.d.rect.z1 }) : undefined;
             w.terrain.deposit(bx + fx * 1.2, bz + fz * 1.2, this.bladeLoad, 1.8, 0.9, spoil);
             this.bladeLoad = 0;
           }
@@ -1767,7 +1784,9 @@ export class Roller extends Vehicle {
   protected override poseSearch(): boolean { return true; }
   /** Onto the start of lane `l` lined up with it (its way to the far end): in the task's zone by Vehicle.plan, else
    *  as one manoeuvre from here; the plain way if neither will do. */
-  private toLane(w: World, t: Task, l: number[]) {
+  private toLane(w: World, t: Task, lane: number[]) {
+    const l = t.d.road ? lane : this.fitLane(w, lane);
+    this.lanes[this.lane] = l;
     const yaw = Math.atan2(l[2] - l[0], l[3] - l[1]);
     if (t.d.zone && this.plan(w, { zone: t.d.zone, target: { x: l[0], z: l[1], yaw } })) return;
     const legs = this.poseLeg(w, { x: this.x, z: this.z, yaw: this.yaw }, { x: l[0], z: l[1], yaw });
@@ -1780,6 +1799,20 @@ export class Roller extends Vehicle {
     if (t.d.road) for (const ti of t.d.tiles as number[]) { const x = tileCx(ti % 52), z = tileCz((ti / 52) | 0); out.push([x - 2.5, z - 1, x + 2.5, z - 1], [x - 2.5, z + 1, x + 2.5, z + 1]); }
     else { const r: Rect = t.d.rect; for (let z = r.z0 + 1.2; z <= r.z1 - 1.2; z += 1.9) out.push([r.x0 + 0.8, z, r.x1 - 0.8, z]); }
     this.lanes = out;
+  }
+  /** Lane `l` cut back at either end to where its body still stands on ground it can drive: the drum runs up to a
+   *  berm or a pit wall, it does not climb it. Taken as it sets off for the lane, on the ground as it is then — the
+   *  bulldozer may still be pushing the last of plot D's spoil onto the berm beside it (earthworks.ts spoilStrip):
+   *  lanes cut back as it was given the task left it a lane whose end had it half up the berm's grown toe, and it
+   *  went the plain way, turning sharper than it steers (2026-12-05). Left as it is if no part of it will do. */
+  private fitLane(w: World, l: number[]): number[] {
+    const fit = bodyFits(w, this)(w.nav.bodyMask([], this.halfW), false), yaw = Math.atan2(l[2] - l[0], l[3] - l[1]);
+    const len = Math.hypot(l[2] - l[0], l[3] - l[1]), ux = (l[2] - l[0]) / len, uz = (l[3] - l[1]) / len;
+    let a = 0, b = len;
+    while (a < b - 3 && !fit({ x: l[0] + ux * a, z: l[1] + uz * a, yaw })) a += 0.25;
+    while (b > a + 3 && !fit({ x: l[0] + ux * b, z: l[1] + uz * b, yaw })) b -= 0.25;
+    if (!fit({ x: l[0] + ux * a, z: l[1] + uz * a, yaw }) || !fit({ x: l[0] + ux * b, z: l[1] + uz * b, yaw })) return l;
+    return [l[0] + ux * a, l[1] + uz * a, l[0] + ux * b, l[1] + uz * b];
   }
   override available(w: World) { return this.active && this.taskId === 0 && w.isWorkTime(); }
   override update(w: World, dt: number) {

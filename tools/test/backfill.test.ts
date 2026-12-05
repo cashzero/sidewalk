@@ -16,8 +16,9 @@ import assert from 'node:assert/strict';
 import { greenfield, run, fmt, completeWP, roundTrip } from './kit.ts';
 import { TW } from '../../src/sim/terrain.ts';
 import { LOT, LOADER_BUCKET, TRUCK_SOIL_CAP } from '../../src/sim/config.ts';
+import { spoilStrip, PIT_RING } from '../../src/sim/earthworks.ts';
 import { LOADER_WAIT, SCOOP_MIN_H, CROWD_IN, REPOSE, PILE_BASE, PILE_MID, RAMP_TOP, BENCH_END, PUSH_HALF, STOCK_FACE, pileEnvelope } from '../../src/sim/earthworks.ts';
-import { zoneById } from '../../src/sim/layout.ts';
+import { zoneById, ZONES, PLOT_D_ROUGH, BUILDINGS } from '../../src/sim/layout.ts';
 import { Loader } from '../../src/sim/agents/earthmovers.ts';
 import { angleDiff } from '../../src/core/math.ts';
 import type { World } from '../../src/sim/world.ts';
@@ -550,4 +551,27 @@ test('load-out: a stockpile past 85% is loaded into trucks and taken off site, t
   assert.deepEqual(watch.spun.slice(0, 5), [], `loader turning on the spot or tighter than it steers (${watch.spun.length} steps)`);
   assert.ok(Math.hypot(loader.x - LOADER_WAIT.x, loader.z - LOADER_WAIT.z) < 1.6, `loader back in its bay (at ${loader.x.toFixed(1)}, ${loader.z.toFixed(1)})`);
   assert.ok(Math.abs(Math.cos(loader.yaw)) > 0.9, `standing lengthwise in the bay (yaw ${(loader.yaw * 57.3).toFixed(0)}°)`);
+});
+
+test('grading spoil: the strip the bulldozer pushes the cut soil to is clear of the roads, every bay and its ways in and out, and the ring round every other pit', () => {
+  const w = greenfield();
+  // (west of plot D it buried mixer bay B's holding bay and the way back from it into the bay: every mixer after
+  // 2.3 h slid into the bay, 2026-12-05)
+  const sp = spoilStrip(w, PLOT_D_ROUGH, 'plotD'), q = sp.rect;
+  const inQ = (x: number, z: number, m: number) => x >= q.x0 - m && x <= q.x1 + m && z >= q.z0 - m && z <= q.z1 + m;
+  const hits: string[] = [];
+  for (let x = q.x0; x <= q.x1; x += 0.5) for (let z = q.z0; z <= q.z1; z += 0.5) if (w.isRoadAt(x, z)) { hits.push(`road at (${x}, ${z})`); break; }
+  for (const zn of ZONES) {
+    if (zn.id === 'plotD') continue;
+    if (inQ(zn.pose.x, zn.pose.z, 5)) hits.push(`${zn.id} bay`);
+    for (const e of [...zn.entries, ...zn.exits]) if (e.pts.some((p) => inQ(p.x, p.z, 2.5))) { hits.push(`${zn.id} way`); break; }
+  }
+  // (south of plot D it buried the corner of tower A's pit where the loader stands to backfill it: it tipped 38° askew)
+  for (const b of BUILDINGS) {
+    const p = b.pit;
+    if (!p || !(p.x1 < PLOT_D_ROUGH.x0 || p.x0 > PLOT_D_ROUGH.x1 || p.z1 < PLOT_D_ROUGH.z0 || p.z0 > PLOT_D_ROUGH.z1)) continue;
+    if (!(p.x1 + PIT_RING < q.x0 || p.x0 - PIT_RING > q.x1 || p.z1 + PIT_RING < q.z0 || p.z0 - PIT_RING > q.z1)) hits.push(`pit ${b.id}'s ring`);
+  }
+  assert.deepEqual(hits, [], `spoil strip ${sp.side} ${JSON.stringify(q)}`);
+  assert.ok(q.x1 - q.x0 >= 3 && q.z1 - q.z0 >= 3, `a strip to lay it in: ${JSON.stringify(q)}`);
 });

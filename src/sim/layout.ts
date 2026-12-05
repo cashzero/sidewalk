@@ -233,6 +233,9 @@ const PIT_A_IN = [v(-49.5, 6.6), v(-46.5, 6.0), v(-44.0, 4.2), v(-42.2, 2.6), v(
 const PLOT_D_IN = [v(12.6, 30.0), v(12.4, 27.8), v(10.8, 26.4), v(7.5, 26.3), v(5.0, 26.8), v(3, 27)];
 const PIT_C_HOLD = v(44.0, 14.6);
 const PIT_C_IN = [PIT_C_HOLD, v(44.0, 16.8), v(43.6, 19.0), v(42.6, 20.7), v(40.5, 21.2), v(36, 21.2), v(25.5, 21.2)];
+/** Mobile-crane stand B's ground (carrier, outriggers and swing room): kept clear of other vehicles' ways (a static
+ *  blocker to them), the mobile crane's own to stand on (MobileCrane.poseRig). */
+export const MC_STAND_B = { x0: -55.3, z0: 16.4, x1: -50.6, z1: 29.6 };
 export const ZONES: ZoneDef[] = [
   layBy('unload', '卸貨區', 'z', 22, -30, 1, 4.6, { pre: 10, post: 10 }),
   layBy('unload2', '卸貨區 2', 'x', -18, 4, -1, 4.6),
@@ -249,7 +252,10 @@ export const ZONES: ZoneDef[] = [
   layBy('mixD', '混凝土車位 D', 'x', 38, 18.1, 1, -4.6, { hold: 'ahead', holdAt: 18 }),
   // (5 m off the road centre: at 4.6 m an excavator travelling along the road could not pass it;
   // the approach starts on the road — a 14 m one began off it, so no route led to the stand)
-  layBy('mcB', '吊車站 B', 'z', -58, 23, -1, 5.0, { pre: 8.5 }),
+  // (backed in from past it, `over`: a mobile crane — 9 m turning radius — comes off the R4 corner two tiles short of
+  // it, too close for the bend across onto it nose first, and the inside of the corner is pit B; it cannot stand
+  // further south, its 12 m body clear of laydownB's area. docs/SCENE.md 6.4)
+  layBy('mcB', '吊車站 B', 'z', -58, 23, -1, 5.0, { pre: 4.5, over: 13 }),
   // three non-overlapping parking bays around R2/R3, each with >= 11 m approach/exit (longer than
   // truck turnR) and 5.4 m lateral offset so parked bodies sit well clear of the road tiles and off R4
   layBy('park1', '停車位 1', 'z', 50, -5, -1, 5.4, { pre: 12, post: 11 }),
@@ -471,7 +477,7 @@ export function staticBlockers(): Blocker[] {
   B(-43, -40, -37, -36); B(-48, -40, -42, -36); B(-53, -40.5, -47, -36.5);
   // mobile-crane stand B (carrier, outriggers and swing room): vehicles route round it, not through
   // it — trucks and the excavator working pit B used to path across the parked crane
-  B(-55.3, 16.4, -50.6, 29.6, 2);
+  B(MC_STAND_B.x0, MC_STAND_B.z0, MC_STAND_B.x1, MC_STAND_B.z1, 2);
   // Pit C timber lagging staging stack (north of pit C, clear of roads and parking bays)
   B(26.7, -0.5, 29.3, 0.9);
   // every prop standing on the ground (skips, sand pile, cable reels, form stacks, pallets, light towers, ...)
