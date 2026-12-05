@@ -333,8 +333,11 @@ export function initialPads(): PadDef[] {
   add('blocks', -6.6, -28.8, 8);
   for (const x of [-3.8, -0.2, 3.4]) add('facade', x, -28.8, 4);
   for (const x of [6.8, 9.6]) add('mep', x, -28.8, 6);
-  add('rebar', -46, 12.2, 4, 0, 'laydown');
-  add('formwork', -42.5, 12.6, 5, 0, 'laydown');
+  // (laydown B: between building B, 1.5 m north of them, and the open ground south of them (pit A's, filled in by the
+  // time a mobile crane serves B): turned round so they are worked from that side, padSide — a forklift does not fit
+  // in north of them. docs/TRAFFIC.md T17)
+  add('rebar', -46, 12.2, 4, Math.PI, 'laydown');
+  add('formwork', -42.5, 12.6, 5, Math.PI, 'laydown');
   return pads;
 }
 export const PAD_SIZE: Record<Material, [number, number]> = {
@@ -449,9 +452,9 @@ export const PROP_MARGIN = 0.2;
 /** Rectangles that block ground navigation. mask: 1 workers, 2 vehicles. */
 /** A rect blocked to workers (mask bit 0) and vehicles (bit 1); `pad`: a storage pad (GroundNav.passableBare). */
 export interface Blocker { r: Rect; mask: number; pad?: boolean }
-/** Storage pad `s`'s own footprint (by PAD_SIZE and its yaw), `m` m wider all round. */
+/** Storage pad `s`'s own footprint (by PAD_SIZE and its yaw, a multiple of a right angle), `m` m wider all round. */
 export function padRect(s: { material: Material; x: number; z: number; yaw: number }, m: number): Rect {
-  const [w, d] = PAD_SIZE[s.material], hw = (s.yaw ? d : w) / 2 + m, hd = (s.yaw ? w : d) / 2 + m;
+  const q = Math.abs(Math.sin(s.yaw)) > 0.5, [w, d] = PAD_SIZE[s.material], hw = (q ? d : w) / 2 + m, hd = (q ? w : d) / 2 + m;
   return { x0: s.x - hw, z0: s.z - hd, x1: s.x + hw, z1: s.z + hd };
 }
 export function staticBlockers(): Blocker[] {

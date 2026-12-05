@@ -3,12 +3,12 @@
 import { Entity } from './entity.ts';
 import type { World } from './world.ts';
 import { angleDiff, clamp, wrapAngle, type V2 } from '../core/math.ts';
-import { zoneById, EDGE_PORTS, GATE_TILES, ROUND_THE_BLOCK, tileCx, tileCz, tileOf, laneOffsetFor, washingOut, onStreet, gatewayRect, type ZoneDef } from './layout.ts';
+import { ZONES, zoneById, EDGE_PORTS, GATE_TILES, ROUND_THE_BLOCK, tileCx, tileCz, tileOf, laneOffsetFor, washingOut, onStreet, gatewayRect, type ZoneDef } from './layout.ts';
 import { DX, DZ, dirOf } from './nav.ts';
 import type { Pose } from './reedsShepp.ts';
 import { planPose, bodyRig, streetRig, type PoseRig } from './posePlan.ts';
 
-export interface LockEv { s: number; acq?: string; cap?: number; rel?: string; hold?: number; done?: boolean }
+export interface LockEv { s: number; acq?: string; cap?: number; rel?: string; hold?: number; done?: boolean; clr?: number[] }
 /** A leg of a route driven one way. `yaw` (with a heading for each point) marks a planned manoeuvre
  *  (src/sim/maneuver.ts): it is driven along exactly, `s` its progress (m) and `off` how far the vehicle stood off
  *  its start when it began it ([dx, dz, dyaw], faded out over the first metres). `goal`: the pose the manoeuvre ends
@@ -88,13 +88,13 @@ const uTurns = (tiles: [number, number][], dir: number) => {
  * meet, θ the turn) and one curve from there — straight on, round the corner and straight on again is none of the
  * curves (src/sim/reedsShepp.ts); else searched for. Null if none.
  */
-function turnLeg(w: World, A: Pose, B: Pose, rig: PoseRig): Chunk[] | null {
+function turnLeg(w: World, A: Pose, B: Pose, rig: PoseRig, tangentFirst = false): Chunk[] | null {
   const o = { lastRev: false, firstRev: false, maxCusps: 0 };
-  const one = planPose(w, A, [B], rig, { ...o, quick: true });
-  if (one?.exact) return one.legs;
-  const ax = Math.sin(A.yaw), az = Math.cos(A.yaw), bx = Math.sin(B.yaw), bz = Math.cos(B.yaw);
-  const cr = ax * bz - az * bx, th = Math.abs(angleDiff(A.yaw, B.yaw));
-  if (Math.abs(cr) > 0.05) {
+  // (straight on along A's line to the tangent point, then the one curve)
+  const tangent = () => {
+    const ax = Math.sin(A.yaw), az = Math.cos(A.yaw), bx = Math.sin(B.yaw), bz = Math.cos(B.yaw);
+    const cr = ax * bz - az * bx, th = Math.abs(angleDiff(A.yaw, B.yaw));
+    if (Math.abs(cr) <= 0.05) return null;
     // (how far along A's line it meets B's)
     const t = ((B.x - A.x) * bz - (B.z - A.z) * bx) / cr, start = t - rig.r * Math.tan(th / 2);
     for (const e of [0, -0.5, 0.5, -1, 1, -2]) {
@@ -105,7 +105,13 @@ function turnLeg(w: World, A: Pose, B: Pose, rig: PoseRig): Chunk[] | null {
       const p = planPose(w, S, [B], rig, { ...o, quick: true });
       if (p?.exact) { p.legs.unshift({ p: [A.x, A.z, S.x, S.z], yaw: [A.yaw, A.yaw], rev: false, vmax: rig.vFwd, ev: [], len: d, san: true }); return p.legs; }
     }
-  }
+    return null;
+  };
+  // (a turn at a junction: in its lane as long as it can, the shortest way swinging out early across the others)
+  if (tangentFirst) { const l = tangent(); if (l) return l; }
+  const one = planPose(w, A, [B], rig, { ...o, quick: true });
+  if (one?.exact) return one.legs;
+  if (!tangentFirst) { const l = tangent(); if (l) return l; }
   const p = planPose(w, A, [B], rig, { ...o, direct: true });
   return p?.exact ? p.legs : null;
 }
@@ -124,20 +130,150 @@ function gatewayGap(w: World, v: Vehicle): number {
   return gap;
 }
 /** Whether a car is in gateway `key` (a gate's turn lock, gatewayRect) or heading for it too close to pull up short. */
-function gatewayBusy(w: World, key: string, v: Vehicle): boolean {
+export function gatewayBusy(w: World, key: string, v: Vehicle): boolean {
   const g = GATE_TILES.find((q) => key === `gate:${q.i},${q.j}:turn`), r = g && gatewayRect(g);
   if (!r) return false;
+  const hv = Math.sin(v.yaw);
   for (const e of w.list) {
     if (e.kind !== 'car' || e.removed || e === v || e.z < r.z0 || e.z > r.z1) continue;
     const c = e as Vehicle, hx = Math.sin(c.yaw), stop = (c.speed * c.speed) / (2 * c.decel) + 2 + c.halfL;
+    // a car queued behind it in its own lane never holds it back: that car waits for it (the two would wait on each
+    // other, docs/TRAFFIC.md P6); one ahead of it, between it and the gate, does — it is behind that one anyway
+    if (Math.abs(c.z - v.z) < 1.5 && hx * hv > 0.7 && (v.x - c.x) * hx > 0) continue;
     if (c.x >= r.x0 - c.halfL && c.x <= r.x1 + c.halfL) return true;
+    // (one outside it on its way to it, too close to stop short)
     if ((hx > 0.7 && c.x < r.x0 && r.x0 - c.x < stop) || (hx < -0.7 && c.x > r.x1 && c.x - r.x1 < stop)) return true;
   }
   return false;
 }
-/** A turn in at a gate or out of it (Vehicle.gateTurn): over road tiles k0..k1, its legs; `wait`: how far along them
- *  it waits for the gateway (its lock), going out; < 0: at their start. */
-interface GateTurn { k0: number; k1: number; legs: Chunk[]; wait: number }
+/** A turn in at a gate or out of it (Vehicle.gateTurn), or at a junction or corner of the site roads (juncTurn): over
+ *  road tiles k0..k1, its legs; `wait`: how far along them it waits for the gateway (its lock), going out; < 0: at
+ *  their start. `junc`: the junction's tile index along the way (a turn at a junction). */
+interface GateTurn { k0: number; k1: number; legs: Chunk[]; wait: number; junc?: number }
+/** The way out of a bay beside the road (Zone exit), for addRoad to lay down ahead of the road's: its points after the
+ *  one it stands at, and the locks to hand back at the `clear`th (as it is clear of the way in: the lane, its loading
+ *  slot, the zone's place). */
+interface RoadExit { pts: V2[]; clear: number; rels: string[] }
+/** The zone at the end of the road's way, for addRoad: the locks to take on the way into it (its place there, or its
+ *  holding bay's) — at the end of the road, or, its way in setting off just past a junction, short of the junction
+ *  (never waited for standing in it); and, a bay beside the road (`pose`), to drive straight into from a junction it
+ *  turns at just before its way in. */
+interface RoadEntry { zone: string; pose?: Pose; ev: Omit<LockEv, 's'>[] }
+/** Half the length and width of a bay beside the road (a zone with no area of its own, about its ZoneDef.pose): the
+ *  longest vehicle standing in one (a flatbed, 10 m) and a little. */
+const BAY_HL = 5.4, BAY_HW = 1.45;
+/** Rig `rig` with vehicle `v`'s body kept off the bays beside the road (where vehicles stand to work) other than those
+ *  of zones `own` (where it is going, or leaving): a turn at a junction swept over one is no way to go. */
+function offBays(rig: PoseRig, v: Vehicle, own: string[]): PoseRig {
+  const bays = ZONES.filter((z) => !z.inner && !own.includes(z.id)).map((z) => ({ x: z.pose.x, z: z.pose.z, bx: Math.sin(z.pose.yaw), bz: Math.cos(z.pose.yaw) }));
+  const rear = v.rearExtent() - 0.2, front = v.halfL - 0.2, n = Math.ceil((rear + front) / 0.5), hw = v.halfW - 0.1;
+  const keep = (p: Pose) => {
+    const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+    for (const b of bays) {
+      if (Math.abs(p.x - b.x) + Math.abs(p.z - b.z) > rear + front + BAY_HL + BAY_HW + 2) continue;
+      for (let k = 0; k <= n; k++) for (const q of [-hw, 0, hw]) {
+        const sa = -rear + ((rear + front) * k) / n, dx = p.x + fx * sa + fz * q - b.x, dz = p.z + fz * sa - fx * q - b.z;
+        if (Math.abs(dx * b.bx + dz * b.bz) < BAY_HL && Math.abs(dx * b.bz - dz * b.bx) < BAY_HW) return false;
+      }
+    }
+    return true;
+  };
+  return { ...rig, fits: (m, road, nose, goal) => { const f = rig.fits(m, road, nose, goal); return (p) => f(p) && keep(p); } };
+}
+/** Where along legs `legs` a vehicle reaching `out` metres past the middle of road tile (i, j) along heading `d` is (all of
+ *  it out of the tile's junction, `out` its rear's reach and a margin): the leg and how far along it; the end of the
+ *  last if never. Its lock is handed back there, not at the end of a turn running on a few tiles: one queued on there
+ *  would hold it — the junction's way through shut by one standing clear of it (docs/TRAFFIC.md T19). */
+function pastJunction(legs: Chunk[], i: number, j: number, d: number, out: number): { li: number; s: number } {
+  const cx = tileCx(i), cz = tileCz(j);
+  for (let q = 0; q < legs.length; q++) {
+    const P = legs[q].p; let acc = 0;
+    for (let m = 0; m < P.length / 2; m++) {
+      if (m > 0) acc += Math.hypot(P[m * 2] - P[m * 2 - 2], P[m * 2 + 1] - P[m * 2 - 1]);
+      if ((P[m * 2] - cx) * DX[d] + (P[m * 2 + 1] - cz) * DZ[d] >= out) return { li: q, s: acc };
+    }
+  }
+  return { li: legs.length - 1, s: legs[legs.length - 1].len };
+}
+/** Legs of a turn along the road (Chunk.yaw) split where they run straight (2 m or more) from where they curve, the
+ *  straight at the site roads' speed: slowing for the curve only (Vehicle.drive slows down to a leg's speed by its
+ *  start). */
+function roadPace(legs: Chunk[]): Chunk[] {
+  const out: Chunk[] = [];
+  for (const c of legs) {
+    const n = c.yaw ? c.yaw.length : 0;
+    if (c.rev || n < 3) { out.push(c); continue; }
+    // (runs of points, each straight on from the one before or not)
+    const cuts: { a: number; b: number; straight: boolean }[] = [];
+    for (let i = 1; i < n; i++) {
+      const st = Math.abs(angleDiff(c.yaw![i], c.yaw![i - 1])) < 1e-3, last = cuts[cuts.length - 1];
+      if (last && last.straight === st) last.b = i; else cuts.push({ a: i - 1, b: i, straight: st });
+    }
+    const len = (a: number, b: number) => { let L = 0; for (let i = a + 1; i <= b; i++) L += Math.hypot(c.p[i * 2] - c.p[i * 2 - 2], c.p[i * 2 + 1] - c.p[i * 2 - 1]); return L; };
+    // (short straight runs go with the curve about them)
+    const runs: { a: number; b: number; fast: boolean }[] = [];
+    for (const r of cuts) {
+      const fast = r.straight && len(r.a, r.b) >= 2, last = runs[runs.length - 1];
+      if (last && last.fast === fast) last.b = r.b; else runs.push({ a: r.a, b: r.b, fast });
+    }
+    if (runs.length === 1 && !runs[0].fast) { out.push(c); continue; }
+    let evs = c.ev;
+    for (const r of runs) {
+      const L = len(r.a, r.b);
+      // (looked at again as it gets to it, Chunk.ahead: the manoeuvre's start only)
+      out.push({ ...c, p: c.p.slice(r.a * 2, r.b * 2 + 2), yaw: c.yaw!.slice(r.a, r.b + 1), vmax: r.fast ? V_SITE : c.vmax, len: L, ev: evs.filter((e) => e.s <= L).map((e) => ({ ...e })), ahead: r.a === 0 ? c.ahead : undefined });
+      evs = evs.filter((e) => e.s > L).map((e) => ({ ...e, s: e.s - L }));
+    }
+    out[out.length - 1].ev.push(...evs);
+  }
+  return out;
+}
+/** Whether vehicle `v` driving `legs` (Chunk.yaw) keeps `m` metres clear of every other vehicle standing still about it,
+ *  their bodies as they stand (vehicleMask's capsules, checked against its middle line, are rounder and wider) — or,
+ *  of one it stands closer to than that already (the forklift that unloaded it, at its side), no closer. */
+function clearOfStill(w: World, v: Vehicle, legs: Chunk[], m: number): boolean {
+  const others = w.list.filter((e) => e instanceof Vehicle && e !== v && !e.removed && e.active && !e.offsite && (e.arrived || Math.abs(e.speed) <= 0.3) && Math.hypot(e.x - v.x, e.z - v.z) < 40) as Vehicle[];
+  const rear = v.rearExtent(), n = Math.ceil((rear + v.halfL) / 0.5);
+  // (how near all of it at pose (x, z, yaw) comes to vehicle o's body)
+  const gap = (o: Vehicle, x: number, z: number, yaw: number) => {
+    const fx = Math.sin(yaw), fz = Math.cos(yaw), ox = Math.sin(o.yaw), oz = Math.cos(o.yaw);
+    let g = Infinity;
+    for (let k = 0; k <= n; k++) for (const q of [-v.halfW, 0, v.halfW]) {
+      const sa = -rear + ((rear + v.halfL) * k) / n, dx = x + fx * sa + fz * q - o.x, dz = z + fz * sa - fx * q - o.z;
+      const a = dx * ox + dz * oz, b = Math.abs(dx * oz - dz * ox);
+      g = Math.min(g, Math.hypot(Math.max(0, -o.rearExtent() - a, a - o.halfL), Math.max(0, b - o.halfW)));
+    }
+    return g;
+  };
+  const need = others.map((o) => Math.min(m, gap(o, v.x, v.z, v.yaw) - 0.05));
+  for (const c of legs) {
+    if (!c.yaw) return false;
+    for (let i = 0; i < c.yaw.length; i++) for (let k = 0; k < others.length; k++) if (gap(others[k], c.p[i * 2], c.p[i * 2 + 1], c.yaw[i]) < need[k]) return false;
+  }
+  return true;
+}
+/** What a vehicle waiting for lock `key` waits for (Entity.wait): the gateway at a gate, a junction, or its turn. */
+const lockWait = (key: string) => key.endsWith(':turn') ? 'gateway' : key.startsWith('junc:') ? 'junction' : 'queue';
+/** A junction or corner of the site roads at road tile (i, j): a site road tile with roads on three or four sides, or
+ *  on two at right angles. One vehicle passes through it at a time (its lock `junc:i,j`, docs/TRAFFIC.md T19). */
+export function siteJunction(w: World, i: number, j: number): boolean {
+  if (w.roads.at(i, j) !== 2) return false;
+  const n = [0, 1, 2, 3].filter((d) => w.roads.at(i + DX[d], j + DZ[d]));
+  return n.length >= 3 || (n.length === 2 && ((n[0] + 2) & 3) !== n[1]);
+}
+/** Whether a vehicle other than `v` stands (or creeps) in rect `r` ([x0, z0, x1, z1]: the way out of a junction it is
+ *  to pass through, as far as it needs to stand clear of it, LockEv.clr): it would stop in the junction behind it. */
+function boxBusy(w: World, r: number[], v: Vehicle): boolean {
+  for (const e of w.list) {
+    if (!(e instanceof Vehicle) || e === v || e.removed || !e.active || e.kind === 'car' || Math.abs(e.speed) > 1) continue;
+    const fx = Math.sin(e.yaw), fz = Math.cos(e.yaw);
+    for (const a of [-e.rearExtent(), 0, e.halfL]) {
+      const x = e.x + fx * a, z = e.z + fz * a;
+      if (x >= r[0] && x <= r[2] && z >= r[1] && z <= r[3]) return true;
+    }
+  }
+  return false;
+}
 /** Two legs belong to the same planned manoeuvre (Chunk.goal). */
 const sameGoal = (a: number[] | undefined, b: number[]) => !!a && a.length === b.length && a.every((v, i) => v === b[i]);
 
@@ -152,7 +288,7 @@ export type Dest = { zone: string; target?: { x: number; z: number; yaw?: number
  *  way, never backing (a truck with a load on); `direct`: only in one go from where it starts; `quick`: so, and only
  *  in one of the shapes worked out at once, not searched for (a cheap first try); `ahead`: before the way is clear
  *  (vehicles about not looked at; Chunk.ahead). */
-export interface PoseLegOpts { lastRev?: boolean; fwd?: boolean; direct?: boolean; quick?: boolean; ahead?: boolean }
+export interface PoseLegOpts { lastRev?: boolean; fwd?: boolean; direct?: boolean; quick?: boolean; ahead?: boolean; bays?: string[] }
 
 /** Speed limits (m/s): city streets, site roads, off-road legs (a zone's way in or out, a site machine's way across the
  *  site: driving at it forward is what `merging` recognises as coming off the site onto a road), reversing. */
@@ -477,6 +613,9 @@ export class Vehicle extends Entity {
     let vT = Math.min(ch.vmax, this.maxV, rev ? V_REV : 99);
     const stopDist = stopAtEnd ? remaining : remaining + 12;
     vT = Math.min(vT, Math.sqrt(2 * this.decel * 0.6 * Math.max(0, stopDist - (ch.yaw ? 0.02 : 0.25))) + (stopAtEnd ? 0.15 : 0));
+    // (down to the next leg's speed by its start, where that is a planned manoeuvre's — driven along exactly, a turn is
+    // not to be come into at the road's speed)
+    if (next?.yaw && !stopAtEnd && next.vmax < vT) vT = Math.min(vT, Math.sqrt(next.vmax * next.vmax + 2 * this.decel * 0.6 * Math.max(0, remaining)));
     if (ae > 0.5) vT = Math.min(vT, Math.max(1.1, 4.2 - ae * 2.6));
     if (ae > 1.4) vT = Math.min(vT, ch.vmax <= V_FREE + 0.01 ? 0.9 : 0.7);
     if (this.tracked && ae > 0.9) vT = Math.min(vT, 0.2); // crawlers pivot in place
@@ -502,8 +641,9 @@ export class Vehicle extends Entity {
       if (ev.acq) {
         const look = Math.max(3.5, (this.speed * this.speed) / (2 * this.decel) + 2.5);
         if (d > look) continue;
-        // (a turn in at the gate or out of it: only with no street traffic in the gateway or too close to stop short)
-        const ok = (!ev.acq.endsWith(':turn') || !gatewayBusy(w, ev.acq, this)) && w.locks.acquire(ev.acq, this.id, ev.cap ?? 1);
+        // (a turn in at the gate or out of it: only with no street traffic in the gateway or too close to stop short; into
+        // a junction, only with room to stand clear of it on the far side)
+        const ok = (!ev.acq.endsWith(':turn') || !gatewayBusy(w, ev.acq, this)) && (!ev.clr || !boxBusy(w, ev.clr, this)) && w.locks.acquire(ev.acq, this.id, ev.cap ?? 1);
         if (ok) {
           if (!this.held.includes(ev.acq)) this.held.push(ev.acq);
           if (ev.hold && ev.hold > 0) {
@@ -512,25 +652,28 @@ export class Vehicle extends Entity {
           } else if (!ev.rel || d <= 0) ev.done = true;
         } else {
           vT = Math.min(vT, Math.sqrt(2 * this.decel * Math.max(0, d - 0.6)));
-          waitReason = ev.acq.endsWith(':turn') ? 'gateway' : 'queue';
+          waitReason = lockWait(ev.acq);
           break; // later locks must not be claimed before this one is granted
         }
       }
     }
-    // (and the turn out at a gate a little way into the next leg, the one along its lane up to where it waits for the
-    // gateway (Vehicle.gateTurn), when it runs on from this one with all of this one's taken: seen and waited for from
-    // here, too late once on it to stop short at speed. Other locks just into the next leg are still seen only once
-    // on it: docs/TRAFFIC.md T20)
-    if (next && !stopAtEnd && !next.ahead && !ch.ev.some((ev) => ev.acq && !ev.done)) {
-      const ev = next.ev.find((e) => e.acq && !e.done);
-      const d = ev ? remaining + ev.s : 99;
-      if (ev && ev.acq!.endsWith(':turn') && !ev.rel && !ev.hold && d <= Math.max(3.5, (this.speed * this.speed) / (2 * this.decel) + 2.5)) {
-        if (!gatewayBusy(w, ev.acq!, this) && w.locks.acquire(ev.acq!, this.id, ev.cap ?? 1)) {
-          if (!this.held.includes(ev.acq!)) this.held.push(ev.acq!);
+    // (and the locks a little way into the next leg, when it runs on from this one with all of this one's taken: seen
+    // and waited for from here, too late once on it to stop short of one at speed (docs/TRAFFIC.md T20) — in order,
+    // as on this one; not a gate check, nor a lock handed over for another, nor those of a leg planned ahead, which
+    // takes its own standing at its start)
+    if (!waitReason && next && !stopAtEnd && !next.ahead && !ch.ev.some((ev) => ev.acq && !ev.done)) {
+      const look = Math.max(3.5, (this.speed * this.speed) / (2 * this.decel) + 2.5);
+      for (const ev of [...next.ev].sort((a, b) => a.s - b.s)) {
+        if (ev.done || !ev.acq) continue;
+        const d = remaining + ev.s;
+        if (ev.rel || ev.hold || d > look) break;
+        if ((!ev.acq.endsWith(':turn') || !gatewayBusy(w, ev.acq, this)) && (!ev.clr || !boxBusy(w, ev.clr, this)) && w.locks.acquire(ev.acq, this.id, ev.cap ?? 1)) {
+          if (!this.held.includes(ev.acq)) this.held.push(ev.acq);
           ev.done = true;
         } else {
           vT = Math.min(vT, Math.sqrt(2 * this.decel * Math.max(0, d - 0.6)));
-          waitReason = 'gateway';
+          waitReason = lockWait(ev.acq);
+          break;
         }
       }
     }
@@ -586,7 +729,7 @@ export class Vehicle extends Entity {
       if ((this.blockT > 10 && mutual && !theyBackOff) || this.blockT > 28) { this.ghostT = 3.5; this.blockT = 0; w.stats.count('deadlock'); }
     } else if (waitReason !== 'traffic') this.blockT = 0;
     this.lastWait = waitReason;
-    if (waitReason) this.wait = waitReason; else if (this.wait === 'traffic' || this.wait === 'queue' || this.wait === 'gate' || this.wait === 'gateway') this.wait = '';
+    if (waitReason) this.wait = waitReason; else if (this.wait === 'traffic' || this.wait === 'queue' || this.wait === 'gate' || this.wait === 'gateway' || this.wait === 'junction') this.wait = '';
     // integrate speed
     if (this.speed < vT) this.speed = Math.min(vT, this.speed + this.accel * dt);
     else this.speed = Math.max(vT, this.speed - this.decel * 1.6 * dt);
@@ -693,6 +836,20 @@ export class Vehicle extends Entity {
     return false;
   }
 
+  /** Its way on from where it stands, about `look` m of it: [x, z, …] from its own position (just that, arrived). */
+  wayAhead(look = 40): number[] {
+    const out = [this.x, this.z];
+    if (this.arrived) return out;
+    let d = 0;
+    for (let c = this.ci; c < this.route.length && d < look; c++) {
+      const P = this.route[c].p;
+      for (let k = c === this.ci ? (this.si + 1) * 2 : 0; k + 1 < P.length && d < look; k += 2) {
+        d += Math.hypot(P[k] - out[out.length - 2], P[k + 1] - out[out.length - 1]);
+        out.push(P[k], P[k + 1]);
+      }
+    }
+    return out;
+  }
   /** Leading-bumper samples along the route ahead: [x,z,dist] triples. */
   samples(out: number[], look: number, step = 1.6): number {
     out.length = 0;
@@ -755,9 +912,10 @@ export class Vehicle extends Entity {
     // way out hands them back): any others are left over from a trip given up on the way, and two
     // trucks each holding what the other waited for deadlocked a pit
     const zl = this.zoneId ? zoneById.get(this.zoneId)?.lane : undefined;
-    for (const h of [...this.held]) if (h.startsWith('gate:') || (h.startsWith('slot:') && !zl) || ((h.startsWith('lane:') || h.startsWith('ramp:')) && h !== zl)) this.releaseLock(w, h);
+    // (a gate's or a junction's, likewise: a way through one starting where it stands takes it again at once, Vehicle.addRoad)
+    for (const h of [...this.held]) if (h.startsWith('gate:') || h.startsWith('junc:') || (h.startsWith('slot:') && !zl) || ((h.startsWith('lane:') || h.startsWith('ramp:')) && h !== zl)) this.releaseLock(w, h);
     const rb = new RouteBuilder(this.x, this.z);
-    let si = this.rti, sj = this.rtj, sdir = this.rdir;
+    let si = this.rti, sj = this.rtj, sdir = this.rdir, exit: RoadExit | undefined;
     const destAccess = this.destAccessHint(dest);
     if (this.zoneId) {
       const z = zoneById.get(this.zoneId);
@@ -853,13 +1011,14 @@ export class Vehicle extends Entity {
         // zone place — only now may the next truck leave the holding bay, and any re-plan past
         // Exit.clear starts from the exit road tile instead of re-claiming the single-lane exit
         const clear = Math.max(k0, Math.min(best.clear ?? best.pts.length - 1, best.pts.length - 1));
-        const handBack = () => {
-          if (lane) rb.event({ rel: lane });
-          for (const h of this.held) if (h.startsWith('slot:')) rb.event({ rel: h });
-          if (this.zoneLocks) rb.event({ rel: 'z:' + this.zoneId });
-        };
-        if (clear === k0) handBack();
-        for (let k = k0 + 1; k < best.pts.length; k++) { rb.add(best.pts[k].x, best.pts[k].z, false, V_FREE); if (k === clear) handBack(); }
+        const rels = [...(lane ? [lane] : []), ...this.held.filter((h) => h.startsWith('slot:')), ...(this.zoneLocks ? ['z:' + this.zoneId] : [])];
+        // (from a bay beside the road, a vehicle planning its turns: its way out is laid down with the road's, which
+        // turns at a junction just by it in one go from the bay, if it can — addRoad's RoadExit)
+        if (turns && !z.inner) exit = { pts: best.pts.slice(k0 + 1), clear: clear - k0 - 1, rels };
+        else {
+          if (clear === k0) for (const k of rels) rb.event({ rel: k });
+          for (let k = k0 + 1; k < best.pts.length; k++) { rb.add(best.pts[k].x, best.pts[k].z, false, V_FREE); if (k === clear) for (const q of rels) rb.event({ rel: q }); }
+        }
         si = best.exitTile[0]; sj = best.exitTile[1];
         sdir = dirOf(best.exitTile[0] - best.exitFromTile[0], best.exitTile[1] - best.exitFromTile[1]);
         }
@@ -870,7 +1029,7 @@ export class Vehicle extends Entity {
       const port = EDGE_PORTS.find((p) => p.id === dest.port)!;
       const tiles = this.roadVia(w, si, sj, sdir, via, port.i, port.j, -1, this.poseR() > 0);
       if (!tiles) return false;
-      this.addRoad(w, rb, tiles, sdir, true);
+      this.addRoad(w, rb, tiles, sdir, true, exit);
       syncExitRoad();
       this.commit(w, rb, dest);
       return true;
@@ -885,12 +1044,20 @@ export class Vehicle extends Entity {
       if (tiles && c < bc) { bc = c; bestE = en; bestTiles = tiles; }
     }
     if (!bestTiles) return false;
-    this.addRoad(w, rb, bestTiles, sdir, false);
     // a zone with a holding bay of its own (mixer bays): on the road only the holding bay is waited for; its place
     // is waited for there, off the road and clear of the way out of the one in it
     const hb = this.zoneLocks && z.holdLock && bestE.hold !== undefined ? z.holdLock : '';
-    if (this.zoneLocks) rb.event(hb ? { acq: hb } : { acq: 'z:' + z.id, cap: z.cap }, 0, false, V_SITE);
     const rf = bestE.revFrom ?? 999;
+    // (a plain bay beside the road, driven into: straight off a turn at a junction just short of its way in, if it is
+    // there — addRoad's RoadEntry)
+    const plainBay = !dest.target && !z.inner && !hb && rf >= 999 && bestE.hold === undefined && this.posesIn(w, z.id);
+    const zev = this.zoneLocks ? [hb ? { acq: hb } : { acq: 'z:' + z.id, cap: z.cap }] : [];
+    if (this.addRoad(w, rb, bestTiles, sdir, false, exit, { zone: z.id, pose: plainBay ? { ...z.pose } : undefined, ev: zev })) {
+      if (z.lane) rb.event({ rel: z.lane });
+      syncExitRoad();
+      this.commit(w, rb, dest);
+      return true;
+    }
     // area zones with a target: follow the entry only as far as the point nearest the target from
     // which the target can actually be reached (e.g. stop at the top of a ramp that is still being
     // cut, or on the undug side of a shallow pit, instead of driving into a hole first)
@@ -1041,7 +1208,7 @@ export class Vehicle extends Entity {
   protected poseLeg(w: World, from: Pose, to: Pose, o: PoseLegOpts = {}): Chunk[] | null {
     if (!this.poseR()) return null;
     // (a manoeuvre planned ahead looks past the vehicles about: Chunk.ahead)
-    const rig = this.poseRig(w, !!o.ahead);
+    const rig = o.bays ? offBays(this.poseRig(w, !!o.ahead), this, o.bays) : this.poseRig(w, !!o.ahead);
     const pl = planPose(w, from, [to], rig, { ...(o.fwd ? { lastRev: false, firstRev: false, maxCusps: 0 } : { lastRev: o.lastRev }), direct: o.direct, quick: o.quick });
     if (!pl || !pl.exact) {
       // (a cheap first try failing is no miss: Vehicle.plan tries on)
@@ -1113,7 +1280,41 @@ export class Vehicle extends Entity {
     return { k0, k1, legs, wait: straight ? L : -1 };
   }
 
-  private addRoad(w: World, rb: RouteBuilder, tiles: [number, number][], sdir: number, toPort: boolean) {
+  /** A turn at a junction or corner of the site roads (siteJunction) at road tile `kc` along `tiles`: planned at its
+   *  turning radius from up to three straight tiles before it to up to three after (turnLeg), so that it swings no wider
+   *  than it must and comes out of it square in its lane. Null: not a turn there, or none planned. */
+  private juncTurn(w: World, tiles: [number, number][], pts: V2[], pi: number[], dirs: number[], kc: number): GateTurn | null {
+    if (kc + 1 >= tiles.length) return null;
+    const din = dirs[kc], dout = dirs[kc + 1];
+    if (din === dout || ((din + 2) & 3) === dout) return null;
+    let k0 = kc;
+    while (k0 - 1 >= 1 && kc - (k0 - 1) <= 3 && dirs[k0 - 1] === din) k0--;
+    let k1 = kc;
+    for (let c = kc + 1; c <= Math.min(kc + 3, tiles.length - 2) && dirs[c] === dout && dirs[c + 1] === dout; c++) k1 = c;
+    if (k0 === kc || k1 === kc) return null;
+    const at = (q: number): Pose => { const p = pts[pi[q]], d = dirs[q + 1]; return { x: p.x, z: p.z, yaw: Math.atan2(DX[d], DZ[d]) }; };
+    // (planned before it gets there, the vehicles about not looked at: kept off the bays beside the road, where they
+    // stand, if it can — some lie so near a junction that no turn there at its radius keeps off them)
+    const rig = streetRig(w, this, (x, z) => w.isRoadAt(x, z));
+    let legs = turnLeg(w, at(k0), at(k1), offBays(rig, this, []), true);
+    if (!legs) { legs = turnLeg(w, at(k0), at(k1), rig, true); if (legs) w.stats.count('juncTurnOverBay'); }
+    if (!legs) { w.stats.count('juncTurnMiss'); return null; }
+    w.stats.count('juncTurn');
+    return { k0, k1, legs: roadPace(legs), wait: -1, junc: kc };
+  }
+  /** The way out of the junction at road tile `kc` along `tiles` it is to stand clear of the junction on, its own lane
+   *  beyond it as far as all of it then reaches, with a margin ([x0, z0, x1, z1], LockEv.clr). */
+  private juncClear(tiles: [number, number][], pts: V2[], pi: number[], dirs: number[], kc: number): number[] {
+    const [i, j] = tiles[kc], d = kc + 1 < tiles.length ? dirs[kc + 1] : dirs[kc];
+    const cx = tileCx(i), cz = tileCz(j), px = -DZ[d], pz = DX[d];
+    const P = kc + 1 < tiles.length ? pts[pi[kc + 1]] : { x: cx, z: cz };
+    const lat = (P.x - cx) * px + (P.z - cz) * pz, a0 = 2, a1 = 2 + this.rearExtent() + this.halfL + 1.5;
+    const xs = [cx + DX[d] * a0 + px * (lat - 1.3), cx + DX[d] * a1 + px * (lat + 1.3)];
+    const zs = [cz + DZ[d] * a0 + pz * (lat - 1.3), cz + DZ[d] * a1 + pz * (lat + 1.3)];
+    return [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)];
+  }
+
+  private addRoad(w: World, rb: RouteBuilder, tiles: [number, number][], sdir: number, toPort: boolean, exit?: RoadExit, entry?: RoadEntry): boolean {
     const pts = w.roads.toPoints(tiles, sdir);
     // the first lane point of each tile and the heading into it (a U-turn gives a tile two points)
     const tp: number[] = [], dirs: number[] = [];
@@ -1130,6 +1331,118 @@ export class Vehicle extends Entity {
       const t = this.gateTurn(w, tiles, pts, tp, dirs, q);
       if (t) turns.set(t.k0, t);
     }
+    // through a junction or corner of the site roads (a vehicle planning its turns): turning there, likewise
+    // (juncTurn), where no turn at a gate covers it; turning or not, one at a time (docs/TRAFFIC.md T19): its lock
+    // taken two tiles short of it — at the start of the turn planned there — only with room to stand clear of it on the
+    // far side (LockEv.clr, boxBusy: never stopping in it behind one standing there), handed back as all of it is out
+    // of it, at the end of the turn or two tiles past it
+    const planned = this.poseR() > 0 && !this.tracked, juncs: number[] = [];
+    if (planned) for (let q = 0; q < tiles.length; q++) if (siteJunction(w, tiles[q][0], tiles[q][1])) juncs.push(q);
+    const acqAt = new Map<number, Omit<LockEv, 's'>[]>(), relAt = new Map<number, string[]>(), start: Omit<LockEv, 's'>[] = [];
+    const sched = <T,>(m: Map<number, T[]>, k: number, x: T) => { const l = m.get(k); if (l) l.push(x); else m.set(k, [x]); };
+    // (setting off from a zone onto the road at or just by a junction: its way off the bay or out of the zone sweeps
+    // it — its lock taken before it moves off, Vehicle.plan's start)
+    const fromZone = planned && !!this.zoneId;
+    // (off a bay beside the road, RoadExit, to turn at a junction just by its way out — its way out ending in the
+    // junction, square to the road it turns along: one manoeuvre straight from the bay onto its lane past the
+    // junction, lined up; its locks handed back as far along it as on the way out)
+    let exitTurn: GateTurn | null = null;
+    if (exit) {
+      const kc = juncs.find((q) => q <= 1), din = kc !== undefined ? dirs[kc] : -1, dout = kc !== undefined && kc + 1 < tiles.length ? dirs[kc + 1] : -1;
+      if (kc !== undefined && dout >= 0 && din !== dout && ((din + 2) & 3) !== dout) {
+        // (onto the nearest of the next few tiles' lane points it gets to so — the bay may stand too near the junction to
+        // turn onto the first — round the vehicles standing about: by their bodies as they are, if not by the rounder,
+        // wider shapes it plans round, the forklift that unloaded it standing by its side clear of its way out)
+        let k1 = kc, legs: Chunk[] | null = null;
+        for (const ahead of [false, true]) for (let c = kc + 1; !legs && c <= Math.min(kc + 5, tiles.length - 2) && dirs[c] === dout && dirs[c + 1] === dout; c++) {
+          const p = pts[tp[c]];
+          legs = this.poseLeg(w, { x: this.x, z: this.z, yaw: this.yaw }, { x: p.x, z: p.z, yaw: Math.atan2(DX[dout], DZ[dout]) }, { fwd: true, direct: true, quick: true, ahead });
+          if (legs && ahead) { if (clearOfStill(w, this, legs, 0.5)) for (const l of legs) l.ahead = false; else legs = null; }
+          k1 = c;
+        }
+        if (legs) {
+          legs = roadPace(legs);
+          let s = 0, prev = { x: this.x, z: this.z };
+          for (const q of exit.pts.slice(0, exit.clear + 1)) { s += Math.hypot(q.x - prev.x, q.z - prev.z); prev = q; }
+          let li = 0;
+          while (li < legs.length - 1 && s > legs[li].len) { s -= legs[li].len; li++; }
+          for (const k of exit.rels) legs[li].ev.push({ rel: k, s: Math.min(s, legs[li].len) });
+          exitTurn = { k0: 0, k1, legs, wait: -1, junc: kc };
+          turns.set(0, exitTurn);
+          w.stats.count('exitTurn');
+        } else w.stats.count('exitTurnMiss');
+      }
+      if (!exitTurn) {
+        if (exit.clear < 0) for (const k of exit.rels) rb.event({ rel: k });
+        exit.pts.forEach((q, k) => { rb.add(q.x, q.z, false, V_FREE); if (k === exit.clear) for (const r of exit.rels) rb.event({ rel: r }); });
+      }
+    }
+    // (into a bay beside the road, RoadEntry, its way in setting off just past a junction it turns at: one manoeuvre
+    // from the way up to the junction straight into the bay, lined up — its place in the bay waited for before the
+    // junction's; the junction handed back as all of it is out of it)
+    let entryTurn: GateTurn | null = null;
+    const kl = juncs.length ? juncs[juncs.length - 1] : -1;
+    if (entry?.pose && !toPort && kl >= 2 && kl >= tiles.length - 2 && kl + 1 < tiles.length) {
+      const din = dirs[kl], dout = dirs[kl + 1];
+      let k0 = kl;
+      while (k0 - 1 >= 1 && kl - (k0 - 1) <= 3 && dirs[k0 - 1] === din) k0--;
+      if (din !== dout && ((din + 2) & 3) !== dout && k0 < kl && ![...turns.values()].some((o) => k0 <= o.k1 && o.k0 <= tiles.length - 1)) {
+        const p = pts[tp[k0]], planned = this.poseLeg(w, { x: p.x, z: p.z, yaw: Math.atan2(DX[din], DZ[din]) }, entry.pose, { fwd: true, direct: true, ahead: true, bays: [entry.zone] });
+        if (planned) {
+          const legs = roadPace(planned);
+          const { li, s } = pastJunction(legs, tiles[kl][0], tiles[kl][1], dout, 2 + this.rearExtent() + 0.5);
+          legs[li].ev.push({ rel: `junc:${tiles[kl][0]},${tiles[kl][1]}`, s });
+          entryTurn = { k0, k1: tiles.length - 1, legs, wait: -1, junc: kl };
+          turns.set(k0, entryTurn);
+          w.stats.count('entryTurn');
+        } else w.stats.count('entryTurnMiss');
+      }
+    }
+    if (fromZone) for (let d = 0; d < 4; d++) {
+      const i = tiles[0][0] + DX[d], j = tiles[0][1] + DZ[d];
+      if (!siteJunction(w, i, j) || tiles.slice(0, 4).some(([a, b]) => a === i && b === j)) continue;
+      start.push({ acq: `junc:${i},${j}` });
+      sched(relAt, Math.min(2, tiles.length - 1), `junc:${i},${j}`);
+    }
+    let zoneEv = entry?.ev ?? [];
+    for (const kc of juncs) {
+      const key = `junc:${tiles[kc][0]},${tiles[kc][1]}`, ev = { acq: key, clr: this.juncClear(tiles, pts, tp, dirs, kc) };
+      const early = fromZone && kc <= 3;
+      if (exitTurn && kc === exitTurn.junc) {
+        start.push(ev);
+        const { li, s } = pastJunction(exitTurn.legs, tiles[kc][0], tiles[kc][1], dirs[kc + 1], 2 + this.rearExtent() + 0.5);
+        exitTurn.legs[li].ev.push({ rel: key, s });
+        continue;
+      }
+      // (the zone's locks first, where its way in sets off just past this junction)
+      const evs = entry && !toPort && kc === kl && kl >= tiles.length - 2 ? (zoneEv = [], [...entry.ev, ev]) : [ev];
+      if (entryTurn && kc === entryTurn.junc) {
+        if (early) start.push(...evs); else for (const e of evs) sched(acqAt, entryTurn.k0, e);
+        continue;
+      }
+      const t = this.juncTurn(w, tiles, pts, tp, dirs, kc);
+      if (t && ![...turns.values()].some((o) => t.k0 <= o.k1 && o.k0 <= t.k1)) {
+        turns.set(t.k0, t);
+        if (early) start.push(...evs); else for (const e of evs) sched(acqAt, t.k0, e);
+        const { li, s } = pastJunction(t.legs, tiles[kc][0], tiles[kc][1], dirs[kc + 1], 2 + this.rearExtent() + 0.5);
+        t.legs[li].ev.push({ rel: key, s });
+      } else {
+        if (early) start.push(...evs); else for (const e of evs) sched(acqAt, Math.max(0, kc - 2), e);
+        sched(relAt, Math.min(kc + 2, tiles.length - 1), key);
+      }
+    }
+    if (start.length) {
+      if (rb.chunks.length) rb.chunks[0].ev.push(...start.map((e) => ({ ...e, s: 0 })));
+      else for (const e of start) rb.event(e);
+    }
+    // (events due at a tile's lane point: at the first one driven over from there on)
+    let due = 0;
+    const emit = (k: number) => {
+      for (; due <= k; due++) {
+        for (const key of relAt.get(due) ?? []) rb.event({ rel: key });
+        for (const ev of acqAt.get(due) ?? []) rb.event(ev);
+      }
+    };
     let turn: GateTurn | null = null;
     // map points back to tiles (U-turns produce 2 points)
     let pi0 = 0;
@@ -1165,6 +1478,7 @@ export class Vehicle extends Entity {
         pi++;
       }
       pi0 = pi;
+      emit(k);
       if (turn && k === turn.k0) {
         // (the turn from here, the gate's check on it: its lock taken and held at the stop short of the gate, handed
         // back 7 m on, as on the lane points)
@@ -1204,6 +1518,9 @@ export class Vehicle extends Entity {
         rb.addRail(legs);
       }
     }
+    emit(tiles.length);
+    if (!entryTurn) for (const e of zoneEv) rb.event(e, 0, false, V_SITE);
+    return !!entryTurn;
   }
 
   private commit(w: World, rb: RouteBuilder, dest: Dest) {

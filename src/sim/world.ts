@@ -5,7 +5,7 @@ import {
   SIM_DT, TS, START_MIN, WORK_START_MIN, WORK_END_MIN, LUNCH_START_MIN, LUNCH_END_MIN, WAGE_PER_DAY, NIGHT_WAGE_FACTOR, MIN_RENT_MIN, MACHINE_RENT,
   type Material, MATERIALS, LOT, MACHINE_DEPLOY_FEE, MACHINE_LABEL, RECRUIT_FEE, TRADE_LABEL, MATERIAL_LABEL, type Trade,
 } from './config.ts';
-import { BUILDINGS, PAD_SIZE, RETIRED_EAST_GATE } from './layout.ts';
+import { BUILDINGS, PAD_SIZE, RETIRED_EAST_GATE, padRect } from './layout.ts';
 import { defaultSite, legacySite, type SiteConfig } from './craneSite.ts';
 import { updateCraneWorks } from './craneWorks.ts';
 import { Terrain } from './terrain.ts';
@@ -361,9 +361,7 @@ export class World {
     // player-placed storage pads block navigation too
     for (const s of Object.values(this.inv.stores)) {
       if (s.kind === 'stage' || !s.material) continue;
-      const [pw, pd] = PAD_SIZE[s.material as Material];
-      const hw = (s.yaw ? pd : pw) / 2 + 0.2, hd = (s.yaw ? pw : pd) / 2 + 0.2;
-      this.nav.addBlocker({ r: { x0: s.x - hw, z0: s.z - hd, x1: s.x + hw, z1: s.z + hd }, mask: 3, pad: true }, false);
+      this.nav.addBlocker({ r: padRect({ ...s, material: s.material as Material }, 0.2), mask: 3, pad: true }, false);
     }
     this.nav.recomputeAll();
     this.nav.setRoadCells((x, z) => this.isRoadAt(x, z));

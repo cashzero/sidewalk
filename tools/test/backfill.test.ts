@@ -472,8 +472,9 @@ test('the bulldozer pushes tipped loads up the pile, handing the face to a truck
     const pushing = t?.type === 'spread' && (dozer.phase === 'push' || dozer.phase === 'back');
     if (t?.type === 'spread' && t.id !== lastTask) { sessions++; lastTask = t.id; }
     if (pushing) maxLoad = Math.max(maxLoad, dozer.bladeLoad);
-    // the truck bringing soil in sets off once the bulldozer is at it
-    if (pushing && !added) { added = true; w.tasks.add(w, { type: 'haul', prio: 3, kinds: ['dumpTruck'], x: 56, z: 19, zone: '', b: 'A', label: '回填購土', d: { src: 'import', b: 'A' } }); }
+    // the truck bringing soil in sets off as the bulldozer is sent to push: back from buying soil off site well after
+    // it has started (it has a way to go to the pile first), well before it is done — whatever the traffic on the way
+    if (t?.type === 'spread' && !added) { added = true; w.tasks.add(w, { type: 'haul', prio: 3, kinds: ['dumpTruck'], x: 56, z: 19, zone: '', b: 'A', label: '回填購土', d: { src: 'import', b: 'A' } }); }
     const tr = truck();
     if (tr && w.locks.queuePos(STOCK_FACE, tr.id) >= 0) queued = true;
     const tipping = tr && (tr.phase === 'toDump' || tr.phase === 'tip' || tr.phase === 'lower');

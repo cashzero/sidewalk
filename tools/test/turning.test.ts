@@ -1,12 +1,14 @@
 // Turning at a vehicle's own turning radius, planned on the way (docs/TRAFFIC.md, pose planning): in at the gate off
-// the street and out onto it, the forklift squaring up to the stacks in the material yard, the roller onto its lanes.
+// the street and out onto it, at the junctions and corners of the site roads, the forklift squaring up to the stacks in
+// the material yard, the roller onto its lanes.
 //   node --experimental-strip-types --no-warnings --test tools/test/turning.test.ts
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newGame, run, fmt } from './kit.ts';
-import { YARD_RECT, GATE_TILES, gatewayRect } from '../../src/sim/layout.ts';
+import { YARD_RECT, GATE_TILES, gatewayRect, tileCx, tileCz } from '../../src/sim/layout.ts';
 import type { World } from '../../src/sim/world.ts';
-import type { Vehicle } from '../../src/sim/vehicle.ts';
+import { siteJunction, gatewayBusy, type Vehicle } from '../../src/sim/vehicle.ts';
+import { CityCar } from '../../src/sim/agents/trucks.ts';
 import type { Rect } from '../../src/core/math.ts';
 
 const inside = (r: Rect, x: number, z: number, m = 0) => x >= r.x0 - m && x <= r.x1 + m && z >= r.z0 - m && z <= r.z1 + m;
@@ -66,6 +68,64 @@ test('gate: trucks turn in off the street and out onto it at their turning radiu
   assert.deepEqual(tight.slice(0, 10), [], 'a vehicle turned sharper than it steers at the gate');
   assert.deepEqual(crowded.slice(0, 3), [], 'two vehicles turned in the gateway at once');
   assert.deepEqual(forced.slice(0, 5), [], 'a vehicle forced its way through another in the gateway');
+});
+
+test('gate: a truck waiting on the street to turn in is not held back by the car queued behind it, only by one ahead of it or still coming on', () => {
+  const w = newGame();
+  const g = GATE_TILES[0], r = gatewayRect(g)!, key = `gate:${g.i},${g.j}:turn`;
+  for (const e of w.list) if (e.kind === 'car') e.x = 400;
+  // (waiting at the start of its turn in, on the far side of the street, westbound; the car right behind it, standing
+  // just outside the gateway: the two waited on each other until the car pushed through it)
+  const truck = vehicles(w, ['dumpTruck'])[0];
+  Object.assign(truck, { x: 30.6, z: -55.9, yaw: -Math.PI / 2, speed: 0 });
+  const car = new CityCar();
+  w.add(car);
+  Object.assign(car, { x: r.x1 + 3, z: -55.9, yaw: -Math.PI / 2, speed: 0, active: true });
+  assert.equal(gatewayBusy(w, key, truck), false, 'the car standing behind it, short of the gateway, holds the turn back');
+  car.x = 33;
+  assert.equal(gatewayBusy(w, key, truck), false, 'the car queued right behind it, in the gateway, holds the turn back');
+  // (the truck behind the car instead, both standing: the truck taking the turn would hold the car back for good)
+  Object.assign(truck, { x: 45.5 }); car.x = 37.8;
+  assert.equal(gatewayBusy(w, key, truck), true, 'a car standing between it and the gate does not hold the turn back');
+  Object.assign(truck, { x: 30.6 }); car.x = r.x1 + 3;
+  // (the other way along the street, coming on)
+  Object.assign(car, { x: r.x0 - 3, z: -52.1, yaw: Math.PI / 2, speed: 8 });
+  assert.equal(gatewayBusy(w, key, truck), true, 'a car coming on too fast to stop short of the gateway does not');
+});
+
+test('site junctions: vehicles turn at their turning radius and through one at a time, never standing in one (T19)', () => {
+  const w = newGame();
+  const J: { x: number; z: number; key: string }[] = [];
+  for (let i = 0; i < 64; i++) for (let j = 0; j < 64; j++) if (siteJunction(w, i, j)) J.push({ x: tileCx(i), z: tileCz(j), key: `junc:${i},${j}` });
+  // (near: about a junction, its ways up to it and out of it; in: on its tile)
+  const near = (x: number, z: number, m: number) => J.find((q) => Math.abs(x - q.x) < m && Math.abs(z - q.z) < m);
+  const sharp = new Sharp();
+  const tight: string[] = [], crowded: string[] = [], forced: string[] = [], stood: string[] = [];
+  const ghost = new Map<number, number>(), still = new Map<number, number>();
+  const r = run(w, 4, {
+    until: (ww) => {
+      for (const v of vehicles(ww, ['dumpTruck', 'mixer', 'flatbed', 'pump'])) {
+        if (!v.active || v.offsite) continue;
+        const worst = sharp.step(v, v.poseR());
+        if (near(v.x, v.z, 9) && worst > 12 / 57.3) { tight.push(`${v.name} at (${v.x.toFixed(1)}, ${v.z.toFixed(1)}) ${(worst * 57.3).toFixed(0)}° too sharp`); sharp.reset(v); }
+        if (near(v.x, v.z, 9) && v.ghostT > 3.3 && !((ghost.get(v.id) ?? 0) > 0)) forced.push(`${v.name} at (${v.x.toFixed(1)}, ${v.z.toFixed(1)})`);
+        ghost.set(v.id, v.ghostT);
+        // (standing on a junction's tile on its way, 20 s on end: in the way of all the others through it)
+        const t = near(v.x, v.z, 2.5) && !v.arrived && Math.abs(v.speed) < 0.05 ? (still.get(v.id) ?? 0) + 1 : 0;
+        if (t === 20) stood.push(`${v.name} at (${v.x.toFixed(1)}, ${v.z.toFixed(1)}) waiting ${v.wait || '-'}`);
+        still.set(v.id, t);
+      }
+      for (const q of J) { const n = ww.locks.m[q.key]?.holders.length ?? 0; if (n > 1) crowded.push(`${n} through ${q.key} at once`); }
+      return false;
+    },
+  });
+  assert.deepEqual(r.violations, [], fmt(r));
+  assert.ok(w.stats.n('juncTurn') >= 10, `turns planned at junctions: ${w.stats.n('juncTurn')}`);
+  assert.equal(w.stats.n('juncTurnMiss'), 0, 'a turn at a junction fell back to the lane points');
+  assert.deepEqual(tight.slice(0, 10), [], 'a vehicle turned sharper than it steers at a junction');
+  assert.deepEqual(crowded.slice(0, 3), [], 'two vehicles through a junction at once');
+  assert.deepEqual(forced.slice(0, 5), [], 'a vehicle forced its way through another at a junction');
+  assert.deepEqual(stood.slice(0, 5), [], 'a vehicle stood in a junction');
 });
 
 test('forklift: comes to stand square in front of a stack lined up, not turned round to it on the spot; the roller turns onto its lanes', () => {

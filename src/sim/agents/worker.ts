@@ -332,22 +332,45 @@ export class Worker extends Entity {
     }
   }
   /** Standing about on the ground with nothing to do in the way of vehicle `by` that waits for them: step out of its
-   *  way, to the side of its line they already stand on (the other only from close to its line), keeping off the
-   *  roads. */
+   *  way — to the side of the stretch of its way they stand by (the other side only from close to it), clear of all
+   *  the way it still has to go (a planned turn bends back across where it is heading now) — keeping off the roads. */
   override makeWay(w: World, by: Entity) {
     if (this.state !== 'idle' || this.moving || this.mode !== 'g' || !this.onSite) return;
-    const md = (by as { moveDir?: number }).moveDir ?? 1, fx = Math.sin(by.yaw) * md, fz = Math.cos(by.yaw) * md;
-    const vx = by.x, vz = by.z, clear = by.halfW + 1.1;
-    const lat = (this.x - vx) * fz - (this.z - vz) * fx, side = lat >= 0 ? 1 : -1;
-    for (const sd of [side, -side]) for (const extra of [0, 0.6, 1.2]) {
+    const md = (by as { moveDir?: number }).moveDir ?? 1;
+    const way = (by as { wayAhead?: (look: number) => number[] }).wayAhead?.(40) ?? [by.x, by.z];
+    // (how near (x, z) comes to its way, and the stretch of it nearest: where and which way it runs there)
+    const near = (x: number, z: number) => {
+      let best = Math.hypot(x - way[0], z - way[1]), k0 = -1, t0 = 0;
+      for (let k = 0; k + 3 < way.length; k += 2) {
+        const ax = way[k], az = way[k + 1], bx = way[k + 2], bz = way[k + 3], L2 = (bx - ax) ** 2 + (bz - az) ** 2;
+        if (L2 < 1e-6) continue;
+        const t = clamp(((x - ax) * (bx - ax) + (z - az) * (bz - az)) / L2, 0, 1), d = Math.hypot(x - ax - t * (bx - ax), z - az - t * (bz - az));
+        if (d < best) { best = d; k0 = k; t0 = t; }
+      }
+      return { d: best, k: k0, t: t0 };
+    };
+    const n0 = near(this.x, this.z);
+    let fx = Math.sin(by.yaw) * md, fz = Math.cos(by.yaw) * md, ox = by.x, oz = by.z;
+    if (n0.k >= 0) {
+      const ax = way[n0.k], az = way[n0.k + 1], dx = way[n0.k + 2] - ax, dz = way[n0.k + 3] - az, L = Math.hypot(dx, dz);
+      fx = dx / L; fz = dz / L; ox = ax + dx * n0.t; oz = az + dz * n0.t;
+    }
+    const clear = by.halfW + 1.1, keep = by.halfW + 0.6;
+    const lat = (this.x - ox) * fz - (this.z - oz) * fx, side = lat >= 0 ? 1 : -1;
+    // (none clear of all of it: the one furthest from it, if further than here)
+    let fb: { x: number; z: number; d: number } | null = null;
+    for (const sd of [side, -side]) for (const extra of [0, 0.6, 1.2, 2, 3]) {
       const d = sd * (clear + extra) - lat;
       if (sd !== side && Math.abs(d) > clear + 0.5) continue;   // (to the far side only from close to its line)
       const x = this.x + fz * d, z = this.z - fx * d;
       if (!w.nav.passable(x, z, 0) || w.isRoadAt(x, z)) continue;
+      const off = near(x, z).d;
+      if (off < keep) { if (off > n0.d + 0.3 && (!fb || off > fb.d)) fb = { x, z, d: off }; continue; }
       this.idleT = 0;
       this.goTo(w, { mode: 'g', x, z });
       return;
     }
+    if (fb) { this.idleT = 0; this.goTo(w, { mode: 'g', x: fb.x, z: fb.z }); }
   }
   waitBase(w: World) { return w.isLunch() ? REST_POINT : this.trade === 'laborer' ? LABOR_WAIT : MUSTER_POINT; }
   waitSpot(w: World) {

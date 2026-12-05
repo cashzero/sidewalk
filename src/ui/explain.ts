@@ -203,7 +203,7 @@ export function wpsOf(w: World, b: Building) {
 export interface LockRow { key: string; label: string; cap: number; holders: Entity[]; queue: Entity[] }
 /** Every lock in use (held or queued for), zones first, then single-lane accesses, loading slots, the gate. */
 export function lockRows(w: World): LockRow[] {
-  const order = (k: string) => ['z', 'hold', 'lane', 'ramp', 'slot', 'gate'].indexOf(k.split(':')[0]) + 1 || 9;
+  const order = (k: string) => ['z', 'hold', 'lane', 'ramp', 'slot', 'junc', 'gate'].indexOf(k.split(':')[0]) + 1 || 9;
   return Object.keys(w.locks.m)
     .filter((k) => w.locks.m[k].holders.length || w.locks.m[k].queue.length)
     .sort((a, b) => order(a) - order(b) || a.localeCompare(b))

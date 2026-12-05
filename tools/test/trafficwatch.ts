@@ -12,6 +12,8 @@
 //                 by design) is not waiting.
 //   inWayOnRoad — one waiting on a road like that with someone held up behind it for over INWAY_S: queuing on a road is
 //                 allowed while nobody needs past (a visitor then goes round the block, Vehicle.goRound).
+//   overrun     — a vehicle standing still for a lock it queues for past the point on its way where it is to wait for
+//                 it (run on too fast to stop short of it: docs/TRAFFIC.md T20).
 //   node --experimental-strip-types --no-warnings tools/test/trafficwatch.ts [scene=green|backfill|demo] [hours=8]
 import { pathToFileURL } from 'node:url';
 import type { World } from '../../src/sim/world.ts';
@@ -25,9 +27,9 @@ const PERSON_R = 0.2;
 const NOT_TRAFFIC = new Set(['car', 'towerCrane', 'hoist']);
 
 export interface TrafficReport {
-  ghosts: string[]; standoffs: string[]; overlaps: string[]; idleInWay: string[]; waitOnRoad: string[]; inWayOnRoad: string[];
+  ghosts: string[]; standoffs: string[]; overlaps: string[]; idleInWay: string[]; waitOnRoad: string[]; inWayOnRoad: string[]; overrun: string[];
   /** Counts of each kind of finding (the lists above keep the first few of each, with where and when). */
-  n: Record<'ghosts' | 'standoffs' | 'overlaps' | 'idleInWay' | 'waitOnRoad' | 'inWayOnRoad', number>;
+  n: Record<'ghosts' | 'standoffs' | 'overlaps' | 'idleInWay' | 'waitOnRoad' | 'inWayOnRoad' | 'overrun', number>;
   /** Times a visitor went round the block to let someone by (the 'goRound' stat). */
   rounds: number;
 }
@@ -48,7 +50,8 @@ function inBody(v: Vehicle, x: number, z: number, r: number): boolean {
 const onRoad = (w: World, e: Entity) => e instanceof Vehicle ? e.overlapsRoad(w) : w.isRoadAt(e.x, e.z);
 
 export class TrafficWatch {
-  r: TrafficReport = { ghosts: [], standoffs: [], overlaps: [], idleInWay: [], waitOnRoad: [], inWayOnRoad: [], n: { ghosts: 0, standoffs: 0, overlaps: 0, idleInWay: 0, waitOnRoad: 0, inWayOnRoad: 0 }, rounds: 0 };
+  r: TrafficReport = { ghosts: [], standoffs: [], overlaps: [], idleInWay: [], waitOnRoad: [], inWayOnRoad: [], overrun: [], n: { ghosts: 0, standoffs: 0, overlaps: 0, idleInWay: 0, waitOnRoad: 0, inWayOnRoad: 0, overrun: 0 }, rounds: 0 };
+  private overran = new Set<string>();
   private idle = new Map<number, { t: number; why: string; told: boolean }>();
   private wait = new Map<number, { t: number; told: boolean }>();
   private inWay = new Map<number, { by: number; t: number; told: boolean }>();
@@ -125,7 +128,7 @@ export class TrafficWatch {
     for (const id of [...this.idle.keys()]) if (!seen.has(id)) this.idle.delete(id);
     // waiting with its body on a road
     for (const v of vs) {
-      const waiting = Math.abs(v.speed) < 0.1 && v.kind !== 'car' && ((v.wait !== '' && v.wait !== 'traffic' && v.wait !== 'gate' && v.wait !== 'gateway') || (!v.taskId && v.arrived));
+      const waiting = Math.abs(v.speed) < 0.1 && v.kind !== 'car' && ((v.wait !== '' && v.wait !== 'traffic' && v.wait !== 'gate' && v.wait !== 'gateway' && v.wait !== 'junction') || (!v.taskId && v.arrived));
       if (!waiting || !v.overlapsRoad(w)) { this.wait.delete(v.id); continue; }
       const s = this.wait.get(v.id);
       if (!s) { this.wait.set(v.id, { t: 0, told: false }); continue; }
@@ -140,6 +143,17 @@ export class TrafficWatch {
       if (!s || s.by !== behind.id) { this.inWay.set(v.id, { by: behind.id, t: 0, told: false }); continue; }
       s.t += dt;
       if (s.t > INWAY_S && !s.told) { s.told = true; this.add('inWayOnRoad', `${clock(w)} ${v.name} waiting (${v.wait || 'idle'}) on a road at ${at(v)} holds ${behind.name} up for ${INWAY_S} s`); }
+    }
+    // standing past the point of a lock it waits for
+    for (const v of vs) {
+      const ch = v.route[v.ci];
+      if (!ch || v.arrived || Math.abs(v.speed) > 0.05) continue;
+      for (const ev of ch.ev) {
+        if (!ev.acq || ev.done || v.held.includes(ev.acq) || !w.locks.m[ev.acq]?.queue.includes(v.id)) continue;
+        const key = `${v.id}:${v.ci}:${ev.acq}`;
+        if (v.cs > ev.s + 0.3 && !this.overran.has(key)) { this.overran.add(key); this.add('overrun', `${clock(w)} ${v.name} waits for ${ev.acq} ${(v.cs - ev.s).toFixed(1)} m past its point at ${at(v)}`); }
+        break;
+      }
     }
     this.r.rounds = w.stats.n('goRound') - this.rounds0;
   }

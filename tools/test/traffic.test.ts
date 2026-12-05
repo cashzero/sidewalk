@@ -17,11 +17,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { greenfield, newGame, STEPS_PER_HOUR } from './kit.ts';
+import { SIM_DT } from '../../src/sim/config.ts';
+import { DumpTruck } from '../../src/sim/agents/earthmovers.ts';
 import { TrafficWatch, backfillSite, type TrafficReport } from './trafficwatch.ts';
 import { zoneById } from '../../src/sim/layout.ts';
 import type { World } from '../../src/sim/world.ts';
 import { V_FREE, V_REV, type Vehicle } from '../../src/sim/vehicle.ts';
-import { Flatbed, Mixer } from '../../src/sim/agents/trucks.ts';
+import { Flatbed, Forklift, Mixer } from '../../src/sim/agents/trucks.ts';
 import type { PourJob } from '../../src/sim/logistics.ts';
 import { why } from '../../src/ui/explain.ts';
 
@@ -51,6 +53,9 @@ for (const s of scenes) {
   });
   test(`${s.name}: a vehicle waiting on a road holds nobody up there`, () => {
     assert.deepEqual(report(s.name).inWayOnRoad, []);
+  });
+  test(`${s.name}: a vehicle waiting for a lock stands short of where it is to wait for it, not run on past (T20)`, () => {
+    assert.deepEqual(report(s.name).overrun, []);
   });
 }
 
@@ -192,3 +197,49 @@ test('a truck queuing on a site road for its bay goes round the block when anoth
   assert.deepEqual(r.inWayOnRoad, [], 'held up behind a vehicle waiting on the road');
 });
 
+
+test("a worker standing on a vehicle's way steps clear of all the way it has still to go, not only aside of its heading (T18)", () => {
+  const w = greenfield();
+  // a forklift heading north whose way bends round to the east; a worker stands on the eastward stretch, to its right
+  const v = new Forklift(); w.add(v);
+  // (on the open ground of pit A's plot, not yet dug)
+  v.x = -50; v.z = -6; v.yaw = 0; v.arrived = false; v.active = true;
+  const p = [-50, -6, -50, -4];
+  for (let k = 1; k <= 6; k++) { const t = (k / 6) * Math.PI / 2; p.push(-48 - 2 * Math.cos(t), -4 + 2 * Math.sin(t)); }
+  p.push(-40, -2);
+  let len = 0;
+  for (let k = 2; k < p.length; k += 2) len += Math.hypot(p[k] - p[k - 2], p[k + 1] - p[k - 1]);
+  v.route = [{ p, rev: false, vmax: 1.5, ev: [], len, san: true }]; v.ci = 0; v.si = 0;
+  const wk = w.workers()[0];
+  wk.onSite = true; wk.active = true; wk.mode = 'g'; wk.x = -45; wk.z = -2; wk.steps = []; wk.taskId = 0; wk.setState('idle');
+  wk.makeWay(w, v);
+  const last = wk.steps[wk.steps.length - 1] as { pts?: number[] } | undefined, q = last?.pts;
+  assert.ok(q && q.length >= 2, 'the worker set off out of the way');
+  const to = { x: q[q.length - 2], z: q[q.length - 1] };
+  // (how near the spot it went to comes to the way the forklift still has to go)
+  let near = Infinity;
+  for (let k = 0; k + 3 < p.length; k += 2) {
+    const ax = p[k], az = p[k + 1], bx = p[k + 2], bz = p[k + 3], L2 = (bx - ax) ** 2 + (bz - az) ** 2;
+    const t = Math.max(0, Math.min(1, ((to.x - ax) * (bx - ax) + (to.z - az) * (bz - az)) / L2));
+    near = Math.min(near, Math.hypot(to.x - ax - t * (bx - ax), to.z - az - t * (bz - az)));
+  }
+  assert.ok(near >= v.halfW + 0.6, `stepped to (${to.x.toFixed(1)}, ${to.z.toFixed(1)}), ${near.toFixed(2)} m from the forklift's way`);
+});
+
+test('a lock just into the next stretch of its way is seen from the one before: it stops short of it at speed, not past it (T20)', () => {
+  const w = greenfield();
+  // a dump truck at 5 m/s heading north over open ground; its way runs on into a second stretch with a lock 1 m in,
+  // held by someone else
+  const v = new DumpTruck(); w.add(v);
+  v.x = -50; v.z = -9; v.yaw = 0; v.speed = 5; v.arrived = false; v.active = true;
+  v.route = [
+    { p: [-50, -9, -50, 1], rev: false, vmax: 6, ev: [], len: 10, san: true },
+    { p: [-50, 1, -50, 11], rev: false, vmax: 6, ev: [{ acq: 'test:t20', s: 1 }], len: 10, san: true },
+  ];
+  v.ci = 0; v.si = 0;
+  w.locks.acquire('test:t20', 999999);
+  for (let i = 0; i < 20 * 20; i++) v.drive(w, SIM_DT);
+  assert.ok(Math.abs(v.speed) < 0.05, `stopped (${v.speed.toFixed(2)} m/s)`);
+  assert.ok(v.z <= 2 - 0.2, `stopped short of the lock's point (z 2): at z ${v.z.toFixed(2)}`);
+  assert.equal(v.wait, 'queue');
+});
