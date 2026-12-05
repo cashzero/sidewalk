@@ -3,7 +3,7 @@
 // starts empty after loading a save or opening a new site.
 import type { World } from '../sim/world.ts';
 import { WAIT_LABEL } from './labels.ts';
-import { doing, NOT_WAITING } from './explain.ts';
+import { activityText, NOT_WAITING } from './explain.ts';
 
 export interface Moment { t: number; text: string; wait: boolean }
 
@@ -17,7 +17,7 @@ export class History {
   sample(w: World) {
     for (const e of w.list) {
       if (e.removed || e.kind === 'car') continue;
-      const what = doing(w, e), waits = !NOT_WAITING.has(e.wait);
+      const what = activityText(w, e), waits = !NOT_WAITING.has(e.wait);
       const key = `${what}|${waits ? e.wait : ''}`;
       if (this.last.get(e.id) === key) continue;
       const first = !this.last.has(e.id);

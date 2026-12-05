@@ -1,4 +1,5 @@
-// Labels and formatters shared by the UI (Traditional Chinese).
+// Source labels and display formatters shared by the UI.
+import { getLanguage, t as tr } from '../i18n/index.ts';
 import type { TaskState } from '../sim/tasks.ts';
 
 export const WAIT_LABEL: Record<string, string> = {
@@ -38,14 +39,26 @@ export const COST_COLOR: Record<string, string> = {
 export const EVENT_KIND: Record<string, string> = { milestone: '里程碑', order: '操作與訂購', weather: '天候', info: '一般' };
 
 export const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
-export const money = (v: number) => (Math.abs(v) >= 1e6 ? `$${(v / 1e6).toFixed(2)}M` : Math.abs(v) >= 1e3 ? `$${(v / 1e3).toFixed(1)}k` : `$${v.toFixed(0)}`);
-export const pct = (v: number, d = 1) => `${(v * 100).toFixed(d)}%`;
+const decimals = new Map<string, Intl.NumberFormat>();
+export function decimal(v: number, digits: number): string {
+  const language = getLanguage();
+  if (language === 'zh-Hant') return v.toFixed(digits);
+  const key = `${language}:${digits}`;
+  let nf = decimals.get(key);
+  if (!nf) {
+    nf = new Intl.NumberFormat(language, { useGrouping: false, minimumFractionDigits: digits, maximumFractionDigits: digits });
+    decimals.set(key, nf);
+  }
+  return nf.format(v);
+}
+export const money = (v: number) => (Math.abs(v) >= 1e6 ? `$${decimal(v / 1e6, 2)}M` : Math.abs(v) >= 1e3 ? `$${decimal(v / 1e3, 1)}k` : `$${decimal(v, 0)}`);
+export const pct = (v: number, d = 1) => `${decimal(v * 100, d)}${getLanguage() === 'fr' || getLanguage() === 'de' ? '\u202f' : ''}%`;
 /** Clock time "hh:mm" of a minute-of-day. */
 export const hm = (min: number) => `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(Math.floor(min % 60)).padStart(2, '0')}`;
 /** A span of game minutes: "12 分", "1 時 20 分", "2 天 3 時". */
 export function dur(min: number): string {
   const m = Math.max(0, Math.floor(min));
-  if (m < 60) return `${m} 分`;
-  if (m < 24 * 60) return `${Math.floor(m / 60)} 時${m % 60 ? ` ${m % 60} 分` : ''}`;
-  return `${Math.floor(m / 1440)} 天${Math.floor((m % 1440) / 60) ? ` ${Math.floor((m % 1440) / 60)} 時` : ''}`;
+  if (m < 60) return tr('{0} 分', m);
+  if (m < 24 * 60) return tr('{0} 時{1}', Math.floor(m / 60), m % 60 ? ` ${tr('{0} 分', m % 60)}` : '');
+  return tr('{0} 天{1}', Math.floor(m / 1440), Math.floor((m % 1440) / 60) ? ` ${tr('{0} 時', Math.floor((m % 1440) / 60))}` : '');
 }

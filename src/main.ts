@@ -1,12 +1,20 @@
+import { loadLanguage, t as tr } from './i18n/index.ts';
 import { buildStatic, scenarioById } from './sim/scenario.ts';
 import { World } from './sim/world.ts';
 import { SIM_DT } from './sim/config.ts';
 import { SceneRenderer } from './render/renderer.ts';
 import { UI, type AppCtl } from './ui/ui.ts';
+import { isTvMode } from './ui/tv.ts';
 
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const uiRoot = document.getElementById('ui') as HTMLElement;
 const params = new URLSearchParams(location.search);
+loadLanguage();
+document.title = tr('看工地');
+document.querySelector('#loading .ld-title')!.textContent = document.title;
+document.querySelector('#loading .ld-sub')!.textContent = tr('正在建立工地世界…');
+const tv = isTvMode(params, navigator.userAgent);
+document.documentElement.classList.toggle('tv', tv);
 
 let world!: World;
 let renderer!: SceneRenderer;
@@ -18,16 +26,16 @@ const app: AppCtl = {
   setSpeed(s) { this.speed = s; this.paused = false; },
   togglePause() { this.paused = !this.paused; },
   save() {
-    try { localStorage.setItem('cstr-save', world.serialize()); ui.toast('已存檔'); } catch { ui.toast('存檔失敗（瀏覽器儲存空間不可用）'); }
+    try { localStorage.setItem('cstr-save', world.serialize()); ui.toast(tr('已存檔')); } catch { ui.toast(tr('存檔失敗（瀏覽器儲存空間不可用）')); }
   },
   load() {
     let json: string | null = null;
     try { json = localStorage.getItem('cstr-save'); } catch { /* ignore */ }
-    if (!json) { ui.toast('沒有存檔'); return; }
+    if (!json) { ui.toast(tr('沒有存檔')); return; }
     const w = new World();
     w.load(json, buildStatic);
     start(w);
-    ui.toast('已讀取存檔');
+    ui.toast(tr('已讀取存檔'));
   },
   reset(id) { start(scenarioById(id).make(Math.floor(Math.random() * 1e9))); },
 };
@@ -37,15 +45,28 @@ function start(w: World) {
   // tear down the previous world's UI / camera / renderer listeners before building new ones
   if (ui) ui.dispose();
   if (renderer) renderer.dispose();
-  renderer = new SceneRenderer(canvas, world);
-  ui = new UI(uiRoot, world, renderer, app);
+  const quality = renderer?.quality ?? (['high', 'medium', 'low'].includes(params.get('q') ?? '') ? params.get('q') as 'high' | 'medium' | 'low' : tv ? 'low' : 'high');
+  renderer = new SceneRenderer(canvas, world, tv);
+  renderer.setQuality(quality);
+  if (tv || params.get('notilt')) renderer.tiltOn = false;
+  ui = new UI(uiRoot, world, renderer, app, tv);
+  ui.update();
   (window as any).__cstr = { world, renderer, ui, app };
 }
 
-start(scenarioById(params.get('scenario') ?? 'active').make(20261130));
+try {
+  start(scenarioById(params.get('scenario') ?? 'active').make(20261130));
+} catch (error) {
+  const loading = document.getElementById('loading')!;
+  loading.innerHTML = `<div class="ld-title">${tr('無法顯示工地')}</div><p>${tr('需要支援 WebGL 2 的瀏覽器與圖形加速。請更新電視瀏覽器後重試。')}</p><button class="btn pri" id="retry">${tr('重新載入')}</button>`;
+  const ac = new AbortController();
+  loading.querySelector('#retry')!.addEventListener('click', () => location.reload(), { signal: ac.signal });
+  window.addEventListener('pagehide', () => ac.abort(), { once: true, signal: ac.signal });
+  (loading.querySelector('#retry') as HTMLElement).focus();
+  throw error;
+}
 if (params.get('observer')) ui.setObserver(true);
 if (params.get('notilt')) renderer.tiltOn = false;
-if (params.get('q')) renderer.setQuality(params.get('q') as 'high' | 'medium' | 'low');
 ui.update();
 const hh = params.get('hour');
 if (hh) { const target = Number(hh) * 60; while (Math.abs(world.clock.minOfDay - target) > 1) world.step(); }

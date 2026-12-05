@@ -136,11 +136,13 @@ export class SceneRenderer {
   private raycaster = new THREE.Raycaster();
   private time = 0;
   private w: World;
+  private tv: boolean;
 
-  constructor(canvas: HTMLCanvasElement, world: World) {
+  constructor(canvas: HTMLCanvasElement, world: World, tv = false) {
     this.w = world;
+    this.tv = tv;
     const r = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-    r.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    r.setPixelRatio(tv ? Math.min(1, 1280 / window.innerWidth, 720 / window.innerHeight) : Math.min(window.devicePixelRatio, 2));
     r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.shadowMap.autoUpdate = false;
     r.toneMapping = THREE.NeutralToneMapping; r.toneMappingExposure = 0.92;
     r.outputColorSpace = THREE.SRGBColorSpace;
@@ -187,6 +189,7 @@ export class SceneRenderer {
   resize() {
     const c = this.renderer.domElement;
     const w = c.clientWidth || window.innerWidth, h = c.clientHeight || window.innerHeight;
+    if (this.tv) this.renderer.setPixelRatio(Math.min(1, 1280 / w, 720 / h));
     this.renderer.setSize(w, h, false);
     this.composer.setSize(w, h);
     this.rig.setAspect(w / h);
@@ -202,7 +205,7 @@ export class SceneRenderer {
     this.ao.setQualityMode(q === 'high' ? 'Medium' : 'Low');
     this.sun.shadow.mapSize.set(q === 'high' ? 4096 : q === 'medium' ? 2048 : 1024, q === 'high' ? 4096 : q === 'medium' ? 2048 : 1024);
     this.sun.shadow.map?.dispose(); (this.sun.shadow as any).map = null;
-    this.renderer.setPixelRatio(q === 'high' ? Math.min(window.devicePixelRatio, 2) : 1);
+    if (!this.tv) this.renderer.setPixelRatio(q === 'high' ? Math.min(window.devicePixelRatio, 2) : 1);
     this.resize();
   }
 

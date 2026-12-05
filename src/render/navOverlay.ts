@@ -14,6 +14,7 @@ import { MAP, ROAD_W, ROAD_H, LOT } from '../sim/config.ts';
 import { NAV, NW, NH, type NavClass } from '../sim/nav.ts';
 import { ZONES, zoneById, tileOf } from '../sim/layout.ts';
 import { lockLabel as lockName } from '../sim/locks.ts';
+import { display, t } from '../i18n/index.ts';
 import { VIEW } from './kit.ts';
 
 // ------------------------------------------------------------------ passability cells
@@ -105,7 +106,7 @@ function alongChunk(P: number[], s: number): [number, number] {
   return [P[0], P[1]];
 }
 /** Readable name of a lock key in this world (entity names filled in). */
-export const lockLabel = (w: World, key: string) => lockName(key, (id) => w.ent(id)?.name);
+export const lockLabel = (w: World, key: string) => display(lockName(key, (id) => w.ent(id)?.name));
 
 /** Footprint drawn for a parking / station bay (half length, half width), also used to pick it. */
 export const BAY_HALF = { l: 4.5, w: 1.3 };
@@ -142,7 +143,7 @@ export function pathOf(w: World, e: Entity): PathView | null {
         const b = w.bmap[st.b], y0 = y();
         lv = st.to;
         out.legs.push({ kind: 'climb', pts: [x, y0, z, x, y(), z] });
-        out.marks.push({ kind: 'level', x, y: y(), z, text: `${b.def.access.kind === 'hoist' ? '電梯' : '樓梯'} → ${w.construction.levelName(b, lv)}` });
+        out.marks.push({ kind: 'level', x, y: y(), z, text: `${t(b.def.access.kind === 'hoist' ? '電梯' : '樓梯')} → ${display(w.construction.levelName(b, lv))}` });
       } else if (st.k === 'enter') { inB = st.b; lv = w.bmap[st.b].base; }
       else if (st.k === 'exit') { inB = ''; lv = 0; }
     }
@@ -164,13 +165,13 @@ export function pathOf(w: World, e: Entity): PathView | null {
     for (const ev of ch.ev) {
       if (ev.done) continue;
       const [x, z] = alongChunk(P, ev.s);
-      if (ev.acq) out.marks.push({ kind: ev.hold ? 'gate' : 'acq', x, y: gy(x, z), z, text: ev.hold ? `${lockLabel(w, ev.acq)} 停 ${ev.hold} s` : `取 ${lockLabel(w, ev.acq)}` });
-      if (ev.rel) out.marks.push({ kind: 'rel', x, y: gy(x, z), z, text: `還 ${lockLabel(w, ev.rel)}` });
+      if (ev.acq) out.marks.push({ kind: ev.hold ? 'gate' : 'acq', x, y: gy(x, z), z, text: ev.hold ? t('{0} 停 {1} s', lockLabel(w, ev.acq), ev.hold) : t('取 {0}', lockLabel(w, ev.acq)) });
+      if (ev.rel) out.marks.push({ kind: 'rel', x, y: gy(x, z), z, text: t('還 {0}', lockLabel(w, ev.rel)) });
     }
   }
   if (out.legs.length) {
     const l = out.legs[out.legs.length - 1].pts;
-    out.marks.push({ kind: 'end', x: l[l.length - 3], y: l[l.length - 2], z: l[l.length - 1], text: v.destZone ? zoneById.get(v.destZone)?.label ?? v.destZone : '' });
+    out.marks.push({ kind: 'end', x: l[l.length - 3], y: l[l.length - 2], z: l[l.length - 1], text: v.destZone ? display(zoneById.get(v.destZone)?.label ?? v.destZone) : '' });
   }
   return out;
 }
@@ -447,7 +448,7 @@ export class NavOverlay {
       }
       // names only when they can be read (zoomed out, 22 tags pile up on each other); the outline colour
       // still tells taken from free
-      if (this.zoneTagsShown || z.id === this.selZone) T.add(p.x, py, p.z, `${z.label} ${held}/${z.cap}${lane ? ' · 通道使用中' : ''}`, held >= z.cap ? '#f87171' : held ? '#facc15' : '#34d399', mPerCss);
+      if (this.zoneTagsShown || z.id === this.selZone) T.add(p.x, py, p.z, `${display(z.label)} ${held}/${z.cap}${lane ? ` ${t('· 通道使用中')}` : ''}`, held >= z.cap ? '#f87171' : held ? '#facc15' : '#34d399', mPerCss);
     }
     L.end(); T.end();
   }

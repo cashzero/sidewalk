@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import type { World } from '../sim/world.ts';
 import type { Worker } from '../sim/agents/worker.ts';
+import { getLanguage, t } from '../i18n/index.ts';
 
 /** Kinds of wait shown by a marker: glyph, colour (CSS) and legend text. */
 export const MARK_KIND = {
@@ -36,6 +37,7 @@ export class StatusMarkers {
   private tex = new Map<MarkKind, THREE.CanvasTexture>();
   private mats = new Map<MarkKind, THREE.SpriteMaterial>();
   private pool: THREE.Sprite[] = [];
+  private language = getLanguage();
 
   constructor() { this.group.name = 'statusMarkers'; }
 
@@ -48,18 +50,26 @@ export class StatusMarkers {
       g.fillStyle = 'rgba(11,18,32,0.85)'; g.beginPath(); g.arc(S / 2, S / 2, S / 2 - 1, 0, Math.PI * 2); g.fill();
       g.fillStyle = MARK_KIND[k].color; g.beginPath(); g.arc(S / 2, S / 2, S / 2 - 7, 0, Math.PI * 2); g.fill();
       g.fillStyle = '#0b1220'; g.font = `700 ${S * 0.5}px "Noto Sans TC", system-ui, sans-serif`;
-      g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(MARK_KIND[k].glyph, S / 2, S / 2 + 2);
-      const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+      const glyph = t(MARK_KIND[k].glyph);
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(glyph, S / 2, S / 2 + 2);
+      const texture = new THREE.CanvasTexture(cv); texture.colorSpace = THREE.SRGBColorSpace;
+      const material = new THREE.SpriteMaterial({ map: texture, depthTest: false, depthWrite: false, transparent: true, toneMapped: false });
       // drawn again once the web font is in (the fallback face may lack the glyph)
-      if (document.fonts && !document.fonts.check(g.font, MARK_KIND[k].glyph)) document.fonts.load(g.font, MARK_KIND[k].glyph).then(() => { this.mats.get(k)?.dispose(); this.mats.delete(k); this.tex.get(k)?.dispose(); this.tex.delete(k); }).catch(() => {});
-      m = new THREE.SpriteMaterial({ map: t, depthTest: false, depthWrite: false, transparent: true, toneMapped: false });
-      this.tex.set(k, t); this.mats.set(k, m);
+      if (document.fonts && !document.fonts.check(g.font, glyph)) document.fonts.load(g.font, glyph).then(() => {
+        if (this.mats.get(k) !== material) return;
+        material.dispose(); texture.dispose();
+        this.mats.delete(k); this.tex.delete(k);
+      }).catch(() => {});
+      this.tex.set(k, texture); this.mats.set(k, material);
+      m = material;
     }
     return m;
   }
 
   /** `a`: interpolation between the last two sim steps; `mPerCss`: metres per CSS pixel (constant on-screen size). */
   update(w: World, a: number, mPerCss: number, cutLevel = 99) {
+    const language = getLanguage();
+    if (language !== this.language) { this.dispose(); this.language = language; }
     let n = 0;
     if (this.on) for (const e of w.list) {
       if (e.removed || !e.active || e.kind === 'car' || e.kind === 'towerCrane' || e.kind === 'hoist') continue;
@@ -81,5 +91,9 @@ export class StatusMarkers {
     for (let i = n; i < this.pool.length; i++) this.pool[i].visible = false;
   }
 
-  dispose() { for (const m of this.mats.values()) m.dispose(); for (const t of this.tex.values()) t.dispose(); }
+  dispose() {
+    for (const m of this.mats.values()) m.dispose();
+    for (const texture of this.tex.values()) texture.dispose();
+    this.mats.clear(); this.tex.clear();
+  }
 }

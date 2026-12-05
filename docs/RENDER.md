@@ -16,6 +16,8 @@
 
 ## 管線總覽
 
+Google TV 瀏覽器模式（2026-12-05）：預設沿用低畫質、關閉移軸景深；`SceneRenderer` 的 TV 參數在 resize 時計算 pixel ratio，將 3D drawing buffer 限制在 1280×720 以內，DOM 介面維持原生解析度。使用者仍可調整陰影與 AO 畫質，讀檔保留畫質選擇。此變更不改場景幾何、draw call 或三角形門檻；實機效能尚需目標 Google TV 裝置量測。
+
 | 項目 | 現況 | 位置 |
 |---|---|---|
 | 渲染器 | `WebGLRenderer`，正交等角鏡頭，`NeutralToneMapping` | `renderer.ts`、`camera.ts` |

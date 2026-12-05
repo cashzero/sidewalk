@@ -59,11 +59,19 @@ export class CameraRig {
     }, { signal: this.ac.signal });
     el.addEventListener('pointerup', (e) => { if (down && !down.moved && down.b === 0 && this.onClick) this.onClick(e.clientX, e.clientY); down = null; }, { signal: this.ac.signal });
     el.addEventListener('wheel', (e) => { e.preventDefault(); this.goalZoom = clamp(this.goalZoom * Math.exp(e.deltaY * 0.0012), 8, 150); }, { passive: false, signal: this.ac.signal });
-    window.addEventListener('keydown', (e) => { if ((e.target as HTMLElement).tagName === 'INPUT') return; this.keys.add(e.key.toLowerCase()); }, { signal: this.ac.signal });
+    window.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented || !(e.target instanceof HTMLElement) || e.target.closest('input,select,textarea,[contenteditable="true"]')) return;
+      if (e.key.startsWith('Arrow') && e.target !== el && document.documentElement.classList.contains('tv')) return;
+      this.keys.add(e.key.toLowerCase());
+      if (e.key.startsWith('Arrow')) e.preventDefault();
+    }, { signal: this.ac.signal });
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()), { signal: this.ac.signal });
+    window.addEventListener('blur', () => this.keys.clear(), { signal: this.ac.signal });
+    window.addEventListener('focusin', () => this.keys.clear(), { signal: this.ac.signal });
   }
   setAspect(a: number) { this.aspect = a; }
   focus(x: number, z: number, zoom?: number) { this.goalTarget.set(x, 0, z); if (zoom) this.goalZoom = zoom; }
+  zoomBy(factor: number) { this.goalZoom = clamp(this.goalZoom * factor, 8, 150); }
   /**
    * Turn to one of the standard views (`VIEWS`) at the default elevation, whatever the camera was turned to before:
    * the shorter way round, keeping what it looks at and the zoom.

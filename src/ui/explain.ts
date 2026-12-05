@@ -1,6 +1,5 @@
-// What the simulation is doing and why, derived read-only from its state for the UI (docs/UI.md V3):
-// why something waits, for how long, who is in the way, where it stands in a queue, what comes next.
-// No DOM: tools/test/explain.test.ts runs it in Node.
+// Read-only explanations of what the simulation is doing, why it waits and what comes next.
+import { display, t as tr } from '../i18n/index.ts';
 import type { World } from '../sim/world.ts';
 import type { Entity } from '../sim/entity.ts';
 import type { Vehicle } from '../sim/vehicle.ts';
@@ -15,17 +14,19 @@ import type { Task } from '../sim/tasks.ts';
 import { liftEnds, type MobileCrane, type TowerCrane } from '../sim/agents/cranes.ts';
 import { OP_LABEL, liftRefusal, opStatus, towerCrane } from '../sim/craneWorks.ts';
 
-export const lockName = (w: World, key: string) => lockLabel(key, (id) => w.ent(id)?.name);
+export const lockName = (w: World, key: string) => display(lockLabel(key, (id) => w.ent(id)?.name));
 const live = (w: World, id: number) => { const e = w.ent(id); return e && !e.removed ? e : undefined; };
 /** Wait reasons that are part of the work (a truck being loaded), not waiting. */
 export const NOT_WAITING = new Set(['', 'loading', 'unloading']);
 
 /** What an entity is doing, in words (its task, else its state). */
-export function doing(w: World, e: Entity): string {
+export function activityText(w: World, e: Entity): string {
   const t = e.taskId ? w.tasks.get(e.taskId) : undefined;
   if (!t && e.kind === 'towerCrane' && (e as TowerCrane).op) return opStatus(e as TowerCrane);
-  return t ? t.label : (STATE_LABEL[e.state] ?? e.state);
+  return t ? t.label : STATE_LABEL[e.state] ?? e.state;
 }
+
+export const doing = (w: World, e: Entity) => display(activityText(w, e));
 
 /**
  * The tower crane's own works holding its lifts (docs/TOWER_CRANE.md §5.2), e.g. 「塔吊頂升加節中（第 2/3 節），停吊」;
@@ -34,11 +35,11 @@ export function doing(w: World, e: Entity): string {
 export function craneHold(w: World): string {
   const tc = towerCrane(w);
   if (!tc) return '';
-  if (!tc.operational()) return tc.asm ? `塔吊${tc.op ? OP_LABEL[tc.op.kind] : '組立'}中，尚不能吊運` : '塔吊尚未組立';
+  if (!tc.operational()) return tc.asm ? tr('塔吊{0}中，尚不能吊運', tc.op ? display(OP_LABEL[tc.op.kind]) : tr('組立')) : tr('塔吊尚未組立');
   const op = tc.op;
   if (!op?.hold) return '';
-  const sec = op.kind === 'jack' || op.kind === 'lower' ? `（第 ${Math.min(op.n, op.done + 1)}/${op.n} 節）` : '';
-  return `塔吊${OP_LABEL[op.kind]}中${sec}，停吊`;
+  const sec = op.kind === 'jack' || op.kind === 'lower' ? tr('（第 {0}/{1} 節）', Math.min(op.n, op.done + 1), op.n) : '';
+  return tr('塔吊{0}中{1}，停吊', display(OP_LABEL[op.kind]), sec);
 }
 
 /**
@@ -63,14 +64,14 @@ export function liftWait(w: World, t: Task): string {
 export function whereIs(w: World, e: Entity): string {
   if (e.kind === 'worker') {
     const k = e as Worker;
-    if (!k.onSite) return '未到場';
-    if (k.mode === 'c') return `塔吊上（高 ${k.y.toFixed(1)} m）`;
-    return k.mode === 'b' && w.bmap[k.bId] ? `${k.bId}棟 ${w.construction.levelName(w.bmap[k.bId], k.level)}` : '地面';
+    if (!k.onSite) return tr('未到場');
+    if (k.mode === 'c') return tr('塔吊上（高 {0} m）', k.y.toFixed(1));
+    return k.mode === 'b' && w.bmap[k.bId] ? tr('{0}棟 {1}', k.bId, display(w.construction.levelName(w.bmap[k.bId], k.level))) : tr('地面');
   }
   const v = e as Vehicle;
-  if (v.offsite) return '場外';
-  if (e.kind === 'towerCrane' || e.kind === 'hoist') return '固定設備';
-  return v.zoneId ? (zoneById.get(v.zoneId)?.label ?? v.zoneId) : '行駛中';
+  if (v.offsite) return tr('場外');
+  if (e.kind === 'towerCrane' || e.kind === 'hoist') return tr('固定設備');
+  return v.zoneId ? display(zoneById.get(v.zoneId)?.label ?? v.zoneId) : tr('行駛中');
 }
 
 export interface QueueSpot { key: string; label: string; pos: number; of: number; holders: Entity[] }
@@ -100,12 +101,12 @@ export interface Why {
 export function why(w: World, e: Entity): Why | null {
   const t = e.taskId ? w.tasks.get(e.taskId) : undefined;
   // waiting for a crane while the tower crane is held by its own works: say so
-  const label = (r: string) => (r === 'craneBusy' || r === 'craneOp' ? craneHold(w) : '') || (WAIT_LABEL[r] ?? r);
+  const label = (r: string) => (r === 'craneBusy' || r === 'craneOp' ? craneHold(w) : '') || (display(WAIT_LABEL[r] ?? r));
   // going round the block to let someone by (Vehicle.goRound): for whom, and since when
   const rf = (e as Vehicle).roundFor;
   if (typeof rf === 'number' && rf) {
     const by = live(w, rf);
-    return { reason: 'goRound', label: `${WAIT_LABEL.goRound}${by ? `（讓 ${by.name} 通過）` : ''}`, mins: w.gm - (e as Vehicle).roundSince };
+    return { reason: 'goRound', label: `${display(WAIT_LABEL.goRound)}${by ? tr('（讓 {0} 通過）', display(by.name)) : ''}`, mins: w.gm - (e as Vehicle).roundSince };
   }
   if (NOT_WAITING.has(e.wait)) {
     if (t?.wait && !NOT_WAITING.has(t.wait)) return { reason: t.wait, label: label(t.wait), mins: -1 };
@@ -148,31 +149,31 @@ export function next(w: World, e: Entity): string[] {
   if (e.kind === 'worker') {
     const k = e as Worker, out: string[] = [];
     if (k.mode === 'c') {
-      if (k.cpath.length) out.push('沿塔身爬梯／平台移動');
-      else if (e.taskId) out.push(`塔吊作業：${doing(w, e)}`);
+      if (k.cpath.length) out.push(tr('沿塔身爬梯／平台移動'));
+      else if (e.taskId) out.push(tr('塔吊作業：{0}', doing(w, e)));
       return out;
     }
     let b = k.mode === 'b' ? k.bId : '';
     for (const st of k.steps) {
       if (out.length >= 3) break;
-      if (st.k === 'g') out.push(b ? '走到出入口' : '地面步行');
-      else if (st.k === 'b') out.push('樓層內走到工作點');
-      else if (st.k === 'enter') { b = st.b; out.push(`進入 ${st.b} 棟`); }
-      else if (st.k === 'exit') { out.push('走出建物'); b = ''; }
-      else if (st.k === 'v') out.push(`${w.bmap[st.b]?.def.access.kind === 'hoist' ? '搭施工電梯' : '走樓梯'}到 ${w.construction.levelName(w.bmap[st.b], st.to)}`);
+      if (st.k === 'g') out.push(b ? tr('走到出入口') : tr('地面步行'));
+      else if (st.k === 'b') out.push(tr('樓層內走到工作點'));
+      else if (st.k === 'enter') { b = st.b; out.push(tr('進入 {0} 棟', st.b)); }
+      else if (st.k === 'exit') { out.push(tr('走出建物')); b = ''; }
+      else if (st.k === 'v') out.push(tr('{0}到 {1}', w.bmap[st.b]?.def.access.kind === 'hoist' ? tr('搭施工電梯') : tr('走樓梯'), display(w.construction.levelName(w.bmap[st.b], st.to))));
     }
-    if (!out.length && e.taskId) out.push(`在工作點：${doing(w, e)}`);
+    if (!out.length && e.taskId) out.push(tr('在工作點：{0}', doing(w, e)));
     return out;
   }
   const pv = pathOf(w, e);
   if (pv && pv.legs.length) {
     const out = pv.marks.filter((m) => m.kind !== 'end' && m.text).slice(0, 3).map((m) => m.text);
     const end = pv.marks.find((m) => m.kind === 'end');
-    out.push(end?.text ? `目的地：${end.text}` : '前往目的地');
+    out.push(end?.text ? tr('目的地：{0}', end.text) : tr('前往目的地'));
     return out;
   }
   const v = e as Vehicle;
-  if (v.zoneId) return [`停在 ${zoneById.get(v.zoneId)?.label ?? v.zoneId}`];
+  if (v.zoneId) return [tr('停在 {0}', display(zoneById.get(v.zoneId)?.label ?? v.zoneId))];
   return [];
 }
 
@@ -183,12 +184,12 @@ export interface WpWhy { deps: WP[]; block: string; minIn: number; cureIn: numbe
 export function wpWhy(w: World, wp: WP): WpWhy {
   const deps = wp.deps.map((d) => w.wps[d]).filter((d) => d && d.state !== 'done');
   const cure = WPS[wp.kind].cat === 'cure' && wp.state === 'active' ? Math.max(0, wp.cureEnd - w.gm) : 0;
-  return { deps, block: wp.block ? WAIT_LABEL[wp.block] ?? wp.block : '', minIn: Math.max(0, wp.minT - w.gm), cureIn: cure };
+  return { deps, block: wp.block ? display(WAIT_LABEL[wp.block] ?? wp.block) : '', minIn: Math.max(0, wp.minT - w.gm), cureIn: cure };
 }
 /** Readable name of a work package: "柱模組立 6F 2區". */
 export function wpName(w: World, wp: WP): string {
   const b = w.bmap[wp.b], spec = WPS[wp.kind];
-  return `${spec.label} ${w.construction.levelName(b, spec.stand(wp.lv, b.base, b.top))}${b.def.zones > 1 ? ` ${wp.zn + 1}區` : ''}`;
+  return `${display(spec.label)} ${display(w.construction.levelName(b, spec.stand(wp.lv, b.base, b.top)))}${b.def.zones > 1 ? ` ${tr('{0}區', wp.zn + 1)}` : ''}`;
 }
 /** A building's work packages under way or ready, and the ones that can start next. */
 export function wpsOf(w: World, b: Building) {
