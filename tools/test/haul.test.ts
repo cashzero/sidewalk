@@ -337,3 +337,58 @@ test('pit C: trucks turn off the road into the holding bay at their turning radi
   assert.ok(w.stats.n('holdRail') >= 3, `ways into the holding bay planned: ${w.stats.n('holdRail')}`);
   assert.deepEqual(tight.slice(0, 8), [], 'a truck turned sharper than it steers between the road and the holding bay');
 });
+
+test('pit C: when the excavator works beside the ramp or deep in the SE corner, trucks still back down the ramp and leave nose first', () => {
+  const RAMP_DOWN = { x0: 26, z0: 18.6, x1: 41, z1: 24 };
+  const RAMP_SLOPE = { x0: 28, z0: 18.6, x1: 41, z1: 24 };
+  const runCase = (label: string, predigFrac: number, excX: number, excZ: number, expectLined: boolean) => {
+    const w = newGame();
+    const pit = w.earth.pits.C;
+    pit.predig(w, predigFrac);
+    w.step();
+    const exc = w.list.find((e) => e.kind === 'excavator')! as Vehicle & { phase: string };
+    exc.x = excX; exc.z = excZ; exc.y = w.groundY(excX, excZ);
+    exc.zoneId = pit.zone; exc.arrived = true; exc.route = []; exc.phase = 'select';
+    delete pit.spots[exc.id];
+    // clear trucks out of pit C and bring one fresh truck from park1
+    for (const t of trucks(w) as (Vehicle & { phase: string; loaded: boolean })[]) {
+      if (inside(PIT_C_AREA, t.x, t.z)) { t.placeInZone('park1'); t.phase = ''; t.loaded = false; }
+    }
+    for (const k of ['ramp:C', 'z:pitC', 'slot:' + exc.id]) { const l = w.locks.m[k]; if (l) { l.holders = []; l.queue = []; } }
+    pit.loading[exc.id] = 0;
+
+    let noseDown = 0, loadedBack = 0, rampSpin = 0, completed = 0;
+    const prev = new Map<number, { x: number; z: number; yaw: number; phase: string; run: number }>();
+    for (let i = 0; i < 4800 * 2.5 && completed < 1; i++) {
+      w.step();
+      if (i % 2) continue;
+      for (const t of trucks(w) as (Vehicle & { phase: string; loaded: boolean })[]) {
+        const p = prev.get(t.id);
+        if (!p) { prev.set(t.id, { x: t.x, z: t.z, yaw: t.yaw, phase: t.phase, run: 0 }); continue; }
+        const d = Math.hypot(t.x - p.x, t.z - p.z);
+        const dy = Math.atan2(Math.sin(t.yaw - p.yaw), Math.cos(t.yaw - p.yaw));
+        if (t.phase === 'toLoad' && t.moveDir > 0 && inside(RAMP_DOWN, t.x, t.z) && Math.cos(t.yaw + Math.PI / 2) > 0.5) noseDown += d;
+        if (t.phase === 'toDump' && t.loaded && inside(PIT_C_AREA, t.x, t.z) && t.moveDir < 0) loadedBack += d;
+        if (t.phase === 'toDump' && inside(RAMP_SLOPE, t.x, t.z)) {
+          p.run = Math.sign(dy) === Math.sign(p.run) ? p.run + dy : dy;
+          rampSpin = Math.max(rampSpin, Math.abs(p.run) * 57.3);
+        } else p.run = 0;
+        if (p.phase === 'toDump' && t.phase === 'toDump' && p.x <= 44 && t.x > 44 && t.loaded) completed++;
+        p.x = t.x; p.z = t.z; p.yaw = t.yaw; p.phase = t.phase;
+      }
+    }
+    const sp = pit.spots[exc.id];
+    assert.ok(sp, `${label}: excavator chose a loading spot`);
+    assert.equal(!!sp.down, true, `${label}: spot marked down so trucks back down the ramp (${JSON.stringify(sp)})`);
+    if (expectLined) {
+      assert.equal(!!sp.lined, true, `${label}: ramp spot is lined up (${JSON.stringify(sp)})`);
+      assert.ok(Math.abs(Math.atan2(Math.sin(sp.yaw - Math.PI / 2), Math.cos(sp.yaw - Math.PI / 2))) < 0.1, `${label}: ramp spot faces east up the ramp`);
+    }
+    assert.ok(completed >= 1, `${label}: at least one truck completed a loading cycle`);
+    assert.ok(noseDown < 1, `${label}: drove nose-first down the ramp (${noseDown.toFixed(1)} m)`);
+    assert.ok(loadedBack < 0.5, `${label}: reversed while loaded in pit C (${loadedBack.toFixed(1)} m)`);
+    assert.ok(rampSpin < 90, `${label}: U-turned on the ramp (${rampSpin.toFixed(0)}°)`);
+  };
+  runCase('beside ramp (72% dug)', 0.72, 32.1, 13.8, true);
+  runCase('SE corner (85% dug)', 0.85, 35.3, 12.6, false);
+});

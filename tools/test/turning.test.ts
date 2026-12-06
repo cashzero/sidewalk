@@ -70,6 +70,29 @@ test('gate: trucks turn in off the street and out onto it at their turning radiu
   assert.deepEqual(forced.slice(0, 5), [], 'a vehicle forced its way through another in the gateway');
 });
 
+test('gate: a truck turning in off the far lane stays in its lane until near the gate instead of cutting across the oncoming lane', () => {
+  const w = newGame();
+  const g = GATE_TILES[0], gx = tileCx(g.i), zc = -54;
+  // clear other street traffic and gate locks so the probe truck turns in unobstructed
+  for (const e of w.list) if (e.kind === 'car') e.x = 400;
+  for (const k of [`gate:${g.i},${g.j}`, `gate:${g.i},${g.j}:turn`]) { const l = w.locks.m[k]; if (l) { l.holders = []; l.queue = []; } }
+  const truck = vehicles(w, ['dumpTruck'])[0] as Vehicle & { spawnAt(w: World, port: string): void; drive(w: World, dt: number): boolean };
+  truck.spawnAt(w, 'NE');
+  assert.ok(truck.plan(w, { zone: 'park1' }), 'planned way in from NE');
+  let crossX = NaN, prevZ = truck.z, prevX = truck.x;
+  for (let i = 0; i < 20 * 80 && Number.isNaN(crossX); i++) {
+    truck.drive(w, 0.05);
+    if (prevZ <= zc && truck.z > zc) {
+      const f = (zc - prevZ) / (truck.z - prevZ);
+      crossX = prevX + (truck.x - prevX) * f;
+    }
+    prevX = truck.x; prevZ = truck.z;
+  }
+  assert.ok(!Number.isNaN(crossX), `truck crossed street centre line into the gate (ended at ${truck.x.toFixed(1)}, ${truck.z.toFixed(1)}, wait=${truck.wait})`);
+  // (before tangentFirst it swung diagonally across the oncoming lane 6.9 m short of the gate axis)
+  assert.ok(Math.abs(crossX - gx) <= 2.5, `crossed street centre at x=${crossX.toFixed(1)} (${(crossX - gx).toFixed(1)} m from gate axis x=${gx})`);
+});
+
 test('gate: a truck waiting on the street to turn in is not held back by the car queued behind it, only by one ahead of it or still coming on', () => {
   const w = newGame();
   const g = GATE_TILES[0], r = gatewayRect(g)!, key = `gate:${g.i},${g.j}:turn`;

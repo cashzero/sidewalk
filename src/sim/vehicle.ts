@@ -285,10 +285,11 @@ const sameGoal = (a: number[] | undefined, b: number[]) => !!a && a.length === b
 export type Dest = { zone: string; target?: { x: number; z: number; yaw?: number; rev?: boolean; down?: boolean }; wait?: string[] } | { port: string };
 
 /** How Vehicle.poseLeg plans: arriving backing (`lastRev` true), forwards (false) or either; `fwd`: forwards all the
- *  way, never backing (a truck with a load on); `direct`: only in one go from where it starts; `quick`: so, and only
- *  in one of the shapes worked out at once, not searched for (a cheap first try); `ahead`: before the way is clear
- *  (vehicles about not looked at; Chunk.ahead). */
-export interface PoseLegOpts { lastRev?: boolean; fwd?: boolean; direct?: boolean; quick?: boolean; ahead?: boolean; bays?: string[] }
+ *  way, never backing (a truck with a load on); `rev`: backing all the way, never turning round (a truck backing down
+ *  a pit's ramp); `direct`: only in one go from where it starts; `quick`: so, and only in one of the shapes worked out
+ *  at once, not searched for (a cheap first try); `ahead`: before the way is clear (vehicles about not looked at;
+ *  Chunk.ahead). */
+export interface PoseLegOpts { lastRev?: boolean; fwd?: boolean; rev?: boolean; direct?: boolean; quick?: boolean; ahead?: boolean; bays?: string[] }
 
 /** Speed limits (m/s): city streets, site roads, off-road legs (a zone's way in or out, a site machine's way across the
  *  site: driving at it forward is what `merging` recognises as coming off the site onto a road), reversing. */
@@ -936,9 +937,12 @@ export class Vehicle extends Entity {
             // (to a pose: lined up on the way, if it plans its poses here)
             const tg = dest.target;
             // (round the vehicles about now: it sets off at once, its locks taken here)
-            const legs = tg.yaw !== undefined && this.posesIn(w, z.id) ? this.poseLeg(w, { x: this.x, z: this.z, yaw: this.yaw }, { x: tg.x, z: tg.z, yaw: tg.yaw }, { lastRev: tg.rev }) : null;
+            // (a `down` target — backed onto down a pit's ramp — backing on from here if it can: not turning round on the
+            // ramp, 2026-12-05)
+            const here = { x: this.x, z: this.z, yaw: this.yaw }, to = { x: tg.x, z: tg.z, yaw: tg.yaw ?? 0 };
+            const legs = tg.yaw !== undefined && this.posesIn(w, z.id) ? (tg.down ? this.poseLeg(w, here, to, { rev: true }) : null) ?? this.poseLeg(w, here, to, { lastRev: tg.rev }) : null;
             if (legs) rb.addRail(legs);
-            else if (!this.innerLeg(w, rb, tg.x, tg.z)) return false;
+            else if (!this.innerLeg(w, rb, tg.x, tg.z, !!tg.down)) return false;
             if (lane) rb.event({ rel: lane });
           }
           this.commit(w, rb, dest);
@@ -1070,6 +1074,7 @@ export class Vehicle extends Entity {
     // cut, or on the undug side of a shallow pit, instead of driving into a hole first)
     let last = bestE.pts.length - 1;
     let poseLegs: Chunk[] | null = null;
+    let backFloor = false;
     if (dest.target && z.inner && rf >= 999) {
       const tg = dest.target, cls = this.tracked ? 2 : this.navCls;
       // (never short of the hold point: the lane locks are taken there)
@@ -1084,7 +1089,43 @@ export class Vehicle extends Entity {
       // which it gets to it lined up in one go (backing in, if it is to: turning round on the floor of a pit with room
       // for it), facing along the way in there; or (`down`: a pit too tight to turn round in) from the holding bay,
       // the way searched for: turning round above, and backing all the way down
-      if (tg.yaw !== undefined && this.posesIn(w, z.id)) {
+      if (tg.yaw !== undefined && this.posesIn(w, z.id) && tg.down && k0 > 0) {
+        // `down` (a pit's one-lane ramp): turned round above it and backed all the way down, never down it nose first
+        // to turn round on the ramp or the floor (it did, a loading spot on the ramp facing down it: down nose first,
+        // loaded, round 190° on the ramp, 2026-12-05) — from the holding bay onto the first point of the way in past
+        // it it gets onto backing, facing back up the way in (on and round up there, then back onto it), and from
+        // there backing all the way onto the target
+        const h = bestE.pts[k0], hq = bestE.pts[k0 - 1], hold = { x: h.x, z: h.z, yaw: Math.atan2(h.x - hq.x, h.z - hq.z) };
+        for (let k = k0 + 1; k < bestE.pts.length && !found; k++) {
+          const p = bestE.pts[k], q = bestE.pts[k - 1];
+          if (p.x === q.x && p.z === q.z) continue;
+          if (av && !clearTo(k)) break;
+          const top = { x: p.x, z: p.z, yaw: Math.atan2(q.x - p.x, q.z - p.z) };
+          const round = this.poseLeg(w, hold, top, { lastRev: true, ahead: true });
+          const back = round && this.poseLeg(w, top, { x: tg.x, z: tg.z, yaw: tg.yaw }, { rev: true, ahead: true });
+          if (round && back) { poseLegs = [...round, ...back]; last = k0; found = true; w.stats.count('backedDown'); }
+        }
+      }
+      if (!found && tg.down && k0 > 0 && bestE.pts.length > k0 + 2 && this.posesIn(w, z.id)) {
+        // spot deep on the pit floor behind the ramp cliff where no 0-cusp reverse curve reaches it directly: still
+        // turn round above the ramp and back all the way down to the ramp bottom, then back across the floor to it
+        // (nose stays aimed toward the ramp exit, so loaded it pulls out forwards)
+        const h = bestE.pts[k0], hq = bestE.pts[k0 - 1], hold = { x: h.x, z: h.z, yaw: Math.atan2(h.x - hq.x, h.z - hq.z) };
+        const b = bestE.pts[bestE.pts.length - 1], bq = bestE.pts[bestE.pts.length - 2];
+        const bot = { x: b.x, z: b.z, yaw: Math.atan2(bq.x - b.x, bq.z - b.z) };
+        if (w.nav.find(bot.x, bot.z, tg.x, tg.z, cls, 4000)) {
+          for (let k = k0 + 1; k < bestE.pts.length - 1 && !found; k++) {
+            const p = bestE.pts[k], q = bestE.pts[k - 1];
+            if (p.x === q.x && p.z === q.z) continue;
+            if (av && !clearTo(k)) break;
+            const top = { x: p.x, z: p.z, yaw: Math.atan2(q.x - p.x, q.z - p.z) };
+            const round = this.poseLeg(w, hold, top, { lastRev: true, ahead: true });
+            const down = round && this.poseLeg(w, top, bot, { rev: true, ahead: true });
+            if (round && down) { poseLegs = [...round, ...down]; last = k0; found = true; backFloor = true; w.stats.count('backedDown'); }
+          }
+        }
+      }
+      if (!found && tg.yaw !== undefined && this.posesIn(w, z.id)) {
         const tries = order.slice(0, POSE_FROM).map((o) => ({ k: o.k, quick: true }));
         if (tg.down) tries.push({ k: k0, quick: false });
         else if (this.poseSearch() && order.length) tries.push({ k: order[0].k, quick: false });
@@ -1138,7 +1179,8 @@ export class Vehicle extends Entity {
     // in its bay: the next one may come into the holding bay
     if (hb && !poseLegs) rb.event({ rel: hb });
     if (poseLegs) { rb.addRail(poseLegs); if (hb) rb.event({ rel: hb }); }
-    else if (dest.target && z.inner) {
+    if (backFloor && dest.target) this.innerLeg(w, rb, dest.target.x, dest.target.z, true);
+    else if (!poseLegs && dest.target && z.inner) {
       // unreachable targets end at the zone anchor (safe) instead of a straight line through obstacles
       this.innerLeg(w, rb, dest.target.x, dest.target.z);
     }
@@ -1187,7 +1229,7 @@ export class Vehicle extends Entity {
     // (one of the shapes worked out at once only, not searched for: pushed a little off its way it gets back onto it
     // so; a vehicle standing across it is not got round by searching — it waits for it on the way it has — and a
     // search, failing, cost a step a third of a second)
-    const legs = this.poseLeg(w, { x: this.x, z: this.z, yaw: this.yaw }, { x: g[0], z: g[1], yaw: g[2] }, { lastRev: g[3] < 0 ? undefined : g[3] > 0, fwd: g[4] === 1, quick: true });
+    const legs = this.poseLeg(w, { x: this.x, z: this.z, yaw: this.yaw }, { x: g[0], z: g[1], yaw: g[2] }, { lastRev: g[3] < 0 ? undefined : g[3] > 0, fwd: g[4] === 1, rev: g[4] === 2, quick: true });
     if (!legs || !legs.length) return false;
     const first = legs[0], last = legs[legs.length - 1];
     for (let k = this.ci; k <= j; k++) for (const ev of this.route[k].ev) {
@@ -1234,13 +1276,13 @@ export class Vehicle extends Entity {
     if (!this.poseR()) return null;
     // (a manoeuvre planned ahead looks past the vehicles about: Chunk.ahead)
     const rig = o.bays ? offBays(this.poseRig(w, !!o.ahead), this, o.bays) : this.poseRig(w, !!o.ahead);
-    const pl = planPose(w, from, [to], rig, { ...(o.fwd ? { lastRev: false, firstRev: false, maxCusps: 0 } : { lastRev: o.lastRev }), direct: o.direct, quick: o.quick });
+    const pl = planPose(w, from, [to], rig, { ...(o.fwd ? { lastRev: false, firstRev: false, maxCusps: 0 } : o.rev ? { lastRev: true, firstRev: true, maxCusps: 0 } : { lastRev: o.lastRev }), direct: o.direct, quick: o.quick });
     if (!pl || !pl.exact) {
       // (a cheap first try failing is no miss: Vehicle.plan tries on)
       if (!o.quick) w.stats.count(this.kind === 'dumpTruck' ? 'truckPoseMiss' : 'poseMiss');
       return null;
     }
-    const goal = [to.x, to.z, to.yaw, o.lastRev === undefined ? -1 : o.lastRev ? 1 : 0, o.fwd ? 1 : 0];
+    const goal = [to.x, to.z, to.yaw, o.rev ? 1 : o.lastRev === undefined ? -1 : o.lastRev ? 1 : 0, o.fwd ? 1 : o.rev ? 2 : 0];
     for (const c of pl.legs) if (c.yaw) c.goal = goal;
     const first = pl.legs.find((c) => c.yaw);
     if (o.ahead && first) first.ahead = true;
@@ -1250,12 +1292,12 @@ export class Vehicle extends Entity {
    *  a person standing about): re-route round it (or give up the trip), returning true if it did. By default it
    *  waits, and pushes through as a last resort (see drive). */
   protected blockedBy(_w: World, _b: Entity): boolean { return false; }
-  private innerLeg(w: World, rb: RouteBuilder, tx: number, tz: number): boolean {
+  private innerLeg(w: World, rb: RouteBuilder, tx: number, tz: number, rev = false): boolean {
     const cls = this.tracked ? 2 : this.navCls;
     const av = this.legAvoid(w);
     const path = (av && w.nav.find(rb.lastX, rb.lastZ, tx, tz, cls, 14000, av)) || w.nav.find(rb.lastX, rb.lastZ, tx, tz, cls);
     if (!path) return false;
-    for (const p of path) rb.add(p.x, p.z, false, V_FREE);
+    for (const p of path) rb.add(p.x, p.z, rev, rev ? V_REV : V_FREE);
     return true;
   }
 
@@ -1299,7 +1341,10 @@ export class Vehicle extends Entity {
     const A = at(k0), W = wait > k0 ? at(wait) : A, L = Math.hypot(W.x - A.x, W.z - A.z);
     // (that way in a straight line along its lane, if it is one)
     const straight = L > 0.5 && Math.abs(angleDiff(A.yaw, W.yaw)) < 0.01 && Math.abs((W.x - A.x) * Math.cos(A.yaw) - (W.z - A.z) * Math.sin(A.yaw)) < 0.05;
-    const legs = turnLeg(w, straight ? W : A, at(k1), streetRig(w, this, onStreet));
+    // (in its lane as long as it can and one curve from there, at its turning radius, as at a junction: not the
+    // shortest way, swinging off its lane early and across the street on the slant to the gate — cutting the corner,
+    // across the oncoming lane 7 m short of the gate's axis, 2026-12-05)
+    const legs = turnLeg(w, straight ? W : A, at(k1), streetRig(w, this, onStreet), true);
     if (!legs) { w.stats.count('gateTurnMiss'); return null; }
     if (straight) legs.unshift({ p: [A.x, A.z, W.x, W.z], yaw: [A.yaw, A.yaw], rev: false, vmax: legs[0].vmax, ev: [], len: L, san: true });
     return { k0, k1, legs, wait: straight ? L : -1 };

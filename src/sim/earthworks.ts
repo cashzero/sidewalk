@@ -9,6 +9,7 @@ import type { Task } from './tasks.ts';
 import type { Rect } from '../core/math.ts';
 import { F } from './building.ts';
 import { LAG, quantizeLagDepth } from './lagging.ts';
+import { excavatorDumpReach } from './earthmoverGeometry.ts';
 
 /** Thinnest part of the stockpile still worth a bucket (m): a film thinner than this stays on the ground. */
 export const SCOOP_MIN_H = 0.12;
@@ -104,6 +105,9 @@ const SPOT_AXIS = 3.05, SPOT_CLEAR = 3.0;
 const SPOT_LEN = 4.3;
 /** How far past the holding point a truck waiting there reaches (m: its nose, stopped some 0.6 m short of it). */
 const HOLD_NOSE = 3.0;
+/** What a truck's way onto a loading spot and off it costs (Pit.truckSpot): null where it has none; `down`: backed all
+ *  the way down to it. */
+type SpotCost = (s: { x: number; z: number; yaw: number }) => { cost: number; down: boolean } | null;
 /** How many of the loading spots a truck fits on Pit.truckSpot weighs by a truck's way onto and off each. */
 const SPOT_TRIES = 32;
 function segDist(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
@@ -430,6 +434,13 @@ export class Pit {
     for (const en of zoneById.get(this.zone)?.entries ?? []) if (en.hold !== undefined) return en.pts[en.hold];
     return this.shallow ? this.anchor : this.entry;
   }
+  /** Is a loading spot still within the excavator's dumping reach from (ex, ez)? */
+  spotInReach(w: World, ex: number, ez: number, s: { x: number; z: number; yaw: number; lined?: boolean }): boolean {
+    if (!s.lined) return Math.hypot(s.x - ex, s.z - ez) <= 7.5;
+    const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
+    const bd = Math.hypot(s.x - fx * 1.6 - ex, s.z - fz * 1.6 - ez);
+    return bd >= 3.4 && bd <= excavatorDumpReach(w.groundY(ex, ez), w.groundY(s.x, s.z)) + 0.25;
+  }
   /** A loading spot stays usable only while the ground under the whole truck is open (and finished). */
   spotValid(w: World, s: { x: number; z: number; yaw: number }): boolean {
     const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
@@ -446,7 +457,7 @@ export class Pit {
    * first), a truck standing on it the way the spot faces; without, or with none it gets onto lined up, the nearest
    * it gets to at all from where its trucks come in (truckFrom: it then stands the way it drove in).
    */
-  truckSpot(w: World, ex: number, ez: number, way?: { fits: (s: { x: number; z: number; yaw: number }) => boolean; cost: (s: { x: number; z: number; yaw: number }) => { cost: number; down: boolean } | null }): { x: number; z: number; yaw: number; lined?: boolean; down?: boolean } | null {
+  truckSpot(w: World, ex: number, ez: number, way?: { fits: (s: { x: number; z: number; yaw: number }) => boolean; cost: SpotCost; relaxed?: SpotCost }): { x: number; z: number; yaw: number; lined?: boolean; down?: boolean } | null {
     const preHold: { x: number; z: number }[] = [];
     // the way in up to the holding bay, and on past it as far as the nose of a truck waiting there: a truck loading
     // must stand clear of both with all of its body, or the next one cannot get to the bay (docs/TRAFFIC.md P5)
@@ -477,44 +488,68 @@ export class Pit {
       return true;
     };
     const cands: { x: number; z: number; yaw: number; d: number; clear: boolean; clearYaw: boolean }[] = [];
-    for (const R of [4.8, 5.6, 6.4]) for (let a = 0; a < 16; a++) {
+    const excY = w.groundY(ex, ez);
+    const pushCand = (x: number, z: number, yaw: number, clear: boolean, nearApproach: boolean) => {
+      const fx = Math.sin(yaw), fz = Math.cos(yaw);
+      const bedX = x - fx * 1.6, bedZ = z - fz * 1.6;
+      const bd = Math.hypot(bedX - ex, bedZ - ez);
+      if (bd < 3.6 || bd > excavatorDumpReach(excY, w.groundY(x, z))) return;
+      for (const s of [-3.6, 0, 3.4]) if (!w.nav.passable(x + fx * s, z + fz * s, 1) || (!this.shallow && !this.onDesign(w, x + fx * s, z + fz * s, 0.3))) return;
+      // prefer spots whose nose points back toward the way in (easy exit) and that are close to it
+      const toA = Math.atan2(this.entry.x - x, this.entry.z - z);
+      const align = Math.abs(Math.atan2(Math.sin(toA - yaw), Math.cos(toA - yaw)));
+      const d = Math.hypot(x - this.entry.x, z - this.entry.z) * 0.5 + align * 3 + (nearApproach ? 25 : 0);
+      cands.push({ x, z, yaw, d, clear, clearYaw: !!way && clearOfWayIn(x, z, yaw) });
+    };
+    // deep pit with a ramp: sample right along the exit/ramp centre line (facing up the ramp), so when the excavator
+    // works beside the ramp a truck backs straight down the ramp and pulls straight out forwards — a coarse polar grid
+    // around the excavator missed the narrow ramp strip (2026-12-05)
+    if (!this.shallow) {
+      const out = zoneById.get(this.zone)?.exits[0]?.pts;
+      if (out) for (let k = 0; k + 1 < out.length; k++) {
+        const p = out[k], q = out[k + 1], len = Math.hypot(q.x - p.x, q.z - p.z);
+        if (len < 0.5) continue;
+        const yaw = Math.atan2(q.x - p.x, q.z - p.z);
+        const steps = Math.max(1, Math.round(len / 1.5));
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps, x = p.x + (q.x - p.x) * t, z = p.z + (q.z - p.z) * t;
+          if (Math.hypot(x - ex, z - ez) > 9.5 || !this.onDesign(w, x, z, 0.3)) continue;
+          const nearApproach = preHold.some((h) => Math.hypot(x - h.x, z - h.z) < 4.5);
+          pushCand(x, z, yaw, clearOfWayIn(x, z), nearApproach);
+        }
+      }
+    }
+    for (const R of [4.8, 5.6, 6.4, 7.2]) for (let a = 0; a < 16; a++) {
       const ang = (a / 16) * Math.PI * 2;
       const x = ex + Math.sin(ang) * R, z = ez + Math.cos(ang) * R;
       if (!this.shallow && !this.onDesign(w, x, z, 0.3)) continue;
       // penalise spots lying on the approach before the holding bay (avoid folding back past hold)
       const nearApproach = preHold.some((p) => Math.hypot(x - p.x, z - p.z) < 4.5);
       const clear = clearOfWayIn(x, z);
-      for (let o = 0; o < 8; o++) {
-        const yaw = (o / 8) * Math.PI * 2;
-        const fx = Math.sin(yaw), fz = Math.cos(yaw);
-        const bedX = x - fx * 1.6, bedZ = z - fz * 1.6;
-        const bd = Math.hypot(bedX - ex, bedZ - ez);
-        if (bd > 6.8 || bd < 3.6) continue;
-        let ok = true;
-        for (const s of [-3.6, 0, 3.4]) if (!w.nav.passable(x + fx * s, z + fz * s, 1) || (!this.shallow && !this.onDesign(w, x + fx * s, z + fz * s, 0.3))) { ok = false; break; }
-        if (!ok) continue;
-        // prefer spots whose nose points back toward the way in (easy exit) and that are close to it
-        const toA = Math.atan2(this.entry.x - x, this.entry.z - z);
-        const align = Math.abs(Math.atan2(Math.sin(toA - yaw), Math.cos(toA - yaw)));
-        const d = Math.hypot(x - this.entry.x, z - this.entry.z) * 0.5 + align * 3 + (nearApproach ? 25 : 0);
-        cands.push({ x, z, yaw, d, clear, clearYaw: !!way && clearOfWayIn(x, z, yaw) });
-      }
+      for (let o = 0; o < 8; o++) pushCand(x, z, (o / 8) * Math.PI * 2, clear, nearApproach);
     }
     if (way) {
       // lined up: of the first it fits on, the one a truck's way onto and off costs least (clear of the way in first)
       const fit = cands.filter((c) => way.fits(c)).sort((a, b) => a.d - b.d);
-      for (const list of [fit.filter((c) => c.clearYaw), fit.filter((c) => !c.clearYaw)]) {
+      // (a pit with a ramp: backed down it and off forwards, `cost`; only where no spot lets a truck, `relaxed` — turning
+      // round in the pit, truckSpotTurnRound)
+      for (const cost of way.relaxed ? [way.cost, way.relaxed] : [way.cost]) for (const list of [fit.filter((c) => c.clearYaw), fit.filter((c) => !c.clearYaw)]) {
         let best: (typeof cands)[number] | null = null, bc = Infinity, down = false;
-        for (const c of list.slice(0, SPOT_TRIES)) { const k = way.cost(c); if (k && k.cost < bc) { bc = k.cost; best = c; down = k.down; } }
-        if (best) return { x: best.x, z: best.z, yaw: best.yaw, lined: true, ...(down ? { down } : {}) };
+        for (const c of list.slice(0, SPOT_TRIES)) { const k = cost(c); if (k && k.cost < bc) { bc = k.cost; best = c; down = k.down; } }
+        if (best) {
+          if (cost !== way.cost) w.stats.count('truckSpotTurnRound');
+          return { x: best.x, z: best.z, yaw: best.yaw, lined: true, ...(down ? { down } : {}) };
+        }
       }
       w.stats.count('truckSpotNotLined');
     }
     cands.sort((a, b) => a.d - b.d);
     const from = this.truckFrom();
     // clear of the way in first; only where none is (the excavator digging right by it), the best of the rest
+    // (a deep pit with a ramp: still `down`, so trucks turn round above the ramp and back down it rather than driving
+    // down nose first and turning round on the ramp or floor)
     for (const list of [cands.filter((c) => c.clear), cands.filter((c) => !c.clear)]) for (const c of list.slice(0, 10)) {
-      if (w.nav.find(from.x, from.z, c.x, c.z, 1, 6000)) return { x: c.x, z: c.z, yaw: c.yaw };
+      if (w.nav.find(from.x, from.z, c.x, c.z, 1, 6000)) return { x: c.x, z: c.z, yaw: c.yaw, ...(!this.shallow ? { down: true } : {}) };
     }
     return null;
   }
@@ -867,10 +902,13 @@ export class Earthworks {
       const area = PLOT_D_ROUGH;
       if (stage === 'grade') {
         const md = w.terrain.meanDeviation(area.x0 + 1, area.z0 + 1, area.x1 - 1, area.z1 - 1, 0);
-        if (md < 0.1 || (this.gradePasses[b.id] ?? 0) >= 6) {
+        // (a pass under way: the bulldozer finishes it before the roller comes on — it had the roller on the plot while it
+        // still pushed its lanes, the two head on in a lane, 2026-12-05)
+        if (w.tasks.countBy((t) => t.type === 'grade' && t.b === b.id)) { /* the pass goes on */ }
+        else if (md < 0.1 || (this.gradePasses[b.id] ?? 0) >= 6) {
           this.prepStage[b.id] = 'compact';
           w.log(`${b.def.name} 整地完成，開始壓實`, 'info', { b: b.id });
-        } else if (!w.tasks.countBy((t) => t.type === 'grade' && t.b === b.id)) {
+        } else {
           this.gradePasses[b.id] = (this.gradePasses[b.id] ?? 0) + 1;
           w.tasks.add(w, { type: 'grade', prio: 3, kinds: ['bulldozer'], x: area.x0, z: area.z1, zone: b.id, b: b.id, label: `${b.id}棟整地`, d: { rect: area, target: 0, zone: 'plotD', spoil: spoilStrip(w, area, 'plotD') } });
         }

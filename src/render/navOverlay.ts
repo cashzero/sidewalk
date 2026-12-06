@@ -1,8 +1,8 @@
 // Display overlays (off by default, switched from the top bar):
 //  - passability grid: the 1 m ground-navigation cells for wheeled vehicles, tracked machines or people,
 //    coloured by why a cell can or cannot be used, over the 4 m road tiles;
-//  - site zones: each zone's ways in (green) and out (pink), holding and clear points, its footprint and how
-//    many of its places are taken;
+//  - site zones: each zone's footprint and how many of its places are taken; the ways in (green) and out (pink),
+//    holding and clear points of the zone under the pointer or selected (or of all, when asked for);
 //  - the waypoints still ahead of the selected vehicle or worker, with the locks it will take and give back.
 // Display only: reads the simulation and never changes it.
 import * as THREE from 'three';
@@ -325,6 +325,10 @@ export class NavOverlay {
   present = new Set<CellKind>();
   /** Zone to highlight (selected in the UI), '' none. */
   selZone = '';
+  /** Zone under the pointer, '' none: its ways in and out are drawn. */
+  hoverZone = '';
+  /** Draw every zone's ways in and out, not just the hovered or selected zone's (all 22 at once are a tangle). */
+  allRoutes = false;
   /** Whether zone names are drawn (only when zoomed in far enough to read them). */
   zoneTagsShown = false;
   private data = new Uint8Array(MW * MH * 4);
@@ -401,7 +405,7 @@ export class NavOverlay {
     // zones
     this.zoneT += dt;
     if (!this.zones) { this.zoneLines.begin(); this.zoneLines.end(); this.zoneTags.begin(); this.zoneTags.end(); }
-    else if (this.zoneT > 0.5 || Math.abs(mPerCss / this.zoneScale - 1) > 0.12 || this.drawnSel !== this.selZone) { this.drawZones(w, mPerCss); this.zoneT = 0; this.zoneScale = mPerCss; this.drawnSel = this.selZone; }
+    else if (this.zoneT > 0.5 || Math.abs(mPerCss / this.zoneScale - 1) > 0.12 || this.drawnSel !== this.routeKey()) { this.drawZones(w, mPerCss); this.zoneT = 0; this.zoneScale = mPerCss; this.drawnSel = this.routeKey(); }
     else this.zoneTags.rescale(mPerCss);
     // waypoints of the selected vehicle / worker
     this.pathLines.begin(); this.pathTags.begin();
@@ -421,6 +425,8 @@ export class NavOverlay {
     p.needsUpdate = true;
   }
 
+  private routeKey() { return `${this.selZone}|${this.hoverZone}|${this.allRoutes}`; }
+
   private drawZones(w: World, mPerCss: number) {
     const L = this.zoneLines, T = this.zoneTags, lw = Math.max(0.16, 3 * mPerCss), y = (x: number, z: number) => w.groundY(x, z) + 0.22;
     this.zoneTagsShown = mPerCss <= ZONE_TAG_M_PER_PX;
@@ -429,11 +435,13 @@ export class NavOverlay {
     for (const z of ZONES) {
       const held = w.locks.m['z:' + z.id]?.holders.length ?? 0;
       const lane = z.lane ? w.locks.m[z.lane]?.holders.length ?? 0 : 0;
-      for (const ex of z.exits) {
+      // ways in and out: the hovered or selected zone's only, unless all are asked for
+      const routes = this.allRoutes || z.id === this.selZone || z.id === this.hoverZone;
+      if (routes) for (const ex of z.exits) {
         L.line(poly(ex.pts), lw, EXIT, 0.85, Math.max(3, 40 * mPerCss));
         const c = ex.pts[ex.clear ?? ex.pts.length - 1]; L.dot(c.x, y(c.x, c.z), c.z, lw * 1.2, WHITE, 0.9, 8);
       }
-      for (const en of z.entries) {
+      if (routes) for (const en of z.entries) {
         L.line(poly(en.pts), lw, ENTRY, 0.85, Math.max(3, 40 * mPerCss));
         if (en.hold !== undefined) { const h = en.pts[en.hold]; L.dot(h.x, y(h.x, h.z), h.z, lw * 2.2, DARK, 0.6); L.dot(h.x, y(h.x, h.z), h.z, lw * 1.6, HOLD, 0.95); }
       }

@@ -6,7 +6,8 @@
 //   overlaps    — a person inside a vehicle's body (who moved into whom: a vehicle driving into someone, or someone
 //                 walking into a vehicle);
 //   idleInWay   — someone or something with nothing to do standing still on a road, in an area where machines are at
-//                 work, or in a vehicle's way while it waits for them, for over IDLE_S;
+//                 work, or in a vehicle's way while it waits for them, for over IDLE_S; a roller or bulldozer anywhere but
+//                 open ground (parkedInWay: on a bay or a way in, in a zone's area, by a pit or a building);
 //   waitOnRoad  — a vehicle waiting (for a lock, a stand, its next job, or nothing at all) with its body on a road for
 //                 over WAIT_S. Held up in traffic is the standoff check's business; the gate check (a couple of seconds
 //                 by design) is not waiting.
@@ -19,6 +20,7 @@ import { pathToFileURL } from 'node:url';
 import type { World } from '../../src/sim/world.ts';
 import type { Entity } from '../../src/sim/entity.ts';
 import { Vehicle } from '../../src/sim/vehicle.ts';
+import { parkedInWay } from '../../src/sim/agents/earthmovers.ts';
 import { greenfield, newGame, completeWP, STEPS_PER_HOUR } from './kit.ts';
 
 export const STANDOFF_S = 60, IDLE_S = 30, WAIT_S = 30, INWAY_S = 20;
@@ -117,7 +119,10 @@ export class TrafficWatch {
     const seen = new Set<number>();
     for (const e of idle) {
       const blocking = waitingFor.get(e.id);
-      const why = blocking ? `in ${blocking.name}'s way` : onRoad(w, e) ? 'on a road' : inArea(e) ? 'in a work area' : '';
+      // (a roller or bulldozer: on a bay, a way in, an area, by a pit — anywhere but open ground; the bulldozer's standby
+      // on the stockpile's ground is the stockpile's business)
+      const parked = (e.kind === 'roller' || (e.kind === 'bulldozer' && !(e.x > 52 && e.x < 64 && e.z > 7 && e.z < 44))) ? parkedInWay(w, e as Vehicle, e.x, e.z, 0, areas) : '';
+      const why = blocking ? `in ${blocking.name}'s way` : onRoad(w, e) ? 'on a road' : inArea(e) ? 'in a work area' : parked ? `parked in the way (${parked})` : '';
       if (!why) continue;
       seen.add(e.id);
       const s = this.idle.get(e.id);

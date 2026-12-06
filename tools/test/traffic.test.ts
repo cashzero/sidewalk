@@ -243,3 +243,23 @@ test('a lock just into the next stretch of its way is seen from the one before: 
   assert.ok(v.z <= 2 - 0.2, `stopped short of the lock's point (z 2): at z ${v.z.toFixed(2)}`);
   assert.equal(v.wait, 'queue');
 });
+
+test('an idle machine leaving a work area goes to ground clear of every area at work, not into the one next to it and back', () => {
+  const w = greenfield();
+  const dz = w.list.find((e) => e.kind === 'bulldozer') as Vehicle & { offroad(w: World, x: number, z: number): void };
+  // (two areas side by side: plot D being compacted and pit C's way in being dug from, where an idle bulldozer went
+  // to and fro between them 341 times in 36 h of the empty lot, 2026-12-05)
+  const areas = [{ x0: -17, z0: 17, x1: 8, z1: 37 }, { x0: 10, z0: 25, x1: 17, z1: 38 }];
+  w.earth.workAreas = () => areas;
+  // (nothing else on the move to ask it out of the way: the roller, parked in the plot too, taken off the site)
+  dz.available = () => false;
+  for (const v of w.list) if (v.kind === 'roller') v.removed = true;
+  Object.assign(dz, { x: 6.2, z: 31.4, yaw: Math.PI / 2, route: [], ci: 0, si: 0, arrived: true, speed: 0, taskId: 0 });
+  const trips: string[] = [];
+  const go = dz.offroad.bind(dz);
+  dz.offroad = (ww: World, x: number, z: number) => { trips.push(`(${x.toFixed(1)}, ${z.toFixed(1)})`); go(ww, x, z); };
+  for (let i = 0; i < 600 / SIM_DT; i++) w.step();
+  const inside = areas.filter((r) => dz.x >= r.x0 - dz.halfL && dz.x <= r.x1 + dz.halfL && dz.z >= r.z0 - dz.halfL && dz.z <= r.z1 + dz.halfL);
+  assert.equal(trips.length, 1, `set off once: ${trips.join(' ')}`);
+  assert.deepEqual(inside, [], `stands clear of both at (${dz.x.toFixed(1)}, ${dz.z.toFixed(1)})`);
+});

@@ -205,7 +205,18 @@ export class UI {
     const at = this.tool === 'select' && !this.hidden ? this.hoverAt : null;
     const s = this.r.hover(at ? at[0] : -1, at ? at[1] : -1);
     const e = s?.type === 'entity' ? this.w.ent(s.id) : undefined;
-    this.r.renderer.domElement.style.cursor = e ? 'pointer' : '';
+    // with the zones layer on, the zone under the pointer shows its ways in and out
+    const o = this.r.overlay, g = !e && at && o.zones ? this.r.groundPoint(at[0], at[1]) : null;
+    const zn = g ? zoneById.get(zoneAt(g.x, g.z) ?? '') : undefined;
+    o.hoverZone = zn?.id ?? '';
+    this.r.renderer.domElement.style.cursor = e || zn ? 'pointer' : '';
+    if (zn && at) {
+      const held = this.w.locks.m['z:' + zn.id]?.holders.length ?? 0;
+      this.tip.innerHTML = `<b>${esc(display(zn.label))}</b> ${held}/${zn.cap}`;
+      this.tip.style.display = 'block';
+      this.tip.style.left = `${at[0] + 16}px`; this.tip.style.top = `${at[1] + 14}px`;
+      return;
+    }
     if (!e || !at) { this.tip.style.display = 'none'; return; }
     const y = why(this.w, e);
     let h = `<b>${esc(display(e.name))}</b><br>${esc(doing(this.w, e))}`;
@@ -392,7 +403,8 @@ export class UI {
       case 'pop': this.pop = this.pop === v ? '' : (v as UI['pop']); break;
       case 'cut': r.cutLevel = Number(v) === r.cutLevel && t.closest('#card') ? 99 : Number(v); if (t.closest('#pop')) this.pop = ''; break;
       case 'grid': o.grid = Number(v) as GridMode; this.pop = ''; break;
-      case 'vzones': o.zones = !o.zones; break;
+      case 'vzones': o.zones = !o.zones; if (!o.zones) o.hoverZone = ''; break;
+      case 'allroutes': o.allRoutes = !o.allRoutes; break;
       case 'vpath': o.path = !o.path; break;
       case 'vmarks': r.markers.on = !r.markers.on; break;
       // camera
@@ -600,7 +612,7 @@ export class UI {
       const kinds = legendFor(o.grid).filter((k) => o.present.has(k));
       parts.push(`<div class="lg"><h5>${tr('可通行網格 · {0}', display(GRID_MODES[o.grid].label))}</h5><div class="lis">${kinds.map((k) => li(sw(CELL[k].rgba), display(CELL[k].label))).join('')}</div></div>`);
     }
-    if (o.zones) parts.push(`<div class="lg"><h5>${tr('區域')}</h5><div class="lis">${li(ln(0x34d399), tr('進場路徑'))}${li(ln(0xf472b6), tr('出場路徑'))}${li(dot('#facc15'), tr('等候位'))}${li(dot('#fff'), tr('交還通道處'))}${li(sw([248, 113, 113, 140]), tr('已佔用'))}</div>${o.zoneTagsShown ? '' : `<div class="tip">${tr('拉近顯示區域名稱；點區域看佔用與排隊')}</div>`}</div>`);
+    if (o.zones) parts.push(`<div class="lg"><h5>${tr('區域')}</h5><div class="lis">${li(ln(0x34d399), tr('進場路徑'))}${li(ln(0xf472b6), tr('出場路徑'))}${li(dot('#facc15'), tr('等候位'))}${li(dot('#fff'), tr('交還通道處'))}${li(sw([248, 113, 113, 140]), tr('已佔用'))}</div>${o.allRoutes ? '' : `<div class="tip">${tr('指向或點選區域顯示它的進出路徑')}</div>`}${o.zoneTagsShown ? '' : `<div class="tip">${tr('拉近顯示區域名稱；點區域看佔用與排隊')}</div>`}<div class="opt" data-act="allroutes" role="switch" aria-checked="${o.allRoutes}">${tr('顯示全部路徑')}<span class="switch ${o.allRoutes ? 'on' : ''}"></span></div></div>`);
     if (o.path) {
       const e = this.sel?.type === 'entity' ? this.w.ent(this.sel.id) : undefined;
       const pv = e ? pathOf(this.w, e) : null;

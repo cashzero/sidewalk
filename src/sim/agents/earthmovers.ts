@@ -10,7 +10,7 @@ import { BUCKET_VOL, TRUCK_SOIL_CAP, LOADER_BUCKET, LOT, SOIL_FEE } from '../con
 import { TW, SURF } from '../terrain.ts';
 import { DOZER_RIPPER, EXCAVATOR, excavatorArmTip, excavatorIk, excavatorLevelCurl, excavatorTooth, excavatorToothLink,
   vehicleGroundFrame } from '../earthmoverGeometry.ts';
-import { tileCx, tileCz, zoneById } from '../layout.ts';
+import { tileCx, tileCz, zoneById, ZONES, BUILDINGS, bRect } from '../layout.ts';
 import { LOADER_WAIT, LOADER_REACH, DRIVE_ON, SCRAPE_MAX, STOCK_FACE, takeStockFace, freeStockFace,
   PILE_BASE, PILE_MID, RAMP_TOP, BENCH_END, PUSH_HALF, REPOSE, pileEnvelope, type Pit } from '../earthworks.ts';
 
@@ -192,7 +192,7 @@ export class Excavator extends Vehicle {
         }
         if (this.wait === 'lagging') this.wait = '';
         const cur = pit.spots[this.id];
-        if (!cur || Math.hypot(cur.x - this.x, cur.z - this.z) > 7.5 || !pit.spotValid(w, cur)) {
+        if (!cur || !pit.spotInReach(w, this.x, this.z, cur) || !pit.spotValid(w, cur)) {
           const spot = pit.truckSpot(w, this.x, this.z, truckWay(w, pit, this));
           if (spot) pit.spots[this.id] = spot;
         } else this.reviewSpot(w, pit);
@@ -725,7 +725,7 @@ const TRUCK_BODY = { halfL: 4.3, halfW: 1.25, turnR: 7, rearExtent: () => 4.3 };
 
 /** A loading spot as a pose to back onto (Vehicle.plan, Dest): only one a truck gets onto and off lined up (Pit.spots
  *  `lined`); the plain way to the place of any other. And the key a truck knows it by (spotKey). */
-const spotTarget = (s: { x: number; z: number; yaw: number; lined?: boolean; down?: boolean }) => (s.lined ? { x: s.x, z: s.z, yaw: s.yaw, rev: true, down: s.down } : { x: s.x, z: s.z });
+const spotTarget = (s: { x: number; z: number; yaw: number; lined?: boolean; down?: boolean }) => (s.lined ? { x: s.x, z: s.z, yaw: s.yaw, rev: true, down: s.down } : { x: s.x, z: s.z, ...(s.down ? { down: true } : {}) });
 const spotKeyOf = (s: { x: number; z: number; yaw: number }) => `${s.x.toFixed(1)},${s.z.toFixed(1)},${s.yaw.toFixed(2)}`;
 
 /**
@@ -763,10 +763,14 @@ function truckRig(w: World, v: Vehicle, exc: Vehicle | undefined, ahead: boolean
  * (LOADED_TURN: a spot it drives off forwards is the better one). Null if it cannot do both: Pit.truckSpot then
  * weighs another.
  */
-function truckSpotCost(pit: { zone: string }, f: (p: Pose) => boolean, fOut: (p: Pose) => boolean, s: Pose): { cost: number; down: boolean } | null {
+function truckSpotCost(pit: { zone: string; shallow: boolean }, f: (p: Pose) => boolean, fOut: (p: Pose) => boolean, s: Pose, relaxed = false): { cost: number; down: boolean } | null {
   const z = zoneById.get(pit.zone);
   if (!z || !z.exits.length || z.exits[0].pts.length < 2) return null;
   if (!f(s)) return null;
+  // a pit with a ramp (one lane): backed all the way down it and driven off forwards, only — not down nose first and
+  // round on the ramp or the floor, nor round with its load on (a spot on the ramp facing down it was the cheapest
+  // that way: down nose first, loaded, round 190° on the ramp, 2026-12-05); `relaxed`: where no spot lets it
+  const strict = !pit.shallow && !relaxed;
   const turn = new Map<string, Pose & { d: number }>(), down = new Map<string, Pose & { d: number }>();
   for (const en of z.entries) for (let k = Math.max(1, en.hold ?? 1); k < en.pts.length; k++) {
     const p = en.pts[k], q = en.pts[k - 1], d = Math.hypot(p.x - s.x, p.z - s.z);
@@ -775,7 +779,7 @@ function truckSpotCost(pit: { zone: string }, f: (p: Pose) => boolean, fOut: (p:
     if (k > (en.hold ?? 0)) down.set(`${p.x},${p.z}`, { x: p.x, z: p.z, yaw: Math.atan2(q.x - p.x, q.z - p.z), d });
   }
   let cin: number | null = null, isDown = false;
-  for (const a of [...turn.values()].sort((p, q) => p.d - q.d).slice(0, 3)) {
+  if (!strict) for (const a of [...turn.values()].sort((p, q) => p.d - q.d).slice(0, 3)) {
     const m = maneuver(a, s, TRUCK_BODY.turnR, f, { lastRev: true, maxCusps: 3, maxLen: a.d * 2.5 + 25 });
     if (m) { cin = m.cost; break; }
   }
@@ -785,7 +789,7 @@ function truckSpotCost(pit: { zone: string }, f: (p: Pose) => boolean, fOut: (p:
   }
   if (cin === null) return null;
   const out = z.exits[0].pts;
-  for (const fwd of [true, false]) for (let k = 0; k < Math.min(out.length - 1, 3); k++) {
+  for (const fwd of strict ? [true] : [true, false]) for (let k = 0; k < Math.min(out.length - 1, 3); k++) {
     const p = out[k], q = out[k + 1];
     if (p.x === q.x && p.z === q.z) continue;
     const maxLen = Math.hypot(p.x - s.x, p.z - s.z) * 2.5 + 25;
@@ -798,7 +802,7 @@ function truckSpotCost(pit: { zone: string }, f: (p: Pose) => boolean, fOut: (p:
 /** For Pit.truckSpot, the loading spots of excavator `exc` in `pit`: whether a truck's body fits on one (truckFits,
  *  clear of the excavator), and what its way onto it and off costs (truckSpotCost): off it, round the next truck
  *  waiting in the holding bay (it waits there while this one is loaded). */
-function truckWay(w: World, pit: { zone: string }, exc: Vehicle) {
+function truckWay(w: World, pit: { zone: string; shallow: boolean }, exc: Vehicle) {
   const holds: { ax: number; az: number; bx: number; bz: number; r: number }[] = [];
   for (const en of zoneById.get(pit.zone)?.entries ?? []) {
     if (en.hold === undefined || en.hold < 1) continue;
@@ -809,7 +813,7 @@ function truckWay(w: World, pit: { zone: string }, exc: Vehicle) {
   }
   const fits = truckFits(w, TRUCK_BODY, exc);
   const f = fits(w.nav.bodyMask([], TRUCK_BODY.halfW), false), fOut = fits(w.nav.bodyMask(holds, TRUCK_BODY.halfW), false);
-  return { fits: f, cost: (s: Pose) => truckSpotCost(pit, f, fOut, s) };
+  return { fits: f, cost: (s: Pose) => truckSpotCost(pit, f, fOut, s), relaxed: pit.shallow ? undefined : (s: Pose) => truckSpotCost(pit, f, fOut, s, true) };
 }
 
 // ===================================================================== Wheel loader
@@ -1408,7 +1412,7 @@ const inRect = (r: Rect, x: number, z: number) => x >= r.x0 && x <= r.x1 && z >=
  */
 function standAside(w: World, self: Vehicle, by: Entity, cls: 1 | 2): { x: number; z: number } | null {
   const t = by.taskId ? w.tasks.get(by.taskId) : undefined, r = t?.d.rect as Rect | undefined;
-  if (r && inRect(r, self.x, self.z)) return outOf(w, self, [r], cls);
+  if (r && inRect(r, self.x, self.z)) return outOf(w, self, [r], cls, w.earth.workAreas(w));
   const cands: { x: number; z: number }[] = [];
   {
     const md = (by as Vehicle).moveDir ?? 1, fx = Math.sin(by.yaw) * md, fz = Math.cos(by.yaw) * md;
@@ -1421,19 +1425,27 @@ function standAside(w: World, self: Vehicle, by: Entity, cls: 1 | 2): { x: numbe
   const way = by instanceof Vehicle ? by.route.slice(by.ci).flatMap((c) => c.p) : [];
   const clear = self.halfL + by.halfW + 0.5;
   const offWay = (c: { x: number; z: number }) => { for (let k = 0; k + 1 < way.length; k += 2) if (Math.hypot(way[k] - c.x, way[k + 1] - c.z) < clear) return false; return true; };
-  return firstReachable(w, self, cands.filter(offWay), cls, []);
+  // (nor into an area another machine is at work in: off out of it again it would stand in the way once more)
+  return firstReachable(w, self, cands.filter(offWay), cls, w.earth.workAreas(w));
 }
-/** The nearest place clear of all of `rects` (with room for self's length round them), on ground self can drive
- *  (nav class `cls`) and get to, off the roads; null if there is none. */
-function outOf(w: World, self: Vehicle, rects: Rect[], cls: 1 | 2): { x: number; z: number } | null {
+/** The nearest place clear of all of `rects` (with room for self's length round them) and of every one of `also`
+ *  (other machines' work areas, Earthworks.workAreas: its body clear of them), on ground self can drive (nav class
+ *  `cls`) and get to, off the roads; null if there is none. Looked for round `rects`, further out if need be: a place
+ *  just off the one it leaves may be in another — leaving that, it came back, and to and fro (an idle bulldozer
+ *  between plot D being compacted and pit C's way in, 341 times in 36 h of the empty lot, 2026-12-05). */
+function outOf(w: World, self: Vehicle, rects: Rect[], cls: 1 | 2, also: Rect[] = []): { x: number; z: number } | null {
   const m = self.halfL + 1.5, cands: { x: number; z: number }[] = [];
-  for (const r of rects) {
-    const R = { x0: r.x0 - m, z0: r.z0 - m, x1: r.x1 + m, z1: r.z1 + m };
+  for (const out of [m, m + 4, m + 8]) for (const r of rects) {
+    const R = { x0: r.x0 - out, z0: r.z0 - out, x1: r.x1 + out, z1: r.z1 + out };
     for (let x = R.x0; x <= R.x1 + 1e-6; x += 2) cands.push({ x, z: R.z0 }, { x, z: R.z1 });
     for (let z = R.z0 + 2; z < R.z1; z += 2) cands.push({ x: R.x0, z }, { x: R.x1, z });
   }
   cands.sort((a, b) => Math.hypot(a.x - self.x, a.z - self.z) - Math.hypot(b.x - self.x, b.z - self.z));
-  return firstReachable(w, self, cands, cls, rects.map((r) => ({ x0: r.x0 - m + 0.5, z0: r.z0 - m + 0.5, x1: r.x1 + m - 0.5, z1: r.z1 + m - 0.5 })));
+  const g = self.halfL;
+  return firstReachable(w, self, cands, cls, [
+    ...rects.map((r) => ({ x0: r.x0 - m + 0.5, z0: r.z0 - m + 0.5, x1: r.x1 + m - 0.5, z1: r.z1 + m - 0.5 })),
+    ...also.map((r) => ({ x0: r.x0 - g, z0: r.z0 - g, x1: r.x1 + g, z1: r.z1 + g })),
+  ]);
 }
 function firstReachable(w: World, self: Vehicle, cands: { x: number; z: number }[], cls: 1 | 2, notIn: Rect[]) {
   let tries = 0;
@@ -1446,14 +1458,65 @@ function firstReachable(w: World, self: Vehicle, cands: { x: number; z: number }
   }
   return null;
 }
-/** Parked with nothing to do inside an area where another machine is at work (Earthworks.workAreas: the plot being
- *  graded or compacted, a pit being dug and its way in and out, a pour's pump and mixer bays): off out of it, once it
- *  has stood there a few seconds. True if it set off. */
-function leaveWorkArea(w: World, self: Vehicle, cls: 1 | 2, go: (x: number, z: number) => void): boolean {
+const segDist = (x: number, z: number, ax: number, az: number, bx: number, bz: number) => {
+  const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz, t = l2 ? clamp(((x - ax) * dx + (z - az) * dz) / l2, 0, 1) : 0;
+  return Math.hypot(x - ax - dx * t, z - az - dz * t);
+};
+/**
+ * What an idle site machine `v` standing at (x, z) is in the way of, with `m` m to spare round its body (its half
+ * length, whichever way it faces: `c`): a road; an area another machine is at work in (Earthworks.workAreas); a bay —
+ * the body of the vehicle that stands in it, up to 6 m either way along its heading, 1.5 m across — or a holding bay,
+ * or a way in or out of one, a body's half width either side; a zone's area (a plot, a pit, the yard, the stockpile);
+ * a pit; a building with room for its scaffold round it. '' if nothing: open ground. Common sense for a machine with
+ * nothing to do: park where nobody is going to need the ground — the roller had stood on bay D's pump stand and the way
+ * back into the mixer bay beside it all day with open ground across the way (2026-12-05).
+ */
+export function parkedInWay(w: World, v: Vehicle, x: number, z: number, m: number, areas = w.earth.workAreas(w)): string {
+  const c = v.halfL + m;
+  for (let k = 0; k <= 8; k++) { const a = (k * Math.PI) / 4, r = k === 8 ? 0 : c; if (w.isRoadAt(x + Math.sin(a) * r, z + Math.cos(a) * r)) return 'road'; }
+  if (areas.some((r) => inRect({ x0: r.x0 - c, z0: r.z0 - c, x1: r.x1 + c, z1: r.z1 + c }, x, z))) return 'workArea';
+  for (const zn of ZONES) {
+    const fx = Math.sin(zn.pose.yaw), fz = Math.cos(zn.pose.yaw), dx = x - zn.pose.x, dz = z - zn.pose.z;
+    if (!zn.inner && Math.abs(dx * fx + dz * fz) < 6 + c && Math.abs(dx * fz - dz * fx) < 1.5 + c) return `bay:${zn.id}`;
+    for (const e of [...zn.entries, ...zn.exits]) for (let k = 1; k < e.pts.length; k++) if (segDist(x, z, e.pts[k - 1].x, e.pts[k - 1].z, e.pts[k].x, e.pts[k].z) < 1.5 + c) return `way:${zn.id}`;
+    if (zn.inner && inRect({ x0: zn.inner.x0 - c, z0: zn.inner.z0 - c, x1: zn.inner.x1 + c, z1: zn.inner.z1 + c }, x, z)) return `area:${zn.id}`;
+  }
+  for (const b of BUILDINGS) {
+    const p = b.pit, r = bRect(b);
+    if (p && inRect({ x0: p.x0 - c, z0: p.z0 - c, x1: p.x1 + c, z1: p.z1 + c }, x, z)) return `pit:${b.id}`;
+    if (inRect({ x0: r.x0 - c - 2, z0: r.z0 - c - 2, x1: r.x1 + c + 2, z1: r.z1 + c + 2 }, x, z)) return `building:${b.id}`;
+  }
+  return '';
+}
+/** Parked with nothing to do where it is in the way (parkedInWay: on a bay or a way in, in an area where another
+ *  machine is at work or is to work, by a pit or a building), once it has stood there a few seconds: off to the
+ *  nearest open ground within 45 m, clear of all of it with half a metre to spare — so that, there, it is in nobody's
+ *  way (no to and fro: where it goes is clear by more than it has to be to stay). None it can get to: it stays where
+ *  it is. True if it set off. (A bulldozer on the stockpile's ground is the stockpile's business: its standby there,
+ *  Bulldozer.update.) */
+function parkClear(w: World, self: Vehicle, cls: 1 | 2, go: (x: number, z: number) => void): boolean {
   if (self.taskId || !self.arrived || self.leaving || self.stateT < 5) return false;
-  const areas = w.earth.workAreas(w).filter((r) => inRect(r, self.x, self.z));
-  if (!areas.length) return false;
-  const to = outOf(w, self, areas, cls);
+  const areas = w.earth.workAreas(w);
+  if (!parkedInWay(w, self, self.x, self.z, 0, areas)) return false;
+  // (room for its body whichever way it ends up facing: no prop, shed or slope under any of it — the centre's cell
+  // passable alone had a light tower under a parked bulldozer's blade, props.test.ts)
+  const R = Math.hypot(Math.max(self.halfL, self.rearExtent()), self.halfW) + 0.3;
+  const roomy = (x: number, z: number) => {
+    for (let r = R; r > 0.5; r -= 1) for (let k = 0; k < 16; k++) { const a = (k * Math.PI) / 8; if (!w.nav.passableRaw(x + Math.sin(a) * r, z + Math.cos(a) * r, cls)) return false; }
+    return true;
+  };
+  // (nor where another vehicle stands: the bulldozer went for the ground the roller stood on, just as the roller set off
+  // from it for the plot — the two head on half way, 2026-12-05)
+  const others = w.list.filter((e): e is Vehicle => e instanceof Vehicle && e !== self && !e.removed).map((e) => ({ x: e.x, z: e.z, r: R + Math.hypot(Math.max(e.halfL, e.rearExtent()), e.halfW) + 1 }));
+  const free = (x: number, z: number) => others.every((o) => Math.hypot(x - o.x, z - o.z) >= o.r);
+  const cands: { x: number; z: number; d: number }[] = [];
+  for (let gx = -45; gx <= 45; gx += 2) for (let gz = -45; gz <= 45; gz += 2) {
+    const d = Math.hypot(gx, gz), x = Math.round(self.x) + gx, z = Math.round(self.z) + gz;
+    if (d > 45 || !w.nav.passable(x, z, cls) || inStockWork(x, z) || !roomy(x, z) || !free(x, z)) continue;
+    cands.push({ x, z, d: Math.hypot(x - self.x, z - self.z) });
+  }
+  cands.sort((a, b) => a.d - b.d || a.x - b.x || a.z - b.z);
+  const to = firstReachable(w, self, cands.filter((c) => !parkedInWay(w, self, c.x, c.z, 0.5, areas)), cls, []);
   if (!to) return false;
   go(to.x, to.z);
   w.stats.count('leftWorkArea');
@@ -1501,8 +1564,9 @@ export class Bulldozer extends Vehicle {
       if (this.held.includes(STOCK_FACE)) freeStockFace(w, this);
       this.ripper = approach(this.ripper, 0, dt * 0.75); this.blade = approach(this.blade, this.carryLift(w), dt * 1.2);
       if (!this.arrived) this.drive(w, dt);
-      // parked in an area where another machine is at work (the plot the roller is to compact): out of it
-      else if (leaveWorkArea(w, this, 2, (x, z) => this.offroad(w, x, z))) this.stateT = 0;
+      // parked in somebody's way (on a bay or a way in, in an area another machine is at work or to work in): off to
+      // open ground — not on the stockpile's, where its standby is (below)
+      else if (!inStockWork(this.x, this.z) && parkClear(w, this, 2, (x, z) => this.offroad(w, x, z))) this.stateT = 0;
       // parked where the loader wants to work (it is waiting for this dozer to move): out of its way
       else if (this.stateT > 20 && w.list.some((e) => e instanceof Loader && e.wait === 'standTaken' && e.waitFor === this.id)) {
         const to = DOZER_STANDBY.find((s) => Math.hypot(s.x - this.x, s.z - this.z) > 4 && w.nav.passable(s.x, s.z, 2));
@@ -1822,7 +1886,7 @@ export class Roller extends Vehicle {
     else {
       this.vib = 0;
       if (!this.arrived) this.drive(w, dt);
-      else if (leaveWorkArea(w, this, 1, (x, z) => this.offroad(w, x, z))) this.stateT = 0;
+      else if (parkClear(w, this, 1, (x, z) => this.offroad(w, x, z))) this.stateT = 0;
       this.setState('idle'); this.wait = '';
     }
     this.j[2] = this.vib;

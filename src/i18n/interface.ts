@@ -140,6 +140,8 @@ export const interfaceMessages = [
   "等候位|Waiting bay|Plaza de espera|Warteplatz|Place d’attente|待機位置|等候位",
   "交還通道處|Lane release point|Punto de liberación del carril|Freigabepunkt der Fahrspur|Point de libération du passage|通路予約の解除地点|交还信道处",
   "已佔用|Occupied|Ocupado|Belegt|Occupé|使用中|已占用",
+  "顯示全部路徑|Show all routes|Mostrar todas las rutas|Alle Wege anzeigen|Afficher tous les trajets|すべての経路を表示|显示全部路径",
+  "指向或點選區域顯示它的進出路徑|Point at or select a zone to see its routes in and out.|Señala o selecciona una zona para ver sus rutas de entrada y salida.|Auf einen Bereich zeigen oder ihn auswählen, um seine Ein- und Ausfahrten zu sehen.|Survolez ou sélectionnez une zone pour voir ses trajets d’entrée et de sortie.|区画を指すか選ぶと出入りの経路を表示します。|指向或点选区域显示它的进出路径",
   "拉近顯示區域名稱；點區域看佔用與排隊|Zoom in to see zone names. Click a zone for occupancy and queue details.|Acerca la vista para ver los nombres. Pulsa una zona para ver la ocupación y la cola.|Für Bereichsnamen heranzoomen. Ein Klick zeigt Belegung und Warteschlange.|Zoomez pour afficher les noms. Cliquez pour voir l’occupation et la file.|拡大で区画名を表示。区画を選ぶと使用状況と待ち順を確認できます。|拉近显示区域名称；点区域看占用与排队",
   "點選一台車輛或一位工人|Select a vehicle or worker|Selecciona un vehículo o trabajador|Fahrzeug oder Arbeitskraft auswählen|Sélectionnez un véhicule ou un ouvrier|車両または作業員を選択|点击一台车辆或一位工人",
   "取得鎖|Reserve access|Reservar paso|Zugang reservieren|Réserver l’accès|通行を予約|取得锁",

@@ -24,6 +24,15 @@ export function excavatorIk(r: number, h: number, secondR: number, secondH = 0) 
   return { boom, arm: -elbow - Math.atan2(secondH, secondR) };
 }
 
+/** Maximum horizontal distance from the excavator centre to a truck bed it can dump into (m), at the arm's actual
+ *  reach at dump height (`truckY - excY + 4.1`, with 0.3 m margin inside full stretch), capped at 7.6 m. */
+export function excavatorDumpReach(excY: number, truckY: number): number {
+  const maxD = EXCAVATOR.boom + EXCAVATOR.stick - 0.3;
+  const dy = truckY - excY + 4.1 - EXCAVATOR.baseY;
+  if (Math.abs(dy) >= maxD) return 0;
+  return Math.min(7.6, EXCAVATOR.baseZ + Math.sqrt(maxD * maxD - dy * dy));
+}
+
 export function excavatorArmTip(boom: number, arm: number) {
   const g = EXCAVATOR;
   return { r: g.baseZ + g.boom * Math.cos(boom) + g.stick * Math.cos(boom + arm),
