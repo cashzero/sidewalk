@@ -23,9 +23,11 @@ const LIM = [[0.0, 1.45], [-2.95, 0.6], [-2.9, 2.9], [-2.85, 1.2]];
 /** Boom stood up (sections near vertical): the pose used while slewing over the work. */
 export const PUMP_HIGH = [1.4, 0.12, 0, 0];
 const HIGH = PUMP_HIGH;
-/** Transit pose keeping section 4 tucked down (peak 28.4 m, same a2=0 side as HIGH, clear of isFolded limit) so unfolding/slewing stays below a low tower-crane jib. */
+/** Transit poses staying strictly below a low tower-crane jib ceiling (38 / 29.5 / 20 m) while keeping a2 = 0 (same side as pouring IK, no 24 h ceiling stalls) and all joints inside LIM. */
 export const PUMP_HIGH_LOW = [1.25, 0.0, 0.0, -2.6];
 const HIGH_LOW = PUMP_HIGH_LOW;
+const HIGH_MID = [1.10, -1.00, 0.0, -1.0];
+const HIGH_UNDER = [0.85, -1.20, 0.0, -0.35];
 /** Clearance kept between the boom centre line and anything built or the ground. */
 const CLEAR = 0.9;
 const PS0 = -14, PS1 = 34, PDS = 0.5;
@@ -150,7 +152,10 @@ export class PumpTruck extends Vehicle {
   /** Overhead clearance ceiling imposed by a low tower-crane jib over this pump's reach. */
   private ceiling(w: World): number { const t = this.turret(); return craneJibCeiling(w, t.x, t.z, 34); }
   /** Transit/unfold pose: keep folded under a low tower-crane jib when one sweeps overhead. */
-  private highPose(w: World): number[] { return this.ceiling(w) < 38 ? HIGH_LOW : HIGH; }
+  private highPose(w: World): number[] {
+    const c = this.ceiling(w);
+    return c < 20 ? HIGH_UNDER : c < 29.5 ? HIGH_MID : c < 38 ? HIGH_LOW : HIGH;
+  }
   /** Unfold from the transport pack to the transit pose one section at a time (1 → 2 → 3 → 4) so the boom clears the truck. */
   private unfoldToHigh(w: World, dt: number): boolean {
     const hi = this.highPose(w);

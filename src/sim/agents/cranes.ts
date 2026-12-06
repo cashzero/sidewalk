@@ -2,15 +2,14 @@ import { Entity } from '../entity.ts';
 import type { World } from '../world.ts';
 import type { Task } from '../tasks.ts';
 import { Vehicle } from '../vehicle.ts';
-import { TOWER_CRANE, PAD_SIZE, zoneById, MC_STAND_B } from '../layout.ts';
+import { TOWER_CRANE, PAD_SIZE, zoneById } from '../layout.ts';
 import { TC, CAGE, HANDOVER_BOTTOM, LOAD_SLACK, ASM, ASM_ALL, slewHeight, partCode, mobileRated, liftWeight, type CraneType, type PartKind } from '../craneGeometry.ts';
-import { liftRefusal, partById, partLiftEnds, runOp, type CraneOp, type PartRec, type TieRec } from '../craneWorks.ts';
-import { angleDiff, approach, clamp, inRect, wrapAngle } from '../../core/math.ts';
+import { liftRefusal, partById, partLiftEnds, runOp, towerCrane, type CraneOp, type PartRec, type TieRec } from '../craneWorks.ts';
+import { angleDiff, approach, clamp, wrapAngle } from '../../core/math.ts';
 import { MATERIALS, type Material, WIND_CRANE_LIMIT, TS } from '../config.ts';
 import { BED, CRANE_HOOK, STAGE_SLOTS, UNIT_GEOM, bedUnit, craneLoadDrop, padUnit, stageUnit, topOfLastStack } from '../cargo.ts';
 import { skylineProfile, structTop } from '../skyline.ts';
 import { liftLandingsOpen } from '../landing.ts';
-import { bodyFits, bodyRig, type PoseRig } from '../posePlan.ts';
 
 /** Longest telescopic boom extension (m). */
 const MC_BOOM_MAX = 38;
@@ -130,6 +129,10 @@ export class TowerCrane extends Entity {
   ties: TieRec[] = [];
   /** Erection state (ASM bits): what of the crane stands; 0 before erection begins, ASM_ALL when it works. */
   asm: number = ASM_ALL;
+  /** Foundation build stage (0 none, 1 dug, 2 PC, 3 rebar + anchors, 4 poured, 5 cured) and progress within the stage (0..1). */
+  foundSt = 5;
+  foundP = 1;
+  foundCureEnd = 0;
   /** Loose crane parts: on trucks, on the crane pad, on a hook (docs/TOWER_CRANE.md §5). */
   parts: PartRec[] = [];
   nextPart = 1;
@@ -143,11 +146,12 @@ export class TowerCrane extends Entity {
     this.kind = 'towerCrane'; this.name = '塔式起重機 TC-1';
     this.x = TOWER_CRANE.x; this.z = TOWER_CRANE.z; this.rented = true;
     this.halfL = 3; this.halfW = 3;
-    this.j = [this.slew, this.trolley, this.hookY, 0, 0, 0, 0, 0, 0, this.slewY, this.sections, 0, this.insR, this.insD, 0, 0, 0, this.asm, this.baseY, 0];
+    this.j = [this.slew, this.trolley, this.hookY, 0, 0, 0, 0, 0, 0, this.slewY, this.sections, 0, this.insR, this.insD, 0, 0, 0, this.asm, this.baseY, 0, this.foundSt, this.foundP];
   }
   /** Saves from before the crane could grow: a free-standing crane at its old full height. */
   restoreLegacy() {
     this.ctype = 'free'; this.baseY = TC.base; this.sections = 20; this.slewY = slewHeight(20); this.asm = ASM_ALL;
+    this.foundSt = 5; this.foundP = 1; this.foundCureEnd = 0;
     this.ties = []; this.parts = []; this.op = null; this.jackDir = 0; this.cyl = 0; this.insK = 0; this.loadPart = ''; this.slingPart = '';
     delete (this as { height?: number }).height;     // old saves stored a fixed overall height
     this.syncJ(); this.snapshot();
@@ -248,7 +252,7 @@ export class TowerCrane extends Entity {
     if (this.op && !this.taskId) {
       const ow = this.op.wait;
       if (ow === 'parts' || ow === 'crew' || ow === 'break') this.wait = ow === 'parts' ? 'craneParts' : ow === 'crew' ? 'craneCrew' : 'craneBreak';
-      else if (ow === 'weather') this.wait = 'weather';
+      else if (ow === 'weather' || ow === 'curing' || ow === 'erectMc' || ow === 'noCrew') this.wait = ow;
     }
     this.syncJ();
   }
@@ -261,6 +265,7 @@ export class TowerCrane extends Entity {
     this.j[12] = this.insR; this.j[13] = this.insD; this.j[14] = this.insK;
     this.j[15] = this.pull; this.j[16] = this.pullYaw; this.j[17] = this.asm; this.j[18] = this.baseY;
     this.j[19] = this.loadPart ? this.loadLen : this.slingLen;
+    this.j[20] = this.foundSt; this.j[21] = this.foundP;
   }
   private clearSling() { this.slingT = 0; this.slingMat = ''; this.slingUnits = 0; this.slingPart = ''; this.slingLen = 0; }
   runLift(w: World, t: Task, dt: number) {
@@ -381,56 +386,122 @@ export class TowerCrane extends Entity {
   }
 }
 
+/** Available mobile-crane stands across the site, in priority order for tie-breaking. */
+export const MC_STANDS = ['mcCrane', 'mcYard', 'mcB'] as const;
+
 /** Telescopic mobile crane (truck-mounted). */
 export class MobileCrane extends Vehicle {
   out = 0; slew = 0; luff = 0.15; boom = 11; hookY = 3;
   slewV = 0; boomV = 0; luffV = 0; hookV = 0;
   lift: LiftState = { phase: '', t: 0 };
   loadMat: CraneLoadMat | '' = ''; loadUnits = 0;
+  /** Crane part on the hook (docs/TOWER_CRANE.md §5.1 erection / part unloads). */
+  loadPart: PartKind | '' = '';
   loadYaw = 0; slingT = 0; slingMat: CraneLoadMat | '' = ''; slingUnits = 0;
+  slingPart: PartKind | '' = '';
+  loadLen = 0; slingLen = 0;
   holdX = 0; holdY = 0; holdZ = 0; holdYaw = 0;
-  home = 'mcYard';
+  home = 'mcCrane';
+  /** Tower-crane operation id when hired specifically for erection / dismantling (0 = general sandbox rental). */
+  erectFor = 0;
   idleFor = 0;
   reachMax = 30;
   constructor() {
     super(); this.zoneLocks = false;
     this.kind = 'mobileCrane'; this.halfL = 6; this.halfW = 1.3; this.maxV = 5; this.turnR = 9; this.wheelR = 0.6; this.wheelBase = 7;
-    this.j = [0, 0, 0, 0, 0.15, 11, 3, 0, 0, 0, 0, 0, 0];
+    this.j = [0, 0, 0, 0, 0.15, 11, 3, 0, 0, 0, 0, 0, 0, 0];
   }
   /** Its manoeuvres are planned at its own turning radius (src/sim/posePlan.ts). */
   override poseR(): number { return this.turnR; }
-  /** Its body on ground it can drive, its stand's included: the ground there is kept clear of every other vehicle's
-   *  ways, a blocker to them (layout.ts MC_STAND_B), not to the crane that is to stand on it. */
-  protected override poseRig(w: World, ahead: boolean): PoseRig {
-    // (to the metre cells the blocker takes up: Nav rounds it out)
-    const f = bodyFits(w, this, undefined, (x, z) => inRect(MC_STAND_B, x, z, 1));
-    return { ...bodyRig(w, this, ahead), fits: (m, road) => f(m, road) };
-  }
   private swivelTo(dt: number, yaw: number): boolean {
     const e = angleDiff(this.loadYaw, yaw);
     this.loadYaw = wrapAngle(this.loadYaw + clamp(e, -SWIVEL_V * dt, SWIVEL_V * dt));
     return Math.abs(angleDiff(this.loadYaw, yaw)) < 0.015;
   }
   pivot3() { return { x: this.x - Math.sin(this.yaw) * 2.2, y: this.y + 2.6, z: this.z - Math.cos(this.yaw) * 2.2 }; }
-  homeZone() { return this.assignZone === 'B' ? 'mcB' : 'mcYard'; }
+  private standPivot(w: World, zone: string) {
+    const p = zoneById.get(zone)?.pose;
+    if (!p) return null;
+    return { x: p.x - Math.sin(p.yaw) * 2.2, y: w.groundY(p.x, p.z) + 2.6, z: p.z - Math.cos(p.yaw) * 2.2 };
+  }
+  private standFree(w: World, zone: string): boolean {
+    const l = w.locks.m['stand:' + zone];
+    return !l || l.holders.length === 0 || l.holders.includes(this.id);
+  }
+  /** Pending lift tasks reachable from stand `zone` (used for automatic stand selection, D4). */
+  private standScore(w: World, zone: string): number {
+    const c = this.standPivot(w, zone);
+    if (!c) return 0;
+    let n = 0;
+    for (const t of w.tasks.list()) {
+      if (t.type !== 'lift' || t.state !== 'pending' || !t.kinds.includes('mobileCrane')) continue;
+      if (t.fixed && t.fixed !== this.id) continue;
+      if (!t.d.op && !liftLandingsOpen(w, t)) continue;
+      const ends = liftEnds(w, t, t.d.units || 1, 'mobile');
+      if (!ends) continue;
+      const rA = Math.hypot(ends.from.x - c.x, ends.from.z - c.z), rB = Math.hypot(ends.to.x - c.x, ends.to.z - c.z);
+      if (rA < 3.5 || rA > this.reachMax || rB < 3.5 || rB > this.reachMax) continue;
+      n++;
+    }
+    return n;
+  }
+  /** Pick the best stand: explicit assignment, erection stand, or the free stand with the most pending reachable lifts. */
+  homeZone(w?: World): string {
+    if (this.erectFor) return 'mcCrane';
+    if (this.assignZone === 'B') return 'mcB';
+    if (this.assignZone && zoneById.has(this.assignZone)) return this.assignZone;
+    if (!w) return this.home || 'mcCrane';
+    const tc = towerCrane(w);
+    const tcDown = !tc || !tc.operational();
+    const order: readonly string[] = tcDown ? ['mcCrane', 'mcYard', 'mcB'] : ['mcYard', 'mcCrane', 'mcB'];
+    // when idle or newly arrived, pick the free stand with the most reachable pending lifts
+    if (this.state === 'idle') {
+      let best = '', bestScore = -1;
+      for (const z of order) {
+        if (!this.standFree(w, z)) continue;
+        const sc = this.standScore(w, z);
+        if (sc > bestScore) { bestScore = sc; best = z; }
+      }
+      if (best) this.home = best;
+      return this.home || order[0];
+    }
+    // once set up and idle for a while with nothing reachable here, relocate if another free stand has pending work
+    if (this.state === 'ready' && !this.taskId && this.idleFor > 45 && this.standScore(w, this.zoneId) === 0) {
+      let best = '', bestScore = tcDown ? 0 : 1;
+      for (const z of order) {
+        if (z === this.zoneId || !this.standFree(w, z)) continue;
+        const sc = this.standScore(w, z);
+        if (sc > bestScore) { bestScore = sc; best = z; }
+      }
+      if (best) this.home = best;
+    }
+    return this.home || this.zoneId || order[0];
+  }
   override available(w: World) { return this.active && this.taskId === 0 && this.state === 'ready' && w.isWorkTime() && w.weather.wind < WIND_CRANE_LIMIT; }
   reach(p: { x: number; z: number }) { const c = this.pivot3(); const d = Math.hypot(p.x - c.x, p.z - c.z); return d >= 3.5 && d <= this.reachMax; }
   canTake(w: World, t: Task) {
-    if (t.type !== 'lift' || t.d.part || !liftLandingsOpen(w, t)) return false;
-    const a = liftPoint(w, t.d.from, t.d.mat, t.d.units, 'pick'), b = liftPoint(w, t.d.to, t.d.mat, t.d.units, 'drop');
-    if (!a || !b || !this.reach(a) || !this.reach(b)) return false;
+    if (t.type !== 'lift') return false;
+    if (t.d.part && !t.kinds.includes('mobileCrane')) return false;
+    if (t.d.op) { if (t.fixed && t.fixed !== this.id) return false; }
+    else if (!liftLandingsOpen(w, t)) return false;
+    const ends = liftEnds(w, t, t.d.units || 1, 'mobile');
+    if (!ends || !this.reach(ends.from) || !this.reach(ends.to)) return false;
+    const tc = t.d.part ? towerCrane(w) : undefined;
+    const partKind = t.d.part ? (tc ? partById(tc, t.d.part)?.k : undefined) ?? (t.d.pk as PartKind | undefined) : undefined;
     const c = this.pivot3();
-    const maxR = Math.max(Math.hypot(a.x - c.x, a.z - c.z), Math.hypot(b.x - c.x, b.z - c.z));
-    if (liftWeight(t.d.mat, t.d.units || 1) > mobileRated(maxR) * LOAD_SLACK.factor) return false;
+    const maxR = Math.max(Math.hypot(ends.from.x - c.x, ends.from.z - c.z), Math.hypot(ends.to.x - c.x, ends.to.z - c.z));
+    if (liftWeight(t.d.mat, t.d.units || 1, partKind) > mobileRated(maxR) * LOAD_SLACK.factor) return false;
     // the boom must pass over whatever stands between the crane and each end
     const ok = (p: { x: number; y: number; z: number }) => {
       const r = Math.hypot(p.x - c.x, p.z - c.z);
-      const tip = Math.max(p.y + 6, c.y + 6, this.clearTip(w, Math.atan2(p.x - c.x, p.z - c.z), r));
+      const minTip = t.d.part ? p.y + ends.drop + 3.8 : p.y + 6;
+      const tip = Math.max(minTip, c.y + 6, this.clearTip(w, Math.atan2(p.x - c.x, p.z - c.z), r));
       return Math.hypot(r, tip - c.y) + 0.5 <= MC_BOOM_MAX;
     };
-    return ok(a) && ok(b);
+    return ok(ends.from) && ok(ends.to);
   }
-  onAssign(w: World, t: Task) { this.lift = { phase: 'toPick', t: 0 }; this.slingT = 0; this.slingMat = ''; this.slingUnits = 0; t.state = 'travelling'; w.logistics.onLiftAssigned(t); }
+  onAssign(w: World, t: Task) { this.lift = { phase: 'toPick', t: 0 }; this.clearSling(); t.state = 'travelling'; w.logistics.onLiftAssigned(t); }
+  private clearSling() { this.slingT = 0; this.slingMat = ''; this.slingUnits = 0; this.slingPart = ''; this.slingLen = 0; }
   hookWorld() {
     const c = this.pivot3(); const a = this.yaw + this.slew; const r = Math.cos(this.luff) * this.boom;
     return { x: c.x + Math.sin(a) * r, y: this.hookY, z: c.z + Math.cos(a) * r };
@@ -520,7 +591,7 @@ export class MobileCrane extends Vehicle {
   }
   override update(w: World, dt: number) {
     this.stateT += dt;
-    const home = this.homeZone();
+    const home = this.homeZone(w);
     // (set up on a stand — the one standing there at the start: it holds that stand)
     if ((this.state === 'setup' || this.state === 'ready') && this.zoneId && !this.held.includes('stand:' + this.zoneId)) this.takeStand(w, this.zoneId);
     switch (this.state) {
@@ -547,7 +618,7 @@ export class MobileCrane extends Vehicle {
         }
         break;
       case 'ready': {
-        if (this.homeZone() !== this.zoneId && !this.taskId) { this.setState('stow'); break; }
+        if (this.homeZone(w) !== this.zoneId && !this.taskId) { this.setState('stow'); break; }
         const t = this.taskId ? w.tasks.get(this.taskId) : undefined;
         if (t) { this.idleFor = 0; this.runLift(w, t, dt); }
         else {
@@ -569,9 +640,10 @@ export class MobileCrane extends Vehicle {
   }
   private syncJ() {
     this.j[2] = this.out; this.j[3] = this.slew; this.j[4] = this.luff; this.j[5] = this.boom; this.j[6] = this.hookY;
-    this.j[7] = MAT_CODE(this.loadMat); this.j[8] = this.loadUnits;
+    this.j[7] = this.loadPart ? partCode(this.loadPart) : MAT_CODE(this.loadMat); this.j[8] = this.loadPart ? 1 : this.loadUnits;
     this.j[9] = this.loadYaw; this.j[10] = this.slingT;
-    this.j[11] = MAT_CODE(this.slingMat); this.j[12] = this.slingUnits;
+    this.j[11] = this.slingPart ? partCode(this.slingPart) : MAT_CODE(this.slingMat); this.j[12] = this.slingPart ? 1 : this.slingUnits;
+    this.j[13] = this.loadPart ? this.loadLen : this.slingLen;
   }
   /**
    * Stow for travel: swing the boom forward over the carrier (raised clear of the structure), lower and
@@ -591,21 +663,23 @@ export class MobileCrane extends Vehicle {
   }
   /** Off-hire: put down any load, stow the boom and lift the outriggers before driving away. */
   override packUp(w: World, dt: number): boolean {
-    this.loadMat = ''; this.loadUnits = 0; this.slingT = 0; this.slingMat = ''; this.slingUnits = 0; this.lift = { phase: '', t: 0 };
+    this.loadMat = ''; this.loadUnits = 0; this.loadPart = ''; this.loadLen = 0; this.clearSling(); this.lift = { phase: '', t: 0 };
     const done = this.out <= 0 || this.stowStep(w, dt);
     this.syncJ();
     return done;
   }
   runLift(w: World, t: Task, dt: number) {
     const L = this.lift; L.t += dt;
-    const mat = t.d.mat as CraneLoadMat;
+    const mat = (t.d.mat || '') as CraneLoadMat;
+    const tc = t.d.part ? towerCrane(w) : undefined;
+    const part = (t.d.part ? ((tc ? partById(tc, t.d.part)?.k : undefined) ?? t.d.pk ?? '') : '') as PartKind | '';
     const units = this.loadUnits || t.d.units || 1;
-    const from = liftPoint(w, t.d.from, mat, units, 'pick'), to = liftPoint(w, t.d.to, mat, units, 'drop');
-    if (!from || !to) { this.slingT = 0; this.slingMat = ''; this.slingUnits = 0; w.logistics.liftFailed(t); return; }
-    const drop = craneLoadDrop(mat, units, CRANE_HOOK.mobile.eyeY, CRANE_HOOK.mobile.minDrop);
+    const ends = liftEnds(w, t, units, 'mobile');
+    if (!ends) { this.clearSling(); this.loadPart = ''; this.loadLen = 0; w.logistics.liftFailed(t); return; }
+    const { from, to, drop } = ends;
     switch (L.phase) {
       case 'toPick':
-        this.slingT = 0; this.slingMat = ''; this.slingUnits = 0;
+        this.clearSling();
         this.swivelTo(dt, from.yaw);
         if (this.driveBoom(dt, from.x, from.y + drop + 0.6, from.z, w)) { L.phase = 'rigWait'; L.t = 0; t.state = 'preparing'; }
         break;
@@ -617,11 +691,14 @@ export class MobileCrane extends Vehicle {
       case 'rigging': {
         const aligned = this.swivelTo(dt, from.yaw);
         const atPick = this.driveBoom(dt, from.x, from.y + drop, from.z, w);
-        this.slingMat = mat; this.slingUnits = units;
+        if (part) { this.slingPart = part; this.slingLen = (tc ? partById(tc, t.d.part)?.len : 0) ?? 0; }
+        else { this.slingMat = mat; this.slingUnits = units; }
         this.slingT = Math.min(1, L.t / 3.0);
         if (L.t >= 3.2 && atPick && aligned) {
           this.slingT = 1;
-          this.loadUnits = w.logistics.pickLoad(t); this.loadMat = mat; this.slingUnits = this.loadUnits;
+          const got = w.logistics.pickLoad(t);
+          if (part) { this.loadPart = part; this.loadLen = this.slingLen; }
+          else { this.loadUnits = got; this.loadMat = mat; this.slingUnits = got; }
           L.phase = 'hoist'; L.t = 0; t.state = 'executing'; w.logistics.riggerDone(t);
         }
         break;
@@ -630,12 +707,12 @@ export class MobileCrane extends Vehicle {
       case 'hoist':
         this.slingT = 1;
         this.swivelTo(dt, to.yaw);
-        if (this.driveBoom(dt, from.x, Math.max(Math.max(from.y, to.y) + drop + 2.5, this.topAlong(w, from, to) + drop + 1.5), from.z, w) || L.t > 8) { L.phase = 'toDrop'; L.t = 0; }
+        if (this.driveBoom(dt, from.x, Math.max(Math.max(from.y, to.y) + drop + 2.0, this.topAlong(w, from, to) + drop + 1.5), from.z, w) || L.t > 8) { L.phase = 'toDrop'; L.t = 0; }
         break;
       case 'toDrop':
         this.slingT = 1;
         this.swivelTo(dt, to.yaw);
-        if (this.driveBoom(dt, to.x, Math.max(Math.max(from.y, to.y) + drop + 2.5, this.topAlong(w, from, to) + drop + 1.5), to.z, w)) { L.phase = 'lowerDrop'; L.t = 0; }
+        if (this.driveBoom(dt, to.x, Math.max(Math.max(from.y, to.y) + drop + 2.0, this.topAlong(w, from, to) + drop + 1.5), to.z, w)) { L.phase = 'lowerDrop'; L.t = 0; }
         break;
       case 'lowerDrop': {
         this.slingT = 1;
@@ -643,16 +720,26 @@ export class MobileCrane extends Vehicle {
         const atDrop = this.driveBoom(dt, to.x, to.y + drop, to.z, w);
         if (atDrop && aligned) {
           this.holdX = to.x; this.holdY = to.y + drop; this.holdZ = to.z; this.holdYaw = to.yaw;
-          w.logistics.dropLoad(t, this.loadUnits); this.loadMat = ''; this.loadUnits = 0;
+          if (t.d.hold) { L.phase = 'held'; L.t = 0; t.state = 'completing'; break; }
+          w.logistics.dropLoad(t, this.loadUnits); this.loadMat = ''; this.loadUnits = 0; this.loadPart = ''; this.loadLen = 0;
           L.phase = 'release'; L.t = 0; t.state = 'completing';
         }
         break;
       }
+      case 'held':
+        this.swivelTo(dt, this.holdYaw);
+        this.driveBoom(dt, this.holdX, this.holdY, this.holdZ, w);
+        if (t.d.rel) {
+          w.logistics.dropLoad(t, 1);
+          this.loadMat = ''; this.loadUnits = 0; this.loadPart = ''; this.loadLen = 0;
+          L.phase = 'release'; L.t = 0;
+        }
+        break;
       case 'release':
         this.swivelTo(dt, this.holdYaw);
         this.driveBoom(dt, this.holdX, this.holdY, this.holdZ, w);
         this.slingT = Math.max(0, 1 - L.t / 1.7);
-        if (L.t >= 1.9) { this.slingT = 0; this.slingMat = ''; this.slingUnits = 0; L.phase = 'clear'; L.t = 0; }
+        if (L.t >= 1.9) { this.clearSling(); L.phase = 'clear'; L.t = 0; }
         break;
       case 'clear':
         if (this.driveBoom(dt, this.holdX, this.holdY + 3.5, this.holdZ, w) || L.t > 5) { L.phase = ''; w.tasks.complete(w, t); }

@@ -16,7 +16,7 @@ import { PumpTruck, Forklift, Flatbed } from './agents/trucks.ts';
 import type { Vehicle } from './vehicle.ts';
 import { tileCx, tileCz } from './layout.ts';
 import { landingState } from './landing.ts';
-import { craneBlockers, craneOptsFor } from './craneSite.ts';
+import { craneBlockers, craneOptsFor, defaultSite, type SiteConfig } from './craneSite.ts';
 import { settleCrane } from './craneWorks.ts';
 
 const SURNAMES = '陳林黃張李王吳劉蔡楊許鄭謝郭洪曾邱廖賴周葉蘇莊呂江何蕭羅高潘簡朱鍾彭游詹胡施沈余盧梁趙顏柯翁魏孫戴'.split('');
@@ -88,11 +88,12 @@ function preloadedFacade(w: World, b: Building) {
   }
 }
 
-export interface SiteOpts { roughD?: boolean; stockpile?: boolean; predig?: Partial<Record<string, number>> }
+export interface SiteOpts { roughD?: boolean; stockpile?: boolean; predig?: Partial<Record<string, number>>; site?: SiteConfig }
 /** Lot terrain, surfaces, storage pads — no construction progress, machines or crews. */
 export function baseSite(seed = 20261130, o: SiteOpts = {}): World {
   const { roughD = true, stockpile = true, predig = {} } = o;
   const w = new World(seed);
+  if (o.site) w.site = o.site;
   buildStatic(w);
   const T = w.terrain;
   // ---- terrain: base, rough plot, stockpile, surfaces
@@ -259,8 +260,6 @@ function progressedSite(seed: number, o: ProgressOpts): World {
   put(new Roller(), `${MACHINE_LABEL.roller} RR-1`, 'plotD', 3, 33, -Math.PI / 2);
   const pump = put(new PumpTruck(), `${MACHINE_LABEL.pump} PT-1`, 'pumpA');
   pump.rti = 22; pump.rtj = 16; pump.rdir = 0;
-  const mc = put(new MobileCrane(), `${MACHINE_LABEL.mobileCrane} MC-1`, 'mcB'); mc.state = 'ready'; mc.out = 1; mc.assignZone = 'B';
-  mc.rti = 11; mc.rtj = 22; mc.rdir = 3;
   const fl = put(new Forklift(), `${MACHINE_LABEL.forklift} FL-1`, 'yard', 8, -30, 0);
   fl.rti = 31; fl.rtj = 15; fl.rdir = 1;
   // a rebar delivery is being unloaded
@@ -317,11 +316,11 @@ export interface Crew { rebar?: number; carpenter?: number; concrete?: number; l
 export interface Fleet { excavator?: number; dumpTruck?: number; loader?: number; bulldozer?: number; roller?: number; pileRig?: number; pump?: number; mobileCrane?: number; forklift?: number }
 export interface GreenOpts { seed?: number; crew?: Crew; fleet?: Fleet; stock?: number; roughD?: boolean }
 export const FULL_CREW: Crew = { rebar: 7, carpenter: 7, concrete: 4, laborer: 10, facade: 4, mep: 3 };
-export const FULL_FLEET: Fleet = { excavator: 1, dumpTruck: 3, loader: 1, bulldozer: 1, roller: 1, pileRig: 1, pump: 1, mobileCrane: 1, forklift: 1 };
+export const FULL_FLEET: Fleet = { excavator: 1, dumpTruck: 3, loader: 1, bulldozer: 1, roller: 1, pileRig: 1, pump: 1, mobileCrane: 0, forklift: 1 };
 
 /** Empty lot: no construction progress; crews and machines already on site and set up. */
 export function greenfield(o: GreenOpts = {}): World {
-  const w = baseSite(o.seed ?? 7, { roughD: o.roughD ?? true });
+  const w = baseSite(o.seed ?? 7, { roughD: o.roughD ?? true, site: defaultSite(BUILDINGS, { type: 'tied', erect: true }) });
   addInfrastructure(w);
   const stock = o.stock ?? 1;
   fillPads(w, 'rebar', 9 * stock); fillPads(w, 'formwork', 16 * stock); fillPads(w, 'facade', 7 * stock); fillPads(w, 'mep', 7 * stock); fillPads(w, 'blocks', 5 * stock);
@@ -341,7 +340,7 @@ export function greenfield(o: GreenOpts = {}): World {
     roller: (k) => placeMachine(w, new Roller(), `${MACHINE_LABEL.roller} RR-${k + 1}`, 'plotD', 3 - k * 4, 33, -Math.PI / 2),
     pileRig: (k) => placeMachine(w, new PileRig(), `${MACHINE_LABEL.pileRig} PR-${k + 1}`, 'pitA', -43 - k * 5, 2, Math.PI / 2),
     pump: (k) => { const p = placeMachine(w, new PumpTruck(), `${MACHINE_LABEL.pump} PT-${k + 1}`, ['pumpA', 'pumpB', 'pumpC'][k] ?? 'pumpA'); p.rti = 22; p.rtj = 16; p.rdir = 0; return p; },
-    mobileCrane: (k) => { const mc = placeMachine(w, new MobileCrane(), `${MACHINE_LABEL.mobileCrane} MC-${k + 1}`, 'mcB'); mc.state = 'ready'; mc.out = 1; mc.assignZone = 'B'; return mc; },
+    mobileCrane: (k) => { const z = ['mcCrane', 'mcYard', 'mcB'][k] ?? 'mcCrane'; const mc = placeMachine(w, new MobileCrane(), `${MACHINE_LABEL.mobileCrane} MC-${k + 1}`, z); mc.home = z; mc.state = 'ready'; mc.out = 1; return mc; },
     forklift: (k) => placeMachine(w, new Forklift(), `${MACHINE_LABEL.forklift} FL-${k + 1}`, 'yard', 8 - k * 4, -30, 0),
   };
   for (const k of Object.keys(make) as (keyof Fleet)[]) for (let i = 0; i < (fl[k] ?? 0); i++) make[k](i);

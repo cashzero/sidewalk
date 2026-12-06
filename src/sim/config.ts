@@ -66,7 +66,7 @@ export const WAGE_PER_DAY: Record<Trade, number> = {
  * Crane parts (sections, ties, climbing gear) are rented and paid when delivered; transport per truck.
  */
 export const CRANE_FEE = {
-  erect: 68000, dismantle: 52000, jackSection: 3200, tie: 9800, untie: 6200, climb: 14000,
+  found: 42000, erect: 68000, dismantle: 52000, jackSection: 3200, tie: 9800, untie: 6200, climb: 14000,
   sectionRent: 1800, tieRent: 5200, climbGear: 9600, truck: 1400, patch: 900, closure: 2600,
 } as const;
 export const NIGHT_WAGE_FACTOR = 1.3;

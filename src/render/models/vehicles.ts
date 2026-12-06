@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { M, mat, box, cyl, grp, bakeGrime, PAL, TEX, profileGeo, boxGeo, freeze, flattenStatic, ScreenRope, dedupeMaterial } from '../kit.ts';
-import { partObject } from './craneParts.ts';
-import { bedPartSlot, type PartKind } from '../../sim/craneGeometry.ts';
+import { partObject, partHookRig } from './craneParts.ts';
+import { bedPartSlot, PART_CODE0, type PartKind } from '../../sim/craneGeometry.ts';
 import type { World } from '../../sim/world.ts';
 import type { CityCar, PumpTruck } from '../../sim/agents/trucks.ts';
 import { pumpPipeline } from './pumpPipeline.ts';
@@ -752,8 +752,11 @@ export function mobileCraneModel(detail: () => VehicleDetail = () => 0): Model {
   freeze(hookG);
   const load = new THREE.Group(); hookG.add(load);
   const slings = cargoSlings(load, -0.33, 1.60);
+  const partCables = new THREE.Group();
+  const parts = partHookRig(hookG, partCables);
+  const eyeW = new THREE.Vector3();
   const rA = new THREE.Vector3(), rB = new THREE.Vector3();
-  const extra: THREE.Object3D[] = [hookG, cable.mesh, slings.group];
+  const extra: THREE.Object3D[] = [hookG, cable.mesh, slings.group, partCables];
   bakeGrime(fallback, 2.6, 0.3, 11); freeze(fallback);
   let mounted: ReturnType<typeof mobileCraneAsset>;
   let lastKey = '', lastSlingKey = '';
@@ -809,20 +812,24 @@ export function mobileCraneModel(detail: () => VehicleDetail = () => 0): Model {
       const slingT = lj(e, 10, a);
       const sCode = Math.round(e.j[11] ?? 0), sUnits = e.j[12] ?? 0;
       const sCount = Math.ceil(sUnits - 1e-6);
+      const isPart = code >= PART_CODE0, sIsPart = sCode >= PART_CODE0;
       load.rotation.y = loadYaw;
-      const key = code + ':' + count;
+      const key = isPart ? '' : code + ':' + count;
       if (key !== lastKey) {
         lastKey = key;
-        buildCargo(load, code, units, 'hook'); load.traverse(markPickRoot);
+        buildCargo(load, isPart ? 0 : code, units, 'hook'); load.traverse(markPickRoot);
       }
-      const slingKey = sCode + ':' + sCount;
+      const slingKey = sIsPart ? '' : sCode + ':' + sCount;
       if (slingKey !== lastSlingKey) {
         lastSlingKey = slingKey;
-        const lm: CraneLoadMat | undefined = sCode === SCAFFOLD_MAT_CODE ? 'scaffold' : MATERIALS[sCode - 1];
+        const lm: CraneLoadMat | undefined = sIsPart ? undefined : sCode === SCAFFOLD_MAT_CODE ? 'scaffold' : MATERIALS[sCode - 1];
         slings.setLoad(lm, sCount);
       }
-      slings.setProgress(slingT);
+      slings.setProgress(sIsPart ? 0 : slingT);
       slings.update();
+      eyeW.set(hookG.position.x, hookG.position.y - 0.33, hookG.position.z);
+      parts.update(isPart ? code : 0, sIsPart ? sCode : 0, e.j[13] ?? 0, slingT, loadYaw, 0, 0, eyeW);
+      parts.cargo.traverse(markPickRoot);
       lights(root, night, false);
     },
     hook: () => hookG.position.clone(),

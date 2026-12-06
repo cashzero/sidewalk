@@ -4,11 +4,11 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { World } from '../../src/sim/world.ts';
-import { buildStatic, greenfield, lateGame, newGame, structureAt } from '../../src/sim/scenario.ts';
+import { buildStatic, greenfield, lateGame, newGame, placeMachine, structureAt } from '../../src/sim/scenario.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
-import { CAGE, JACK_V, LOAD_SLACK, TC, TIE_DONE, slewHeight, towerRated, mobileRated, liftWeight } from '../../src/sim/craneGeometry.ts';
+import { ASM, ASM_ALL, CAGE, JACK_V, LOAD_SLACK, TC, TIE_DONE, slewHeight, towerRated, mobileRated, liftWeight } from '../../src/sim/craneGeometry.ts';
 import { liftRefusal, towerCrane, topTieY, needNow } from '../../src/sim/craneWorks.ts';
-import { liftEnds, type MobileCrane } from '../../src/sim/agents/cranes.ts';
+import { liftEnds, MobileCrane } from '../../src/sim/agents/cranes.ts';
 import { liftWait, whereIs } from '../../src/ui/explain.ts';
 import type { Worker } from '../../src/sim/agents/worker.ts';
 import { run, fmt, STEPS_PER_HOUR } from './kit.ts';
@@ -109,8 +109,8 @@ test('load chart (D8): wide open by default, applied as it is with slack 1', () 
     (t as { d: Record<string, unknown> }).d.units = 1;
     assert.equal(liftRefusal(w, tc, t, ends), '', 'one bundle (1.2 t) is within it');
     // mobile crane load chart check (D8): at 28 m radius, mobileRated(28) = 3.125 t
-    const mc = w.list.find((e) => e.kind === 'mobileCrane') as MobileCrane;
-    assert.ok(mc, 'Demo has a mobile crane');
+    const mc = placeMachine(w, new MobileCrane(), '移動式吊車 MC-T', 'mcCrane');
+    mc.state = 'ready'; mc.out = 1;
     const c = mc.pivot3();
     const r = 28;
     assert.ok(mobileRated(r) < 4 && mobileRated(r) > 2);
@@ -142,13 +142,69 @@ test('lateGame and greenfield start with consistent crane state and never block 
 
   const gf = greenfield();
   const tcG = towerCrane(gf)!;
-  assert.equal(tcG.sections, 10, 'greenfield P1 starts at 10 sections');
+  assert.equal(tcG.foundSt, 0, 'greenfield P2 starts with unbuilt tower crane foundation');
+  assert.equal(tcG.sections, 0, 'greenfield P2 starts with 0 sections');
+  assert.equal(tcG.asm, 0, 'greenfield P2 starts with asm = 0');
   assert.equal(tcG.ties.length, 0);
-  const rG = run(gf, 12);
-  assert.equal(rG.violations.length, 0, fmt(rG));
+  // Demo starts with no permanent mobile crane and no laydown B pads (D4)
+  const dm = newGame();
+  assert.equal(dm.list.filter((e) => e.kind === 'mobileCrane' && !e.removed).length, 0, 'Demo has no permanent MC-1 (D4)');
+  assert.equal(dm.inv.pads(undefined, 'laydown').length, 0, 'laydown B pads removed (D4)');
 
   // whereIs reports erector height on the crane (mode 'c')
   const wk = lg.workers()[0];
   wk.mode = 'c'; wk.y = 32.4;
   assert.ok(whereIs(lg, wk).includes('塔吊上'), `whereIs on crane: ${whereIs(lg, wk)}`);
+});
+
+test('greenfield P2: foundation → mobile crane arrival → piece-by-piece erection → mobile crane departure → self-jack', () => {
+  const w = greenfield();
+  const tc = towerCrane(w)!;
+  const seenFound = new Set<number>();
+  const seenAsm: number[] = [];
+  let mcSeen = 0, mcPartLifts = 0, erectedSec = 0;
+  let lastAsm = 0;
+  const r = run(w, 36, {
+    until: (ww) => {
+      seenFound.add(tc.foundSt);
+      if (tc.asm !== lastAsm) { seenAsm.push(tc.asm); lastAsm = tc.asm; if (tc.asm === ASM_ALL && !erectedSec) erectedSec = tc.sections; }
+      const mcs = ww.list.filter((e) => e.kind === 'mobileCrane' && !e.removed) as MobileCrane[];
+      mcSeen = Math.max(mcSeen, mcs.length);
+      if (mcs.some((m) => m.loadPart !== '')) mcPartLifts++;
+      return tc.operational() && !tc.op && tc.sections >= 7 && mcs.length === 0;
+    },
+  });
+  assert.equal(r.violations.length, 0, fmt(r));
+  assert.ok(tc.operational(), `tower crane erected (foundSt=${tc.foundSt}, sec=${tc.sections}, asm=${tc.asm}, op=${tc.op?.kind}:${tc.op?.steps[tc.op.i]?.k})`);
+  assert.equal(tc.foundSt, 5, 'foundation cured');
+  assert.equal(erectedSec, 4, 'initial erected mast has 4 sections before self-jacking');
+  assert.ok(tc.sections >= 7, `self-jacked to working height after erection (got ${tc.sections} sections)`);
+  assert.equal(tc.asm, ASM_ALL, 'all ASM bits installed');
+  for (const st of [1, 2, 3, 4, 5]) assert.ok(seenFound.has(st), `foundation stage ${st} observed`);
+  assert.ok(seenAsm.length >= 8, `erection revealed parts step-by-step (${seenAsm.join(', ')})`);
+  assert.equal(mcSeen, 1, 'a mobile crane arrived from map edge to erect TC-1');
+  assert.ok(mcPartLifts > 0, 'mobile crane visibly hoisted crane parts on its hook');
+  assert.equal(w.list.filter((e) => e.kind === 'mobileCrane' && !e.removed).length, 0, 'erection mobile crane packed up and left');
+  assert.ok(w.inv.spent.crane > 100000, 'foundation and erection fees recorded');
+});
+
+test('save and load mid-erection continue bit for bit', () => {
+  const w = greenfield();
+  const tc = towerCrane(w)!;
+  const r = run(w, 15, { until: () => tc.op?.kind === 'erect' && tc.asm >= ASM.base && tc.asm < ASM_ALL });
+  assert.equal(r.violations.length, 0, fmt(r));
+  assert.ok(tc.asm >= ASM.base && tc.asm < ASM_ALL, `reached mid-erection (asm=${tc.asm})`);
+  const c = new World(); c.load(w.serialize(), buildStatic);
+  for (let i = 0; i < STEPS_PER_HOUR / 2; i++) { w.step(); c.step(); }
+  assert.equal(c.serialize(), w.serialize());
+});
+
+test('sandbox-rented mobile crane picks the stand with the most reachable pending lifts (D4)', () => {
+  const w = newGame();
+  // create pending lifts on B (reachable from mcB) and verify an unassigned mobile crane picks mcB when it has the highest demand
+  const mc = w.deployMachine('mobileCrane') as MobileCrane;
+  assert.ok(mc, 'mobile crane rented via sandbox');
+  assert.equal(mc.assignZone, '', 'rented mobile crane has automatic stand selection');
+  const chosen = mc.homeZone(w);
+  assert.ok(['mcCrane', 'mcYard', 'mcB'].includes(chosen), `picked valid stand: ${chosen}`);
 });

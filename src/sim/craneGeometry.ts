@@ -82,8 +82,9 @@ export const HUNG_BOTTOM = CAGE.raise - 0.03;
 /** Bottom of a section where the crane hands it to (or takes it from) the introduction trolley, below S. */
 export const HANDOVER_BOTTOM = 6.3;
 /** Speeds (m/s): cylinder extending / retracting, rolling a section in or out, the introduction hoist, the section
- *  set down on the mast, the top lowered onto the new section. */
-export const JACK_V = { cyl: 0.06, retract: 0.12, roll: 0.12, hoist: 0.15, seat: 0.01, lower: 0.03 } as const;
+ *  set down on the mast, the top lowered onto the new section. Tuned so one section takes ~35–42 game minutes
+ *  (docs/TOWER_CRANE.md §5.6) while staying visibly smooth at 1x speed. */
+export const JACK_V = { cyl: 0.22, retract: 0.42, roll: 0.42, hoist: 0.50, seat: 0.04, lower: 0.14 } as const;
 
 /**
  * The ladder inside the mast (rails on the mast-local +z face). People climb it facing +z with their body `z` from the
@@ -95,7 +96,7 @@ export const JACK_V = { cyl: 0.06, retract: 0.12, roll: 0.12, hoist: 0.15, seat:
  */
 export const LADDER = { z: 0.4, enter: 0.82, step: 0.74, inZ: 1.87, topZ: 2.75, footZ: 3.4, approachZ: 4.7, waitZ: 5.0 } as const;
 /** Climbing speed on the mast ladder (m/s). */
-export const LADDER_V = 0.7;
+export const LADDER_V = 1.5;
 
 /** Section-local feet height for a world height y on a mast based at `baseY`. */
 export const sectionLocal = (y: number, baseY: number = TC.base) => {
@@ -229,11 +230,11 @@ export const PART: Record<PartKind, PartDef> = {
   collar: { len: 2.9, wid: 1.45, h: 0.4, t: 0.6, label: '附著框' },
   rod: { len: 4.4, wid: 0.18, h: 0.18, t: 0.35, label: '附著桿' },
   base: { len: 2.04, wid: 2.04, h: 2.8, t: 2.1, label: '基礎節' },
-  cage: { len: 3.0, wid: 3.0, h: 6.6, t: 4.2, label: '頂升套架' },
+  cage: { len: 2.7, wid: 2.7, h: 6.6, t: 4.2, label: '頂升套架' },
   slew: { len: 2.64, wid: 2.53, h: 2.6, t: 6.5, label: '迴轉台與駕駛室' },
-  cjib: { len: 15.0, wid: 2.14, h: 1.3, t: 3.4, label: '平衡臂' },
+  cjib: { len: 6.0, wid: 2.14, h: 1.3, t: 3.4, label: '平衡臂' },
   ballast: { len: 1.87, wid: 0.62, h: 1.61, t: 3.5, label: '配重塊' },
-  jib: { len: 18.0, wid: 1.9, h: 2.4, t: 1.9, label: '吊臂段' },
+  jib: { len: 6.0, wid: 1.9, h: 2.4, t: 1.9, label: '吊臂段' },
   hook: { len: 1.62, wid: 1.62, h: 1.4, t: 0.9, label: '小車與吊鉤' },
   climb: { len: 3.0, wid: 3.0, h: 0.35, t: 1.6, label: '爬升框' },
   cbeam: { len: 3.4, wid: 0.3, h: 0.5, t: 0.8, label: '爬升梁' },
@@ -271,6 +272,12 @@ export const isUpright = (k: PartKind) => k === 'mast' || k === 'base' || k === 
  */
 export function padSlot(k: PartKind, i: number): { x: number; z: number; y: number; along: boolean } {
   if (isUpright(k)) { const [x, z] = CRANE_PAD.upright[i % 6]; return { x, z, y: Math.floor(i / 6) * PART[k].h, along: false }; }
+  if (k === 'cage') return { x: 1.8, z: 1.8, y: 0, along: false };
+  if (k === 'slew') return { x: 1.8, z: -1.7, y: 0, along: false };
+  if (k === 'cjib') return { x: -1.8, z: -2.4, y: 0, along: true };
+  if (k === 'jib') return i < 2 ? { x: -1.8, z: 0.0, y: i * (PART.jib.h + 0.04), along: true } : { x: -1.8, z: 2.4, y: (i - 2) * (PART.jib.h + 0.04), along: true };
+  if (k === 'ballast') return { x: 3.2 + (i % 2) * 1.1, z: -2.2 + Math.floor(i / 2) * 2.3, y: 0, along: false };
+  if (k === 'hook') return { x: 3.6, z: 2.5, y: 0, along: false };
   if (k === 'collar') return { x: 2.0, z: -1.0 + (i >> 1) * 1.8, y: (i & 1) * (PART.collar.h + 0.04), along: true };
   if (k === 'rod') return { x: 2.7, z: -3.25 + (i % 3) * 0.42, y: Math.floor(i / 3) * 0.22, along: true };
   if (k === 'climb') return { x: 3.4, z: 1.9, y: i * (PART.climb.h + 0.04), along: true };
@@ -281,14 +288,16 @@ export function padSlot(k: PartKind, i: number): { x: number; z: number; y: numb
 /** Flatbed slots for crane parts (truck-local: `a` along the bed from BED.z, `c` across, `y` above the bed). */
 export function bedPartSlot(k: PartKind, i: number): { a: number; c: number; y: number } {
   if (isUpright(k)) return { a: 2.1 - i * 2.12, c: 0, y: 0 };
+  if (k === 'ballast') return { a: 1.3 - i * 2.6, c: 0, y: 0 };
+  if (k === 'jib') return { a: 0, c: 0, y: i * (PART.jib.h + 0.04) };
   if (k === 'collar') return { a: 1.6, c: 0, y: i * (PART.collar.h + 0.04) };
   if (k === 'rod') return { a: -0.2, c: i % 2 ? 0.95 : -0.95, y: Math.floor(i / 2) * 0.2 };
   if (k === 'climb') return { a: 1.4, c: 0, y: i * (PART.climb.h + 0.04) };
   if (k === 'cbeam') return { a: -1.9, c: -0.45 + (i % 4) * 0.3, y: Math.floor(i / 4) * 0.54 };
-  return { a: 0, c: 0, y: i * 0.5 };
+  return { a: 0, c: 0, y: 0 };
 }
 /** How many parts of a kind one flatbed carries. */
-export const BED_CAP: Partial<Record<PartKind, number>> = { mast: 3, base: 3, hmast: 3, collar: 2, rod: 3, climb: 2, cbeam: 4 };
+export const BED_CAP: Partial<Record<PartKind, number>> = { mast: 3, base: 3, hmast: 3, ballast: 2, jib: 2, collar: 2, rod: 3, climb: 2, cbeam: 4 };
 
 // ------------------------------------------------------------------ load capacity (D8)
 /** Weight of one unit of each material on a crane hook (t). */

@@ -7,7 +7,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { bindConcretePumpAsset, pumpHoseExtend } from '../../src/render/models/concretePumpAsset.ts';
 import { PumpTruck, PUMP_L, PUMP_OUTLET_DROP, PUMP_FOLDED_REAR, PUMP_HIGH, PUMP_HIGH_LOW, solveBoom } from '../../src/sim/agents/trucks.ts';
 import type { TowerCrane } from '../../src/sim/agents/cranes.ts';
-import { slewHeight } from '../../src/sim/craneGeometry.ts';
+import { ASM_ALL, slewHeight } from '../../src/sim/craneGeometry.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
 import { buildStatic, greenfield, newGame } from '../../src/sim/scenario.ts';
 
@@ -167,7 +167,7 @@ test('pump boom unfolds and folds in stages without clipping the carrier or grou
   for (const [name, offset, sections, high] of cases) {
     const w = greenfield();
     const tc = w.list.find((e) => e.kind === 'towerCrane') as TowerCrane;
-    tc.sections = sections; tc.slewY = slewHeight(sections, tc.baseY);
+    tc.sections = sections; tc.slewY = slewHeight(sections, tc.baseY); tc.asm = ASM_ALL;
     const pump = w.list.find((e) => e instanceof PumpTruck)!;
     // Place pump in open yard, facing +X (yaw = pi/2), so rear is -X and lateral is +Z
     pump.x = -24; pump.z = -14; pump.y = 0; pump.yaw = Math.PI / 2; pump.out = 1;

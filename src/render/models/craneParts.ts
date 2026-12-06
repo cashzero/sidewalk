@@ -48,7 +48,7 @@ const cache = new Map<string, Piece[]>();
 
 /** Geometry pieces (by material) of one part; rods take their length. */
 export function partPieces(k: PartKind, len = 0): Piece[] {
-  const L = k === 'rod' && len > 0.5 ? Math.round(len * 100) / 100 : PART[k].len;
+  const L = (k === 'rod' || k === 'jib' || k === 'cjib') && len > 0.5 ? Math.round(len * 100) / 100 : PART[k].len;
   const key = `${k}:${L}`;
   const hit = cache.get(key);
   if (hit) return hit;
@@ -127,10 +127,14 @@ export function partPieces(k: PartKind, len = 0): Piece[] {
       break;
     }
     case 'cage': {
-      // the jacking cage, lying on its side for transport: four posts and the ring beams
-      const p = 1.3, g: THREE.BufferGeometry[] = [];
-      for (const x of [-p, p]) for (const y of [0.06, 2 * p - 0.06]) g.push(B(0.12, 0.12, L, x, y, 0));
-      for (const z of [-L / 2 + 0.06, 0, L / 2 - 0.06]) for (const x of [-p, p]) g.push(B(0.12, 2 * p - 0.24, 0.12, x, p, z));
+      // the jacking cage upright (4 corner posts + top/mid/bottom ring beams), matching CAGE.height = 6.6
+      const p = 1.3, H = d.h, s = 0.12, g: THREE.BufferGeometry[] = [];
+      for (const x of [-p, p]) for (const z of [-p, p]) g.push(B(s, H, s, x, H / 2, z));
+      for (const y of [s / 2, H / 2, H - s / 2]) {
+        const span = 2 * p - s;
+        g.push(B(span, s, s, 0, y, -p), B(s, s, span, p, y, 0), B(s, s, span, -p, y, 0));
+        if (y < H / 2) g.push(B(span, s, s, 0, y, p));
+      }
       out = [{ geo: merge(g), m: M.paint }];
       break;
     }
@@ -173,7 +177,7 @@ export function partObject(k: PartKind, len = 0): THREE.Group {
  * legs from the hook eye reach `partSlingRise` above the top.
  */
 export function partLugs(k: PartKind, len = 0): THREE.Vector3[] {
-  const d = PART[k], L = k === 'rod' && len > 0.5 ? len : d.len;
+  const d = PART[k], L = (k === 'rod' || k === 'jib' || k === 'cjib') && len > 0.5 ? len : d.len;
   const top = k === 'rod' ? d.h : d.h;
   if (k === 'rod' || k === 'cbeam' || k === 'rcBoom' || k === 'jib' || k === 'cjib') return [V(0, top, -L * 0.3), V(0, top, L * 0.3)];
   if (k === 'mast' || k === 'base') return [V(-0.62, top, -0.7), V(0.62, top, -0.7), V(0.62, top, 0.7), V(-0.62, top, 0.7)];

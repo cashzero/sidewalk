@@ -92,39 +92,49 @@ def mast(lod):
     return m
 
 
-def jib(lod):
+def jib_section(lod, i0, i1, tip_end=False):
     m = Mesh()
     # A tall first section transfers load into the compact head. Trolley rails stay level.
     zs = (1.32,5.8,10.0,14.2,18.4,22.6,26.8,31,35.2,39.4,43.6,47.8,52, JIB_END)
     ws = (1.93,1.76,1.67,1.67,1.67,1.67,1.67,1.67,1.67,1.67,1.67,1.67,1.67,1.67)
     hs = (2.63,2.62,2.18,1.92,1.92,1.92,1.83,1.83,1.75,1.55,1.46,1.39,1.31,.92)
-    for i, (z, end) in enumerate(zip(zs,zs[1:])):
-        crown = (0,RAIL_Y+hs[i],z)
-        tip = (0,RAIL_Y+hs[i+1],end)
+    for i in range(i0, i1):
+        z, end = zs[i], zs[i+1]
+        # trim chord ends by 4 mm at erection split joints so adjacent sections never share coplanar end caps
+        za = z + (.004 if i == i0 and i0 > 0 else 0)
+        zb = end - (.004 if i + 1 == i1 and not tip_end else 0)
+        crown = (0,RAIL_Y+hs[i],za)
+        tip = (0,RAIL_Y+hs[i+1],zb)
         bar(m,crown,tip,.14, LIGHT, (1,0,0) if lod == 2 else None)
         for s in (-1,1):
-            a, b = (s*ws[i]/2,RAIL_Y,z), (s*ws[i+1]/2,RAIL_Y,end)
+            a, b = (s*ws[i]/2,RAIL_Y,za), (s*ws[i+1]/2,RAIL_Y,zb)
             normal = (1, .43*s, 0)
             bar(m,a,b,.15,PAINT,normal if lod == 2 else None)
             if lod == 2:
-                bar(m,(a[0],a[1]-.039,z),(b[0],b[1]-.039,end),.14,SHADE,(0,1,0))
+                bar(m,(a[0],a[1]-.039,za),(b[0],b[1]-.039,zb),.14,SHADE,(0,1,0))
             bar(m,a,crown,.077,SHADE,normal if lod else None)
             bar(m, a if i%2==0 else crown, tip if i%2==0 else b, .082, PAINT, normal if lod else None)
             if lod == 0:
-                q = (s*(ws[i]+ws[i+1])/4,RAIL_Y,(z+end)/2)
+                q = (s*(ws[i]+ws[i+1])/4,RAIL_Y,(za+zb)/2)
                 bar(m,q,crown if i%2==0 else tip,.063,LIGHT)
                 if i in (0,2,4,6,8,10,12):
                     for x,y in [(a[0],a[1]),(0,crown[1])]:
                         m.box((x,y+.011,z),(.217,.225,.16),SHADE)
         if lod <= 1:
-            bar(m,(-ws[i]/2,RAIL_Y+.07,z),(ws[i+1]/2,RAIL_Y+.07,end),.065,PAINT,(0,1,0) if lod else None)
-    for side in (-1,1):
-        m.box((side*.835,RAIL_Y-.06,54.8),(.13,.25,.17),DARK)
-    m.box((0,2.,54.76),(.104,.26,.104),METAL)
-    if lod == 0:
-        m.cylinder((-.18,1.38,54.64),(.18,1.38,54.64),.24,METAL,14)
-        m.cylinder((-.22,1.38,54.64),(.22,1.38,54.64),.09,GALV,8)
+            bar(m,(-ws[i]/2,RAIL_Y+.07,za),(ws[i+1]/2,RAIL_Y+.07,zb),.065,PAINT,(0,1,0) if lod else None)
+    if tip_end:
+        for side in (-1,1):
+            m.box((side*.835,RAIL_Y-.06,54.8),(.13,.25,.17),DARK)
+        m.box((0,2.,54.76),(.104,.26,.104),METAL)
+        if lod == 0:
+            m.cylinder((-.18,1.38,54.64),(.18,1.38,54.64),.24,METAL,14)
+            m.cylinder((-.22,1.38,54.64),(.22,1.38,54.64),.09,GALV,8)
     return m
+
+
+def jib_1(lod): return jib_section(lod, 0, 4, False)
+def jib_2(lod): return jib_section(lod, 4, 9, False)
+def jib_3(lod): return jib_section(lod, 9, 13, True)
 
 
 def railings(m, x, z0, z1, deck, lod):
@@ -148,13 +158,6 @@ def counterjib(lod):
             a = -1.64-i*3.54
             bar(m,(x,.70,a),(x,1.04,a-2.78),.091,PAINT,(1,0,0) if lod else None)
         railings(m,s*1.108,-12.22,-1.95,1.21,lod)
-    for z in [-15.3,-14.63,-13.96,-13.29] if lod < 2 else [-14.29]:
-        size = (1.87,1.61,.59 if lod < 2 else 2.60)
-        if lod == 0:
-            m.section((0,1.43,z),size,.079,STONE)
-            m.cylinder((-.17,2.253,z),(.17,2.253,z),.037,METAL,6)
-        else:
-            m.box((0,1.43,z),size,STONE)
     m.box((0,1.55,-5.42),(1.64,.68,1.85),METAL)
     if lod < 2:
         for x,x2,r,tint in [(-.56,.56,.35,DARK),(-.66,-.56,.45,GALV),(.56,.66,.45,GALV)]:
@@ -166,6 +169,27 @@ def counterjib(lod):
         for x in (-.84,.84):
             bar(m,(x,1.32,-12.84),(x,1.32,-6.58),.064,DARK)
     return m
+
+
+def ballast_block(lod, zs):
+    m = Mesh()
+    if lod == 2 and len(zs) > 1:
+        zc = (zs[0] + zs[-1]) / 2
+        span = abs(zs[-1] - zs[0]) + .59
+        m.box((0,1.43,zc),(1.87,1.61,span),STONE)
+        return m
+    for z in zs:
+        size = (1.87,1.61,.59)
+        if lod == 0:
+            m.section((0,1.43,z),size,.079,STONE)
+            m.cylinder((-.17,2.253,z),(.17,2.253,z),.037,METAL,6)
+        else:
+            m.box((0,1.43,z),size,STONE)
+    return m
+
+
+def ballast_1(lod): return ballast_block(lod, [-15.3])
+def ballast_rest(lod): return ballast_block(lod, [-14.63, -13.96, -13.29])
 
 
 def slew_deck(lod):
@@ -298,8 +322,12 @@ def generate(source, glb):
     detail(root,'foundation',foot)
     detail(templates,'mast_segment',mast)
     detail(top,'slewing_platform',slew_deck)
-    detail(top,'jib',jib)
+    detail(top,'jib_1',jib_1)
+    detail(top,'jib_2',jib_2)
+    detail(top,'jib_3',jib_3)
     detail(top,'counter_jib',counterjib)
+    detail(top,'ballast_1',ballast_1)
+    detail(top,'ballast_rest',ballast_rest)
     detail(top,'cab_structure',lambda lod:cabin(lod)[0])
     # The far cabin has painted windows. Only the two near meshes need transparent glazing.
     glass = cabin(0)[1].build(rig,top,'cab_glazing',window,tint=False)

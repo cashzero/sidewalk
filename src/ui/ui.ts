@@ -688,10 +688,11 @@ export class UI {
     if (e.kind === 'towerCrane') h += this.towerCraneRows(e as TowerCrane);
     if (e.kind === 'mobileCrane') {
       const mc = e as MobileCrane;
-      if (mc.loadMat) {
+      if (mc.loadMat || mc.loadPart) {
         const r = Math.cos(mc.luff) * mc.boom;
-        const wt = liftWeight(mc.loadMat, mc.loadUnits);
-        h += this.row(tr('吊物'), `${esc(display(MATERIAL_LABEL[mc.loadMat as Material] ?? mc.loadMat))} · <span class="mono">${wt.toFixed(1)}</span> ${tr('t／額定')} <span class="mono">${mobileRated(r).toFixed(1)}</span> ${tr('t（半徑 {0} m）', r.toFixed(0))}`);
+        const wt = liftWeight(mc.loadMat, mc.loadUnits, mc.loadPart || undefined);
+        const name = mc.loadPart ? display(PART[mc.loadPart].label) : display(MATERIAL_LABEL[mc.loadMat as Material] ?? mc.loadMat);
+        h += this.row(tr('吊物'), `${esc(name)} · <span class="mono">${wt.toFixed(1)}</span> ${tr('t／額定')} <span class="mono">${mobileRated(r).toFixed(1)}</span> ${tr('t（半徑 {0} m）', r.toFixed(0))}`);
       }
     }
     if (e.kind === 'hoist') {
@@ -743,6 +744,10 @@ export class UI {
     const w = this.w;
     const lifts = w.tasks.list().filter((x) => x.type === 'lift' && x.state === 'pending');
     let h = this.row(tr('型式'), esc(display(CRANE_TYPE_LABEL[tc.ctype])));
+    if (tc.ctype !== 'climb' && tc.foundSt < 5) {
+      const fLabels = ['未開挖', '開挖中', 'PC 墊層', '鋼筋與預埋支腳', '澆置與養護'];
+      h += this.row(tr('塔吊基礎'), `${esc(tr(fLabels[tc.foundSt] ?? '施工中'))} <span class="mono">${Math.round((tc.foundP ?? 0) * 100)}%</span>`);
+    }
     h += this.row(tr('塔身'), `<span class="mono">${tc.sections}</span> ${tr('節 · 回轉面')} <span class="mono">${tc.slewY.toFixed(1)}</span> m`);
     const need = needNow(w), next = nextNeed(w, 1);
     h += this.row(tr('需求高度'), `${tr('目前')} <span class="mono">${need.toFixed(1)}</span> ${tr('m · 下一層澆置後')} <span class="mono">${next.toFixed(1)}</span> m`);

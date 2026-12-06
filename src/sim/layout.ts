@@ -233,13 +233,11 @@ const PIT_A_IN = [v(-49.5, 6.6), v(-46.5, 6.0), v(-44.0, 4.2), v(-42.2, 2.6), v(
 const PLOT_D_IN = [v(12.6, 30.0), v(12.4, 27.8), v(10.8, 26.4), v(7.5, 26.3), v(5.0, 26.8), v(3, 27)];
 const PIT_C_HOLD = v(44.0, 14.6);
 const PIT_C_IN = [PIT_C_HOLD, v(44.0, 16.8), v(43.6, 19.0), v(42.6, 20.7), v(40.5, 21.2), v(36, 21.2), v(25.5, 21.2)];
-/** Mobile-crane stand B's ground (carrier, outriggers and swing room): kept clear of other vehicles' ways (a static
- *  blocker to them), the mobile crane's own to stand on (MobileCrane.poseRig). */
-export const MC_STAND_B = { x0: -55.3, z0: 16.4, x1: -50.6, z1: 29.6 };
 export const ZONES: ZoneDef[] = [
   layBy('unload', '卸貨區', 'z', 22, -30, 1, 4.6, { pre: 10, post: 10 }),
   layBy('unload2', '卸貨區 2', 'x', -18, 4, -1, 4.6),
   layBy('mcYard', '吊車站（材料場）', 'z', 22, -29, 1, -4.8, { pre: 10, post: 10 }),
+  layBy('mcCrane', '吊車站（塔吊旁）', 'x', -18, 2, 1, 6.2, { pre: 12, post: 12 }),
   layBy('pumpA', '泵浦站 A', 'x', -18, -24, 1, 5.2),
   // (its holding bay 1 m further off R2 than the bay: clear of the tail of a mixer turning round on R2 beside it on its
   // way out)
@@ -295,13 +293,6 @@ export const ZONES: ZoneDef[] = [
     { pts: [v(13.5, -23), v(18.5, -22.5), v(22 - L, -19.5), v(22 - L, -17.5)], exitTile: [31, 16], exitFrom: [31, 15] },
     { pts: [v(13.5, -23), v(19.5, -23.5), v(22 + L, -25.5)], exitTile: [31, 14], exitFrom: [31, 15] },
   ], 3),
-  areaZone('laydownB', '轉運區 B', { x0: -57, z0: 10.5, x1: -39.5, z1: 16.5 }, { x: -50.5, z: 13.5, yaw: Math.PI / 2 }, [
-    { from: [11, 22], access: [11, 23], pts: [v(-58 + L, 14.5), v(-55.5, 13.6), v(-52.5, 13.5)] },
-    { from: [11, 24], access: [11, 23], pts: [v(-58 - L, 12), v(-56, 13.3), v(-52.5, 13.5)] },
-  ], [
-    { pts: [v(-52.5, 13.5), v(-55.5, 13.2), v(-58 + L, 11.2), v(-58 + L, 9.6)], exitTile: [11, 22], exitFrom: [11, 23] },
-    { pts: [v(-52.5, 13.5), v(-56, 14), v(-58 - L, 16.4), v(-58 - L, 17.8)], exitTile: [11, 24], exitFrom: [11, 23] },
-  ], 2),
   // shallow pit A: reached from the x=-58 site road across the open ground west of the pit. Like
   // every pit, one truck per excavator goes in; the next waits in the holding bay on that ground
   // (nose east, north of the way out) until the loading slot and the entrance are free
@@ -339,11 +330,6 @@ export function initialPads(): PadDef[] {
   add('blocks', -6.6, -28.8, 8);
   for (const x of [-3.8, -0.2, 3.4]) add('facade', x, -28.8, 4);
   for (const x of [6.8, 9.6]) add('mep', x, -28.8, 6);
-  // (laydown B: between building B, 1.5 m north of them, and the open ground south of them (pit A's, filled in by the
-  // time a mobile crane serves B): turned round so they are worked from that side, padSide — a forklift does not fit
-  // in north of them. docs/TRAFFIC.md T17)
-  add('rebar', -46, 12.2, 4, Math.PI, 'laydown');
-  add('formwork', -42.5, 12.6, 5, Math.PI, 'laydown');
   return pads;
 }
 export const PAD_SIZE: Record<Material, [number, number]> = {
@@ -475,9 +461,6 @@ export function staticBlockers(): Blocker[] {
   B(27.4, -43.5, 30.4, -40.5); // guard house
   B(59.2, -32, 62.5, -22); // canteen
   B(-43, -40, -37, -36); B(-48, -40, -42, -36); B(-53, -40.5, -47, -36.5);
-  // mobile-crane stand B (carrier, outriggers and swing room): vehicles route round it, not through
-  // it — trucks and the excavator working pit B used to path across the parked crane
-  B(MC_STAND_B.x0, MC_STAND_B.z0, MC_STAND_B.x1, MC_STAND_B.z1, 2);
   // Pit C timber lagging staging stack (north of pit C, clear of roads and parking bays)
   B(26.7, -0.5, 29.3, 0.9);
   // every prop standing on the ground (skips, sand pile, cable reels, form stacks, pallets, light towers, ...)

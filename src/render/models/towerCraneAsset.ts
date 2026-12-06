@@ -21,6 +21,18 @@ export function bindTowerCraneAsset(scene: THREE.Object3D) {
   const eye = node('hook_eye'), source = node('mast_segment');
   const foundation = scene.getObjectByName('foundation') ?? null;
   const beacon = node('beacons');
+  const opt = (name: string) => scene.getObjectByName(name);
+  const list = (...names: string[]) => names.map(opt).filter((o): o is THREE.Object3D => !!o);
+  const asmParts = {
+    slew: list('slewing_platform', 'cab_structure', 'cab_glazing'),
+    cjib: list('counter_jib'),
+    ball1: list('ballast_1'),
+    ball: list('ballast_rest'),
+    jib1: list('jib_1', 'jib'),
+    jib2: list('jib_2'),
+    jib3: list('jib_3', 'beacons'),
+    hook: [trolley, hook],
+  };
   if (!(source instanceof THREE.Mesh) || Array.isArray(source.material) ||
       !(beacon instanceof THREE.Mesh) || !(beacon.material instanceof THREE.MeshStandardMaterial)) {
     throw new Error('Tower crane model has invalid mast or beacon meshes');
@@ -43,7 +55,7 @@ export function bindTowerCraneAsset(scene: THREE.Object3D) {
   });
   const lamp = beacon.material.clone();
   beacon.material = lamp;
-  return { root, slew, trolley, trolleyRopes, hook, hookRopes, eye, lamp, mast, foundation, mastKey: { v: '' } };
+  return { root, slew, trolley, trolleyRopes, hook, hookRopes, eye, lamp, mast, foundation, asmParts, mastKey: { v: '' } };
 }
 
 export const towerCraneAsset = vehicleLods('tower-crane', bindTowerCraneAsset, true);

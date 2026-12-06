@@ -64,7 +64,6 @@ export class Logistics {
     this.planUnloads(w);
     this.planLifts(w);
     this.clearDecks(w);
-    this.planTransfers(w);
     this.dispatchMixers(w);
   }
 
@@ -426,26 +425,6 @@ export class Logistics {
       }
     }
   }
-  /** Forklift transfers yard → laydown B (only when a mobile crane serves B). */
-  planTransfers(w: World) {
-    const mc = w.list.find((e) => e.kind === 'mobileCrane' && e.assignZone === 'B');
-    if (!mc) return;
-    for (const lay of w.inv.pads(undefined, 'laydown')) {
-      const m = lay.material as Material;
-      const want = this.demands.filter((d) => d.mat === m && w.inv.stores[d.store]?.b === 'B').reduce((a, d) => a + d.units, 0);
-      if (want <= 0) continue;
-      const have = lay.stock[m] + lay.inbound[m];
-      if (have >= Math.min(lay.cap, want)) continue;
-      if (w.tasks.countBy((t) => t.type === 'transfer' && t.d.to === lay.id) >= 2) continue;
-      const src = w.inv.pads(m).filter((p) => w.inv.available(p, m) >= 1).sort((a, b) => w.inv.available(b, m) - w.inv.available(a, m))[0];
-      if (!src) continue;
-      const u = Math.min(2, w.inv.available(src, m), w.inv.space(lay, m));
-      if (u < 1) continue;
-      src.reserved[m] += u; lay.inbound[m] += u;
-      w.tasks.add(w, { type: 'transfer', prio: 3, kinds: ['forklift'], x: src.x, z: src.z, zone: 'yard', b: 'B', label: `轉運 ${MATERIAL_LABEL[m]} → 轉運區B`, d: { from: src.id, to: lay.id, mat: m, units: u } });
-    }
-  }
-
   // ------------------------------------------------------------------ lift callbacks
   onLiftAssigned(t: Task) {
     const w = this.w!;

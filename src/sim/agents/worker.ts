@@ -270,8 +270,8 @@ export class Worker extends Entity {
       case 'task': {
         const t = w.tasks.get(this.taskId);
         if (!t) { this.setState('idle'); this.carry = ''; break; }
-        // shift over: interruptible work stops (pours pause overnight, items in hand are finished)
-        if (!work && t.type !== 'carry' && t.type !== 'crane' && !(t.type === 'elem' && (this.phase === 'work' || this.phase === 'complete' || this.phase === 'return'))) {
+        // shift over: interruptible work stops (pours pause overnight, items in hand are finished; crane foundation tasks follow regular shifts)
+        if ((!work || (w.isLunch() && t.type === 'crane' && t.d.found)) && t.type !== 'carry' && !(t.type === 'crane' && !t.d.found) && !(t.type === 'elem' && (this.phase === 'work' || this.phase === 'complete' || this.phase === 'return'))) {
           w.tasks.release(w, t); this.finishTask(w); this.steps = []; this.hoistReq = false; this.inHoist = false;
           break;
         }

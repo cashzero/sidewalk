@@ -6,7 +6,7 @@ import { towerCraneModel } from '../../src/render/models/crane.ts';
 import { TOWER_CONTACTS, TOWER_CRANE_LOD, TOWER_MAST, bindTowerCraneAsset } from '../../src/render/models/towerCraneAsset.ts';
 import { chooseVehicleLod, type VehicleDetail, type VehicleLod } from '../../src/render/models/vehicleAsset.ts';
 import { TowerCrane } from '../../src/sim/agents/cranes.ts';
-import { CAGE, slewHeight } from '../../src/sim/craneGeometry.ts';
+import { ASM, ASM_ALL, CAGE, slewHeight } from '../../src/sim/craneGeometry.ts';
 import { TOWER_CRANE } from '../../src/sim/layout.ts';
 import { modelGltfLoader } from './model-gltf.ts';
 
@@ -36,8 +36,10 @@ test('tower crane LODs share working dimensions and meet the budget with all mas
     const matrix = new Matrix4();
     mast.getMatrixAt(count - 1, matrix);
     near(matrix.elements[13] + TOWER_MAST.section, rig.slew.position.y);
-    const jibEnd = new Box3().setFromObject(rig.root.getObjectByName('jib')!).max.z;
+    const jibEnd = new Box3().setFromObject(rig.root.getObjectByName('jib_3')!).max.z;
     assert.ok(Math.abs(jibEnd - TOWER_CRANE.jib) < .05, 'the angled end of the last chord fits the span');
+    assert.ok(rig.root.getObjectByName('jib_1') && rig.root.getObjectByName('jib_2'), 'jib split into 3 erection sections');
+    assert.ok(rig.root.getObjectByName('ballast_1') && rig.root.getObjectByName('ballast_rest'), 'ballast split into first block and remainder');
     const counterEnd = new Box3().setFromObject(rig.root.getObjectByName('counter_jib')!).min.z;
     assert.ok(Math.abs(counterEnd + TOWER_CRANE.counterJib) < .13);
     near(rig.trolley.position.y, TOWER_CONTACTS.rail);
@@ -142,4 +144,48 @@ test('tower crane far detail uses hysteresis without changing LOD for existing t
   assert.equal(chooseVehicleLod(125, 2, 'high', far), 0);
   assert.equal(chooseVehicleLod(41, 1, 'low', far), 2);
   assert.equal(chooseVehicleLod(31, 1, 'high'), 1);
+});
+
+test('tower crane erection bits reveal each assembly part progressively across LODs', async () => {
+  const rigs = await Promise.all(levels.map(loadRig));
+  const model = towerCraneModel(() => 0, (level) => rigs[level]);
+  const crane = new TowerCrane();
+  crane.foundSt = 0; crane.foundP = 0; crane.sections = 0; crane.asm = 0; crane.slewY = crane.baseY;
+  crane.syncJ(); crane.snapshot();
+  model.update(crane, 1, 0, 0);
+  const [hook, cables] = model.extra!;
+  assert.equal(rigs[0].foundation!.visible, false, 'foundation hidden while still being built');
+  assert.equal(rigs[0].mast.visible, false, 'mast hidden at 0 sections');
+  assert.equal(rigs[0].slew.visible, false, 'slew hidden before erection');
+  assert.equal(cables.getObjectByName('hoist_rope_0')!.visible, false, 'ropes hidden before hook installed');
+
+  // progressive assembly sequence
+  crane.foundSt = 5; crane.foundP = 1; crane.sections = 4; crane.slewY = slewHeight(4);
+  crane.asm = ASM.base | ASM.cage | ASM.slew;
+  crane.syncJ(); crane.snapshot();
+  model.update(crane, 1, 0, 0);
+  assert.equal(rigs[0].foundation!.visible, true);
+  assert.equal(rigs[0].mast.visible, true);
+  assert.equal(rigs[0].mast.count, 4);
+  assert.equal(rigs[0].slew.visible, true);
+  assert.equal(rigs[0].root.getObjectByName('slewing_platform')!.visible, true);
+  assert.equal(rigs[0].root.getObjectByName('counter_jib')!.visible, false);
+  assert.equal(rigs[0].root.getObjectByName('jib_1')!.visible, false);
+
+  crane.asm |= ASM.cjib | ASM.ball1 | ASM.jib1;
+  crane.syncJ(); crane.snapshot();
+  model.update(crane, 1, 0, 0);
+  assert.equal(rigs[0].root.getObjectByName('counter_jib')!.visible, true);
+  assert.equal(rigs[0].root.getObjectByName('ballast_1')!.visible, true);
+  assert.equal(rigs[0].root.getObjectByName('ballast_rest')!.visible, false);
+  assert.equal(rigs[0].root.getObjectByName('jib_1')!.visible, true);
+  assert.equal(rigs[0].root.getObjectByName('jib_2')!.visible, false);
+
+  crane.asm = ASM_ALL;
+  crane.syncJ(); crane.snapshot();
+  model.update(crane, 1, 0, 0);
+  assert.equal(rigs[0].root.getObjectByName('jib_3')!.visible, true);
+  assert.equal(rigs[0].root.getObjectByName('ballast_rest')!.visible, true);
+  assert.equal(hook.getObjectByName('hook')!.visible, true);
+  assert.equal(cables.getObjectByName('hoist_rope_0')!.visible, true);
 });

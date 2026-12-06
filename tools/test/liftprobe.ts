@@ -2,7 +2,7 @@
 //   node --experimental-strip-types tools/test/liftprobe.ts <scenario: new|green|late> <hours>
 import { newGame, greenfield, STEPS_PER_HOUR } from './kit.ts';
 import { lateGame } from '../../src/sim/scenario.ts';
-import { TowerCrane, MobileCrane, liftPoint } from '../../src/sim/agents/cranes.ts';
+import { TowerCrane, MobileCrane, liftEnds } from '../../src/sim/agents/cranes.ts';
 
 const mode = process.argv[2] ?? 'new', hours = Number(process.argv[3] ?? 48);
 const w = mode === 'green' ? greenfield() : mode === 'late' ? lateGame() : newGame();
@@ -16,8 +16,8 @@ for (const C of [TowerCrane, MobileCrane] as any[]) {
     const label = String(t.label).replace(/\d+F|\d+/g, '#');
     bump(counts, `${this.kind}\t${label}`);
     if (this.kind === 'mobileCrane') {
-      const a = liftPoint(ww, t.d.from, t.d.mat, t.d.units, 'pick'), b = liftPoint(ww, t.d.to, t.d.mat, t.d.units, 'drop');
-      const tcOk = !!a && !!b && tc.reach(a) && tc.reach(b);
+      const ends = liftEnds(ww, t, t.d.units || 1, 'tower');
+      const tcOk = !!ends && tc.operational() && !t.d.op && tc.reach(ends.from) && tc.reach(ends.to);
       bump(only, `${tcOk ? '塔吊也吊得到' : '塔吊吊不到'}\t${label}`);
     }
     return orig.call(this, ww, t);

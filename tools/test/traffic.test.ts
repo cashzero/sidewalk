@@ -176,8 +176,8 @@ test('a truck queuing on a site road for its bay goes round the block when anoth
   const t = new TrafficWatch(w);
   let f: Flatbed | undefined, roundFor = 0, forName = '', outside = false, said = '', maxStep = 0, px = m.x, pz = m.z, fPast = false, back = false;
   for (let s = 1; s <= 2.5 * STEPS_PER_HOUR && !back; s++) {
-    // a flatbed for B's laydown area on the far side of the queue: its way runs west along R2, past the queue
-    if (s === Math.round(0.3 * STEPS_PER_HOUR)) { f = new Flatbed(); f.bay = 'laydownB'; f.name = '材料車 #9'; w.add(f); f.spawnAt(w, 'NE'); }
+    // a flatbed heading for B's side on the far side of the queue: its way runs west along R2, past the queue
+    if (s === Math.round(0.3 * STEPS_PER_HOUR)) { f = new Flatbed(); f.bay = 'pumpB'; f.name = '材料車 #9'; w.add(f); f.spawnAt(w, 'NE'); }
     w.step();
     if (s % 5 === 0) t.check(0.25);
     maxStep = Math.max(maxStep, Math.hypot(m.x - px, m.z - pz)); px = m.x; pz = m.z;

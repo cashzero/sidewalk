@@ -5,6 +5,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newGame, run, fmt, cmd } from './kit.ts';
+import { placeMachine } from '../../src/sim/scenario.ts';
+import { MobileCrane } from '../../src/sim/agents/cranes.ts';
 import { YARD_RECT, GATE_TILES, gatewayRect, tileCx, tileCz, zoneById } from '../../src/sim/layout.ts';
 import type { World } from '../../src/sim/world.ts';
 import { siteJunction, gatewayBusy, type Vehicle } from '../../src/sim/vehicle.ts';
@@ -208,7 +210,8 @@ test('a vehicle cutting across a corner onto a road tile takes the way it is hea
 
 test('mobile crane: backs onto stand B lined up, one crane to a stand — a second one waits off the road (T25)', () => {
   const w = newGame();
-  const mc1 = vehicles(w, ['mobileCrane'])[0];
+  const mc1 = placeMachine(w, new MobileCrane(), '移動式吊車 MC-1', 'mcB');
+  mc1.state = 'ready'; mc1.out = 1; mc1.assignZone = 'B';
   const mc = cmd.rent(w, 'mobileCrane') as Vehicle & { assignZone: string; state: string };
   mc.assignZone = 'B';
   let ghosts = 0, onRoad = 0, gPrev = 0;

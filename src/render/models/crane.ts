@@ -9,7 +9,7 @@ import { MAX_SECTIONS, TOWER_CONTACTS, TOWER_MAST, bindTowerCraneAsset, towerCra
 import { vehicleLodInstance, type VehicleDetail } from './vehicleAsset.ts';
 import type { World } from '../../sim/world.ts';
 import type { TowerCrane } from '../../sim/agents/cranes.ts';
-import { PART_CODE0, TC } from '../../sim/craneGeometry.ts';
+import { ASM, ASM_ALL, PART_CODE0, TC } from '../../sim/craneGeometry.ts';
 import { craneRig } from './craneRig.ts';
 import { partHookRig } from './craneParts.ts';
 
@@ -48,24 +48,34 @@ function towerCraneFallback() {
   const mast = new THREE.Mesh(merge(lattice), paint);
   mast.name = 'mast_segment';
   templates.add(mast);
-  top.add(cyl(1.32, 1.32, .47, steel, { y: .235, seg: 10 }),
+  const slewPlat = group(top, 'slewing_platform', 0, 0, 0);
+  slewPlat.add(cyl(1.32, 1.32, .47, steel, { y: .235, seg: 10 }),
     box(2.53, .38, 2.64, paint, { y: .66 }),
     box(1.93, 1.7, 2.64, paint, { y: 1.85 }),
-    box(1.48, 1.51, 2.05, ivory, { x: 2.04, y: 1.42, z: 1.12 }),
-    box(2.14, .24, 14.76, paint, { y: 1.08, z: -8.61 }),
-    box(1.87, 1.61, 2.60, concrete, { y: 1.43, z: -14.29 }),
-    box(.10, .33, .10, steel, { x: -.71, y: 2.86, z: .6 }),
-    box(.10, .26, .10, steel, { y: 2.0, z: end - .24 }));
-  const truss = [boxBetween(V(0, y + 2.63, 1.32), V(0, y + .92, end), .14)];
-  for (const x of [-.835, .835]) {
-    truss.push(boxBetween(V(x, y, 1.32), V(x, y, end), .15));
-    for (let z = 1.32; z < end; z += 4.2) {
-      const next = Math.min(end, z + 4.2), height = 2.63 - (z - 1.32) / (end - 1.32) * 1.71;
-      truss.push(boxBetween(V(x, y, z), V(0, y + height, z), .08),
-        boxBetween(V(0, y + height, z), V(x, y, next), .08));
+    box(.10, .33, .10, steel, { x: -.71, y: 2.86, z: .6 }));
+  top.add(box(1.48, 1.51, 2.05, ivory, { x: 2.04, y: 1.42, z: 1.12, name: 'cab_structure' }),
+    box(2.14, .24, 14.76, paint, { y: 1.08, z: -8.61, name: 'counter_jib' }),
+    box(1.87, 1.61, .59, concrete, { y: 1.43, z: -15.3, name: 'ballast_1' }),
+    box(1.87, 1.61, 1.93, concrete, { y: 1.43, z: -13.96, name: 'ballast_rest' }));
+  const makeJibSeg = (name: string, z0: number, z1: number, tipEnd: boolean) => {
+    const hAt = (z: number) => 2.63 - (z - 1.32) / (end - 1.32) * 1.71;
+    const truss = [boxBetween(V(0, y + hAt(z0), z0), V(0, y + hAt(z1), z1), .14)];
+    for (const x of [-.835, .835]) {
+      truss.push(boxBetween(V(x, y, z0), V(x, y, z1), .15));
+      for (let z = z0; z < z1 - 1e-6; z += 4.2) {
+        const next = Math.min(z1, z + 4.2), height = hAt(z);
+        truss.push(boxBetween(V(x, y, z), V(0, y + height, z), .08),
+          boxBetween(V(0, y + height, z), V(x, y, next), .08));
+      }
     }
-  }
-  top.add(new THREE.Mesh(merge(truss), paint));
+    const seg = new THREE.Mesh(merge(truss), paint);
+    seg.name = name;
+    if (tipEnd) seg.add(box(.10, .26, .10, steel, { y: 2.0, z: end - .24 }));
+    top.add(seg);
+  };
+  makeJibSeg('jib_1', 1.32, 18.4, false);
+  makeJibSeg('jib_2', 18.4, 39.4, false);
+  makeJibSeg('jib_3', 39.4, end, true);
   const lights = new THREE.Mesh(merge([
     new THREE.BoxGeometry(.18, .16, .18).translate(-.71, 3.10, .6),
     new THREE.BoxGeometry(.18, .16, .18).translate(0, 2.20, end - .24),
@@ -139,8 +149,20 @@ export function towerCraneModel(detail: () => VehicleDetail, load = towerCraneAs
         rig.mast.count = n; rig.mast.instanceMatrix.needsUpdate = true;
         rig.mast.computeBoundingSphere();
       }
+      rig.mast.visible = n > 0;
+      const asm = Math.round(e.j[17] ?? tc.asm ?? ASM_ALL);
       rig.slew.position.y = S;
-      if (rig.foundation) rig.foundation.visible = tc.ctype !== 'climb';
+      rig.slew.visible = !!(asm & (ASM.slew | ASM.cjib | ASM.ball1 | ASM.ball | ASM.jib1 | ASM.jib2 | ASM.jib3 | ASM.hook));
+      for (const o of rig.asmParts.slew) o.visible = !!(asm & ASM.slew);
+      for (const o of rig.asmParts.cjib) o.visible = !!(asm & ASM.cjib);
+      for (const o of rig.asmParts.ball1) o.visible = !!(asm & ASM.ball1);
+      for (const o of rig.asmParts.ball) o.visible = !!(asm & ASM.ball);
+      for (const o of rig.asmParts.jib1) o.visible = !!(asm & ASM.jib1);
+      for (const o of rig.asmParts.jib2) o.visible = !!(asm & ASM.jib2);
+      for (const o of rig.asmParts.jib3) o.visible = !!(asm & ASM.jib3);
+      const hasHook = !!(asm & ASM.hook);
+      for (const o of rig.asmParts.hook) o.visible = hasHook;
+      if (rig.foundation) rig.foundation.visible = tc.ctype !== 'climb' && (tc.foundSt ?? 5) >= 5;
       works.update(tc, a, det);
       rig.slew.rotation.y = angle;
       rig.trolley.position.z = lj(e, 1, a);
@@ -175,6 +197,8 @@ export function towerCraneModel(detail: () => VehicleDetail, load = towerCraneAs
       rig.hook.rotation.y = angle;
       cargo.rotation.y = loadYaw;
       for (const [i, rope] of ropes.entries()) {
+        rope.mesh.visible = hasHook;
+        if (!hasHook) continue;
         rig.trolleyRopes[i].getWorldPosition(from);
         rig.hookRopes[i].getWorldPosition(to);
         rope.set(from, to);

@@ -80,8 +80,10 @@ export function craneTop(w: World, x: number, z: number, tc = standingCrane(w)):
   if (!tc) return NONE;
   let top = NONE;
   const m = Math.max(Math.abs(x - tc.x), Math.abs(z - tc.z));
-  if (m < CAGE.deckOut + 0.25) top = tc.slewY + 3.2;
-  else if (tc.ctype !== 'climb' && m < TC.foot + 0.1) top = tc.baseY;
+  const mastR = (tc.asm & ASM.cage) ? CAGE.deckOut + 0.25 : TC.chord + 0.25;
+  const mastH = (tc.asm & ASM.slew) ? tc.slewY + 3.2 : tc.slewY;
+  if (tc.sections > 0 && m < mastR) top = mastH;
+  else if (tc.ctype !== 'climb' && (tc.asm || tc.foundSt >= 4) && m < TC.foot + 0.1) top = tc.baseY;
   // introduction rails projecting out on the jacking side under the slewing support (open centre slot for the hoist rope)
   if (tc.ctype !== 'climb' && (tc.asm & ASM.cage)) {
     const loc = unrot(tc.jackDir, x - tc.x, z - tc.z);
@@ -105,8 +107,18 @@ export function craneTop(w: World, x: number, z: number, tc = standingCrane(w)):
  */
 export function craneJibDepth(w: World, x: number, y: number, z: number, tc = standingCrane(w)): number {
   if (!tc || !(tc.asm & (ASM.jib1 | ASM.cjib))) return -Infinity;
-  const r = Math.hypot(x - tc.x, z - tc.z);
+  const dx = x - tc.x, dz = z - tc.z;
+  const r = Math.hypot(dx, dz);
   if (r <= CAGE.deckOut + 0.25 || r > tc.jib + 0.3) return -Infinity;
+  // while being erected or taken down the jib is locked on its heading (not sweeping 360°), so only the installed beam matters
+  if (!tc.operational()) {
+    const c = Math.cos(tc.slew), s = Math.sin(tc.slew);
+    const along = dx * s + dz * c, across = Math.abs(dx * c - dz * s);
+    if (across > 1.25) return -Infinity;
+    const jibMax = (tc.asm & ASM.jib3) ? tc.jib : (tc.asm & ASM.jib2) ? 37.2 : (tc.asm & ASM.jib1) ? 19.3 : 0;
+    const cjibMin = (tc.asm & ASM.cjib) ? -TC.counterJib : 0;
+    if (along > jibMax + 0.3 || along < cjibMin - 0.3) return -Infinity;
+  }
   const yLo = tc.slewY + 0.55;
   const yHi = tc.slewY + 0.93 + 2.63 - Math.min(1, r / tc.jib) * 1.71 + 0.2;
   if (y <= yLo || y >= yHi) return -Infinity;

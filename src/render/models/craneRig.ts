@@ -9,7 +9,7 @@ import type { TowerCrane } from '../../sim/agents/cranes.ts';
 import type { World } from '../../sim/world.ts';
 import { CAGE, TC, COLLAR, PART, PAD_DUNNAGE, padSlot, tieGeom, isUpright, rot, type PartKind } from '../../sim/craneGeometry.ts';
 import { TIE, ASM } from '../../sim/craneGeometry.ts';
-import { merge, ScreenRope } from '../kit.ts';
+import { mat, merge, ScreenRope } from '../kit.ts';
 import { lj } from './vehicles.ts';
 import { CRANE_PART_MATS, partObject, partPieces } from './craneParts.ts';
 import type { VehicleDetail } from './vehicleAsset.ts';
@@ -115,11 +115,85 @@ export interface CraneRig {
   update(e: TowerCrane, a: number, detail?: VehicleDetail): void;
 }
 
+/** Progressive foundation geometry (stages 1..4): PC blinding, rebar cage + embedded anchor feet, timber side formwork,
+ *  and rising concrete block. Zero coplanar faces with one another or with the ground/GLB foundation. */
+function buildFoundStage(st: number, p: number, M: ReturnType<typeof CRANE_PART_MATS>, pcMat: THREE.Material, wetMat: THREE.Material) {
+  const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const add = (m: THREE.Material, g: THREE.BufferGeometry) => {
+    let list = buckets.get(m);
+    if (!list) { list = []; buckets.set(m, list); }
+    list.push(g);
+  };
+  const half = TC.foot; // 3.075 m
+  // stage 1 (dig): low excavated spoil rim along the pit border (outside 6.15 m, raised 0.12 m)
+  // stage 2 (PC): lean concrete blinding slab inside the pit (y = -0.34 .. -0.22)
+  const pcFrac = st > 2 ? 1 : st === 2 ? Math.max(0.08, p) : 0;
+  if (pcFrac > 0) {
+    const w = 5.90 * pcFrac;
+    add(pcMat, B(w, 0.12, 5.90, -2.95 + w / 2, -0.28, 0));
+  }
+  // stage 3 (rebar + formwork + embedded anchor feet) and stage 4 (pour/cure, still enclosed by side formwork)
+  if (st >= 3) {
+    const rFrac = st > 3 ? 1 : p;
+    // bottom rebar mat (y = -0.14 x-bars, y = -0.10 z-bars)
+    const nBot = Math.round(9 * Math.min(1, rFrac / 0.35));
+    for (let i = 0; i < nBot; i++) {
+      const u = -2.6 + (i / 8) * 5.2;
+      add(M.steel, B(5.4, 0.032, 0.032, 0, -0.14, u));
+      add(M.steel, B(0.032, 0.032, 5.4, u, -0.10, 0));
+    }
+    // vertical stirrups + side formwork (offset 2.5 cm outside the 6.15 m concrete faces so zero z-fighting)
+    if (rFrac > 0.3) {
+      const fFrac = Math.min(1, (rFrac - 0.3) / 0.35);
+      const nSide = Math.ceil(4 * fFrac);
+      const fh = 1.44, fy = -0.20 + fh / 2, off = half + 0.055;
+      if (nSide >= 1) add(M.timber, B(6.28, fh, 0.06, 0, fy, off));
+      if (nSide >= 2) add(M.timber, B(6.28, fh, 0.06, 0, fy, -off));
+      if (nSide >= 3) add(M.timber, B(0.06, fh, 6.16, off, fy, 0));
+      if (nSide >= 4) add(M.timber, B(0.06, fh, 6.16, -off, fy, 0));
+      for (const sx of [-2.55, 0, 2.55]) for (const sz of [-2.55, 0, 2.55]) {
+        if (sx === 0 && sz === 0) continue;
+        add(M.steel, B(0.035, 1.12, 0.035, sx, 0.44, sz));
+      }
+    }
+    // top rebar mat (y = +1.01 x-bars, y = +1.05 z-bars)
+    if (rFrac > 0.55) {
+      const nTop = Math.round(9 * Math.min(1, (rFrac - 0.55) / 0.30));
+      for (let i = 0; i < nTop; i++) {
+        const u = -2.6 + (i / 8) * 5.2;
+        add(M.steel, B(5.4, 0.032, 0.032, 0, 1.01, u));
+        add(M.steel, B(0.032, 0.032, 5.4, u, 1.05, 0));
+      }
+    }
+    // 4 embedded anchor feet at (±TC.half, ±TC.half) protruding above y = 1.20 for the base section
+    if (rFrac > 0.80) {
+      const nAnc = Math.min(4, Math.ceil(((rFrac - 0.80) / 0.20) * 4));
+      const corners: [number, number][] = [[-TC.half, -TC.half], [TC.half, -TC.half], [TC.half, TC.half], [-TC.half, TC.half]];
+      for (let i = 0; i < nAnc; i++) {
+        const [cx, cz] = corners[i];
+        add(M.galv, B(0.42, 0.04, 0.42, cx, 1.22, cz));
+        for (const bx of [-0.14, 0.14]) for (const bz of [-0.14, 0.14]) {
+          add(M.galv, B(0.035, 1.24, 0.035, cx + bx, 0.76, cz + bz));
+        }
+      }
+    }
+  }
+  // stage 4 (pour & cure): concrete rises from y = -0.20 to y = 1.20 (TC.footH)
+  if (st === 4) {
+    const h = Math.max(0.08, 1.40 * Math.min(1, p));
+    add(wetMat, B(6.15, h, 6.15, 0, -0.20 + h / 2, 0));
+  }
+  return buckets;
+}
+
 /** Works view for one tower crane; `w` gives the host building for the tie geometry. */
 export function craneRig(w: World | undefined, mark: (o: THREE.Object3D) => void): CraneRig {
   const M = CRANE_PART_MATS();
+  const pcMat = mat({ color: 0xb7b3a8, rough: 0.92, vc: false });
+  const wetMat = mat({ color: 0x7a7872, rough: 0.65, vc: false });
   const group = new THREE.Group(); group.name = 'crane_works';
   const frame = new THREE.Group(); frame.name = 'mast_frame'; group.add(frame);
+  const foundGroup = new THREE.Group(); foundGroup.name = 'crane_foundation_work'; frame.add(foundGroup);
   _cages ??= [cageGeos(0), cageGeos(1), cageGeos(2)];
   _bogiesGeo ??= bogiesGeo();
   _footLadderGeo ??= footLadderGeo();
@@ -138,12 +212,12 @@ export function craneRig(w: World | undefined, mark: (o: THREE.Object3D) => void
   const chains = Array.from({ length: 4 }, () => new ScreenRope(0x3a3a3a, 0.025));
   for (const c of chains) group.add(c.mesh);
   const hung = partObject('mast'); hung.name = 'hung_section'; cage.add(hung);
-  // foundation ladder (hidden at far LOD2)
+  // foundation ladder (hidden at far LOD2 and until the foundation is cured)
   const footLadder = meshOf(_footLadderGeo, M.steel); footLadder.name = 'foundation_ladder'; frame.add(footLadder);
   // ties and pad parts are rebuilt into merged per-material meshes when their state changes
   const ties = new THREE.Group(); ties.name = 'ties'; group.add(ties);
   const pad = new THREE.Group(); pad.name = 'pad_parts'; group.add(pad);
-  const tieSig: Sig = { key: '' }, padSig: Sig = { key: '' };
+  const tieSig: Sig = { key: '' }, padSig: Sig = { key: '' }, foundSig: Sig = { key: '' };
   const va = new THREE.Vector3(), vb = new THREE.Vector3();
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), yAxis = new THREE.Vector3(0, 1, 0);
   let curLod: 0 | 1 | 2 = 0;
@@ -213,8 +287,18 @@ export function craneRig(w: World | undefined, mark: (o: THREE.Object3D) => void
       group.position.set(0, 0, 0);
       frame.rotation.y = e.jackDir;
       const climb = e.ctype === 'climb';
+      const fst = Math.round(e.j[20] ?? e.foundSt ?? 5), fp = e.j[21] !== undefined ? lj(e, 21, a) : (e.foundP ?? 1);
       cage.visible = !climb && !!(e.asm & ASM.cage);
-      footLadder.visible = !climb && lod < 2;
+      footLadder.visible = !climb && fst >= 5 && lod < 2;
+      foundGroup.visible = !climb && fst > 0 && fst < 5;
+      if (foundGroup.visible) {
+        const qStep = Math.round(fp * 20);
+        const fk = `${fst}:${qStep}`;
+        if (fk !== foundSig.key) {
+          foundSig.key = fk;
+          rebuildMerged(foundGroup, buildFoundStage(fst, qStep / 20, M, pcMat, wetMat), mark);
+        }
+      }
       cage.position.y = S;
       const cyl = Math.max(0, lj(e, 11, a));
       rod.visible = cyl > 0.001;
