@@ -14,9 +14,11 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; overflow: hidden; background: #d8e4ea; font-family: 'Noto Sans TC', system-ui, sans-serif; color: var(--fg); font-size: 12.5px; }
+html, body { margin: 0; height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; background: #d8e4ea; font-family: 'Noto Sans TC', system-ui, sans-serif; color: var(--fg); font-size: 12.5px; }
 #app { position: fixed; inset: 0; }
-#view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; cursor: default; }
+#view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; cursor: default; touch-action: none; user-select: none; -webkit-user-select: none; }
+#top, #tabs, #toolbar, #unhide, button { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+#page, #card, #pop { -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 #view.tool-road, #view.tool-pad { cursor: crosshair; }
 #loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #1b2028; z-index: 100; transition: opacity 0.6s; }
 #loading .ld-title { font-size: 26px; font-weight: 700; letter-spacing: 0.08em; }
@@ -90,7 +92,7 @@ table.t td.n { text-align: right; }
 #ui > #label, #ui > #hovertip, #ui > #toast { pointer-events: none; }
 
 /* top bar: the only thing always on screen */
-#top { position: absolute; top: 8px; left: 8px; right: 8px; height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 6px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); backdrop-filter: blur(8px); overflow-x: auto; scrollbar-width: none; }
+#top { position: absolute; top: max(8px, env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 6px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); backdrop-filter: blur(8px); overflow-x: auto; scrollbar-width: none; }
 #top::-webkit-scrollbar { display: none; }
 #top .tl, #top .tr { display: flex; align-items: center; gap: 2px; flex: none; white-space: nowrap; }
 #top .tr { justify-content: flex-end; }
@@ -260,11 +262,49 @@ i.ln { width: 16px; height: 4px; border-radius: 2px; flex: none; display: inline
   :is(:lang(en), :lang(es), :lang(de), :lang(fr)) #top .vb kbd { display: none; }
 }
 
+@media (max-width: 900px) {
+  html:not(.tv) #drawer[style*="flex"] ~ #side { display: none !important; }
+  html:not(.tv) #drawer[style*="flex"] ~ #ticker { display: none; }
+}
+
+@media (max-width: 760px) {
+  html:not(.tv) #top { height: 44px; gap: 6px; padding: 0 4px; }
+  html:not(.tv) #top .tc { gap: 8px; }
+  html:not(.tv) .progchip { height: 36px; padding: 0 6px; }
+  html:not(.tv) .progchip .k, html:not(.tv) #viewbar .vsep, html:not(.tv) #clock .badge { display: none; }
+  html:not(.tv) #clock .hm { font-size: 15px; }
+  html:not(.tv) .ib, html:not(.tv) .vb { width: 38px; height: 36px; padding: 0; justify-content: center; }
+  html:not(.tv) .speeds button { height: 34px; min-width: 38px; padding: 0 8px; font-size: 12.5px; }
+  html:not(.tv) #drawer { top: calc(max(8px, env(safe-area-inset-top)) + 50px); left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); bottom: max(8px, env(safe-area-inset-bottom)); width: auto; max-width: 420px; z-index: 20; }
+  html:not(.tv) #ui > #side { top: calc(max(8px, env(safe-area-inset-top)) + 50px); right: max(8px, env(safe-area-inset-right)); bottom: max(8px, env(safe-area-inset-bottom)); }
+  html:not(.tv) #toast { top: calc(max(8px, env(safe-area-inset-top)) + 52px); max-width: calc(100vw - 24px); text-align: center; }
+  html:not(.tv) #unhide { opacity: 0.9; padding: 8px 16px; bottom: max(12px, env(safe-area-inset-bottom)); }
+}
+
 @media (max-width: 640px) {
-  html:not(.tv) #drawer { width: min(390px, calc(100% - 16px)); z-index: 20; }
-  html:not(.tv) #ui > #side { width: min(330px, calc(100% - 16px)); }
-  html:not(.tv) #viewbar .vsep, html:not(.tv) #clock .badge { display: none; }
-  html:not(.tv) .rg input { width: 68px; }
+  html:not(.tv) #drawer { max-width: none; }
+  html:not(.tv) #ui > #side { top: auto; left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); bottom: max(8px, env(safe-area-inset-bottom)); width: auto; max-height: 46dvh; z-index: 15; }
+  html:not(.tv) #legend { padding: 6px 10px; max-height: 18dvh; overflow: auto; }
+  html:not(.tv) #ticker { left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); max-width: none; }
+  html:not(.tv) #toolbar { left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); transform: none; max-width: none; justify-content: space-between; }
+  html:not(.tv) .rg input { width: 72px; }
+}
+
+@media (max-height: 500px) and (max-width: 960px) {
+  html:not(.tv) #top { top: max(6px, env(safe-area-inset-top)); height: 38px; }
+  html:not(.tv) #drawer { top: calc(max(6px, env(safe-area-inset-top)) + 44px); bottom: max(6px, env(safe-area-inset-bottom)); width: min(360px, calc(55% - 12px)); right: auto; }
+  html:not(.tv) #ui > #side { top: calc(max(6px, env(safe-area-inset-top)) + 44px); left: auto; right: max(8px, env(safe-area-inset-right)); bottom: max(6px, env(safe-area-inset-bottom)); width: min(320px, calc(50% - 12px)); max-height: none; }
+}
+
+@media (pointer: coarse) {
+  html:not(.tv) kbd, html:not(.tv) #pop .ptip { display: none; }
+  html:not(.tv) #unhide { opacity: 0.9; padding: 8px 16px; bottom: max(12px, env(safe-area-inset-bottom)); }
+  html:not(.tv) .btn, html:not(.tv) .seg button { min-height: 36px; padding-inline: 11px; }
+  html:not(.tv) .step button { width: 36px; height: 36px; }
+  html:not(.tv) .ib.sm { width: 34px; height: 34px; }
+  html:not(.tv) #pop .pi { min-height: 40px; padding: 8px 11px; }
+  html:not(.tv) .chk, html:not(.tv) .roster { min-height: 40px; padding-block: 7px; }
+  html:not(.tv) input[type=range] { min-height: 32px; }
 }
 
 /* TV browsers: 5% overscan margin, readable at a distance, focus before hover. */

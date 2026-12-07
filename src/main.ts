@@ -46,7 +46,8 @@ function start(w: World) {
   // tear down the previous world's UI / camera / renderer listeners before building new ones
   if (ui) ui.dispose();
   if (renderer) renderer.dispose();
-  const quality = renderer?.quality ?? (['high', 'medium', 'low'].includes(params.get('q') ?? '') ? params.get('q') as 'high' | 'medium' | 'low' : tv ? 'low' : 'high');
+  const mobile = !tv && Math.min(window.innerWidth, window.innerHeight) <= 768 && !!window.matchMedia?.('(pointer: coarse)').matches;
+  const quality = renderer?.quality ?? (['high', 'medium', 'low'].includes(params.get('q') ?? '') ? params.get('q') as 'high' | 'medium' | 'low' : tv ? 'low' : mobile ? 'medium' : 'high');
   renderer = new SceneRenderer(canvas, world, tv);
   renderer.setQuality(quality);
   if (tv || params.get('notilt')) renderer.tiltOn = false;

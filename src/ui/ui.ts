@@ -121,13 +121,20 @@ export class UI {
   private lastEvent: unknown = null; private eventAt = -1e9;
   private hoverAt: [number, number] | null = null;
   private hoverQueued = false;
+  private compact = false;
+
+  private isCompact() { return !this.tv && window.innerWidth <= 760; }
+  private isNarrow() { return !this.tv && window.innerWidth <= 900; }
+  private isCoarse() { return typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches; }
 
   constructor(root: HTMLElement, w: World, r: SceneRenderer, app: AppCtl, tv = false) {
     this.root = root; this.w = w; this.r = r; this.app = app;
     this.tv = tv;
+    this.compact = this.isCompact();
     this.newCraneType = w.site.crane.type;
     root.classList.remove('hidden', 'exploring');
     this.autoplayCaptions();
+    const touchUi = tv || this.isCoarse() || this.compact;
     root.innerHTML = `
       <header id="top">
         <div class="tl"><button class="ib" data-act="drawer" title="${tr('工地資訊與調派（I）')}">${svg('menu')}</button><button class="progchip" data-page="progress" id="progchip" title="${tr('施工進度')}"></button></div>
@@ -142,7 +149,7 @@ export class UI {
       <div id="toast" role="status" aria-live="polite"></div>
       <div id="label"></div>
       <div id="hovertip"></div>
-      <div id="unhide" data-act="unhide">${tv ? tr('顯示操作列') : tr('按 H 顯示介面')}</div>
+      <div id="unhide" data-act="unhide">${touchUi ? tr('顯示操作列') : tr('按 H 顯示介面')}</div>
       ${tv ? '<div id="tv-aim" aria-hidden="true"><i></i></div>' : ''}`;
     this.label = root.querySelector('#label')!;
     this.tip = root.querySelector('#hovertip')!;
@@ -170,6 +177,16 @@ export class UI {
       this.busy = t.closest('#drawer') ? 'drawer' : t.closest('#side') ? 'side' : '';
     }, sig);
     window.addEventListener('pointerup', () => { this.busy = ''; this.painting = false; }, sig);
+    window.addEventListener('pointercancel', () => { this.busy = ''; this.painting = false; }, sig);
+    window.addEventListener('resize', () => {
+      const next = this.isCompact();
+      if (next !== this.compact || this.pop) {
+        this.compact = next;
+        const uh = this.root.querySelector('#unhide');
+        if (uh) uh.textContent = this.tv || this.isCoarse() || this.compact ? tr('顯示操作列') : tr('按 H 顯示介面');
+        this.refresh();
+      }
+    }, sig);
     // a click anywhere outside an open popover (and its button) closes it
     window.addEventListener('pointerdown', (e) => {
       const t = e.target as HTMLElement;
@@ -192,10 +209,33 @@ export class UI {
       this.remote.focusMenu();
     }
     r.rig.onClick = (x, y) => this.canvasClick(x, y);
-    canvas.addEventListener('pointerdown', (e) => { if (this.tool === 'road' && e.button === 0) { this.painting = true; this.paintRoad(e.clientX, e.clientY); } }, sig);
-    canvas.addEventListener('pointermove', (e) => { if (this.painting && this.tool === 'road' && (e.buttons & 1)) this.paintRoad(e.clientX, e.clientY); }, sig);
-    // hover feedback (ring under a worker, pointer cursor, tooltip): one pick per animation frame at most
+    const touchIds = new Set<number>();
+    let paintPtr = -1;
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch') {
+        touchIds.add(e.pointerId);
+        // Never leave a sticky hover tooltip on touch devices
+        this.hoverAt = null; this.tip.style.display = 'none';
+        if (touchIds.size >= 2) { this.painting = false; paintPtr = -1; return; }
+      }
+      if (this.tool === 'road' && e.button === 0) {
+        this.painting = true; paintPtr = e.pointerId; this.paintRoad(e.clientX, e.clientY);
+      }
+    }, sig);
     canvas.addEventListener('pointermove', (e) => {
+      if (this.painting && this.tool === 'road' && e.pointerId === paintPtr && (e.pointerType === 'touch' || (e.buttons & 1))) {
+        this.paintRoad(e.clientX, e.clientY);
+      }
+    }, sig);
+    const endTouch = (e: PointerEvent) => {
+      touchIds.delete(e.pointerId);
+      if (e.pointerId === paintPtr) { this.painting = false; paintPtr = -1; }
+    };
+    canvas.addEventListener('pointerup', endTouch, sig);
+    canvas.addEventListener('pointercancel', endTouch, sig);
+    // hover feedback (ring under a worker, pointer cursor, tooltip): mouse / pen only, one pick per animation frame
+    canvas.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') return;
       this.hoverAt = e.buttons ? null : [e.clientX, e.clientY];
       if (!this.hoverQueued) { this.hoverQueued = true; requestAnimationFrame(() => { this.hoverQueued = false; this.refreshHover(); }); }
     }, sig);
@@ -241,8 +281,16 @@ export class UI {
 
   // ------------------------------------------------------------------ commands
   private refresh() { this.update(); }
-  private select(s: Selection) { this.sel = s; this.r.select(s); this.collapsed = false; this.refresh(); }
-  private openPage(p: Page | '') { this.page = p; if (p) this.lastPage = p; this.refresh(); }
+  private select(s: Selection) {
+    this.sel = s; this.r.select(s); this.collapsed = false;
+    if (s && this.isNarrow()) { this.page = ''; this.pop = ''; }
+    this.refresh();
+  }
+  private openPage(p: Page | '') {
+    this.page = p;
+    if (p) { this.lastPage = p; if (this.isNarrow()) this.pop = ''; }
+    this.refresh();
+  }
   private focusPopAnchor(pop: UI['pop']) {
     const el = this.root.querySelector<HTMLElement>(`#top [data-act="pop"][data-v="${pop}"]`)
       ?? this.root.querySelector<HTMLElement>('#top [data-act="pop"][data-v="display"]');
@@ -307,8 +355,12 @@ export class UI {
   }
   private setTool(t: 'select' | 'road' | 'pad') {
     this.tool = t;
+    this.r.rig.lockSinglePan = t === 'road';
     this.r.renderer.domElement.className = 'tool-' + t;
-    if (t !== 'select') this.toast(t === 'road' ? tr('規劃道路：在場上點擊或拖曳（Esc 結束）') : tr('放{0}堆置區：點擊平坦空地（Esc 結束）', display(MATERIAL_LABEL[this.padMat])));
+    if (t !== 'select') {
+      if (this.isNarrow()) { this.page = ''; this.pop = ''; }
+      this.toast(t === 'road' ? tr('規劃道路：在場上點擊或拖曳（Esc 結束）') : tr('放{0}堆置區：點擊平坦空地（Esc 結束）', display(MATERIAL_LABEL[this.padMat])));
+    }
     this.refresh();
   }
   private cutStep(d: number) {
@@ -474,7 +526,7 @@ export class UI {
         document.title = tr('看工地');
         this.root.querySelector('[data-act="drawer"]')!.setAttribute('title', tr('工地資訊與調派（I）'));
         this.root.querySelector('#progchip')!.setAttribute('title', tr('施工進度'));
-        this.root.querySelector('#unhide')!.textContent = this.tv ? tr('顯示操作列') : tr('按 H 顯示介面');
+        this.root.querySelector('#unhide')!.textContent = this.tv || this.isCoarse() || this.isCompact() ? tr('顯示操作列') : tr('按 H 顯示介面');
         this.root.querySelector('#toast')!.classList.remove('on');
         this.refresh();
         this.root.querySelector<HTMLSelectElement>('#language-select')?.focus({ preventScroll: true });
@@ -527,8 +579,9 @@ export class UI {
     const st = w.isWorkTime() ? (w.isLunch() ? tr('午休') : tr('施工中')) : tr('收工');
     this.put('clock', `<b class="mono hm">${hm(w.clock.minOfDay)}</b><span class="d">${tr('第 {0} 天 · {1}', w.clock.day, st)}</span><span class="wx">${tr('{0} {1}°C · 風 {2} m/s', wx, W.temp.toFixed(0), W.wind.toFixed(1))}</span>${W.wind >= 13 ? `<span class="badge bad">${tr('塔吊停機')}</span>` : ''}${W.rain > 0.5 ? `<span class="badge warn">${tr('暫停澆置')}</span>` : ''}`);
     const sp = [1, 4, 16, 32, 64];
-    if (!this.tv) this.put('speeds', `<button data-speed="0" class="${this.app.paused ? 'on' : ''}" title="${tr('暫停／繼續（空白鍵）')}">${this.app.paused ? '▶' : '❚❚'}</button>${sp.map((s) => `<button data-speed="${s}" class="${!this.app.paused && this.app.speed === s ? 'on' : ''}" title="${tr('速度（[ ]）')}">${s}×</button>`).join('')}`);
     if (this.tv) this.put('speeds', `<button data-speed="0" class="${this.app.paused ? 'on' : ''}" aria-label="${this.app.paused ? tr('繼續施工') : tr('暫停施工')}">${this.app.paused ? tr('繼續') : tr('暫停')}</button><button data-act="speedcycle" title="${tr('切換速度')}">${this.app.speed}×</button>`);
+    else if (this.isCompact()) this.put('speeds', `<button data-speed="0" class="${this.app.paused ? 'on' : ''}" title="${tr('暫停／繼續（空白鍵）')}">${this.app.paused ? '▶' : '❚❚'}</button><button data-act="speedcycle" class="${!this.app.paused ? 'on' : ''}" title="${tr('切換速度')}">${this.app.speed}×</button>`);
+    else this.put('speeds', `<button data-speed="0" class="${this.app.paused ? 'on' : ''}" title="${tr('暫停／繼續（空白鍵）')}">${this.app.paused ? '▶' : '❚❚'}</button>${sp.map((s) => `<button data-speed="${s}" class="${!this.app.paused && this.app.speed === s ? 'on' : ''}" title="${tr('速度（[ ]）')}">${s}×</button>`).join('')}`);
     const pg = this.root.querySelector('[data-act="drawer"]') as HTMLElement;
     pg.classList.toggle('on', !!this.page);
   }
@@ -542,6 +595,12 @@ export class UI {
       this.put('viewbar', b('explore', 'zones', tr('探索'), false, tr('移動鏡頭與選取工地中的對象'))
         + b('pop', 'camera', tr('鏡頭'), this.pop === 'camera', tr('鏡頭選項'), '', 'data-v="camera"')
         + b('pop', 'grid', tr('顯示'), this.pop === 'display', tr('樓層與圖層'), '', 'data-v="display"'));
+      return;
+    }
+    if (this.isCompact()) {
+      const dispOn = r.cutLevel < 99 || !!o.grid || o.zones || o.path || r.markers.on || this.pop === 'display' || this.pop === 'floor' || this.pop === 'grid';
+      this.put('viewbar', b('pop', 'camera', tr('鏡頭'), this.pop === 'camera', tr('鏡頭選項'), '', 'data-v="camera"')
+        + b('pop', 'grid', tr('顯示'), dispOn, tr('樓層與圖層'), '', 'data-v="display"'));
       return;
     }
     this.put('viewbar', [
@@ -575,7 +634,7 @@ export class UI {
         <div class="pi" data-act="tilt">${tr('微縮景深（移軸）')}<span class="switch ${r.tiltOn ? 'on' : ''}"></span></div>
         <div class="pi row"><span>${tr('畫質')}</span><span class="seg">${(['high', 'medium', 'low'] as const).map((q) => `<button data-act="quality" data-v="${q}" class="${r.quality === q ? 'on' : ''}">${{ high: tr('高'), medium: tr('中'), low: tr('低') }[q]}</button>`).join('')}</span></div>
         <div class="psep"></div><div class="pi" data-act="hideall">${tr('隱藏全部介面')}<kbd>H</kbd></div>`;
-      if (this.tv) h = `<div class="pi row"><span>${tr('縮放')}</span><span class="seg"><button data-act="zoom" data-v="0.8">${tr('拉近')}</button><button data-act="zoom" data-v="1.25">${tr('拉遠')}</button></span></div><div class="pi row"><span>${tr('旋轉')}</span><span class="seg"><button data-act="turn" data-v="0.3926990817">${tr('向左')}</button><button data-act="turn" data-v="-0.3926990817">${tr('向右')}</button></span></div>` + h;
+      if (this.tv || this.isCoarse() || this.isCompact()) h = `<div class="pi row"><span>${tr('縮放')}</span><span class="seg"><button data-act="zoom" data-v="0.8">${tr('拉近')}</button><button data-act="zoom" data-v="1.25">${tr('拉遠')}</button></span></div><div class="pi row"><span>${tr('旋轉')}</span><span class="seg"><button data-act="turn" data-v="0.3926990817">${tr('向左')}</button><button data-act="turn" data-v="-0.3926990817">${tr('向右')}</button></span></div>` + h;
     } else if (this.pop === 'display') {
       h = `<div class="pi" data-act="pop" data-v="floor">${tr('樓層剖視')}</div><div class="pi" data-act="pop" data-v="grid">${tr('可通行網格')}</div>`
         + `<div class="pi" data-act="vzones">${tr('區域')}<span class="switch ${o.zones ? 'on' : ''}"></span></div>`
@@ -594,11 +653,12 @@ export class UI {
     }
     this.put('pop', h);
     const anchor = this.root.querySelector<HTMLElement>(`#top [data-act="pop"][data-v="${this.pop}"]`)
-      ?? (this.tv ? this.root.querySelector<HTMLElement>('#top [data-act="pop"][data-v="display"]') : null);
+      ?? (this.tv || this.isCompact() ? this.root.querySelector<HTMLElement>('#top [data-act="pop"][data-v="display"]') : null);
     if (anchor) {
       const a = anchor.getBoundingClientRect();
       el.style.display = 'block';
       el.style.top = `${a.bottom + 6}px`;
+      el.style.maxHeight = `${Math.max(160, window.innerHeight - a.bottom - 16)}px`;
       el.style.left = `${Math.max(8, Math.min(window.innerWidth - el.offsetWidth - 8, a.left))}px`;
       if (this.tv) {
         el.style.maxHeight = `${window.innerHeight * 0.95 - a.bottom - 12}px`;

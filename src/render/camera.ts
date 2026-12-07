@@ -32,32 +32,117 @@ export class CameraRig {
   private goalTarget = this.target.clone(); private goalZoom = this.zoom; private goalAz = this.az; private goalEl = this.el;
   private keys = new Set<string>();
   aspect = 1;
+  /** Suppresses 1-finger / primary-button panning (e.g. while painting roads); 2-finger pan/zoom still works. */
+  lockSinglePan = false;
   onClick: ((x: number, y: number) => void) | null = null;
   /** Scopes every DOM listener of this rig; aborted when the world is reloaded. */
   private ac = new AbortController();
   dispose() { this.ac.abort(); }
 
+  private panBy(dx: number, dy: number, h: number) {
+    const s = (2 * this.zoom) / Math.max(1, h);
+    const right = new THREE.Vector3(Math.cos(this.az), 0, -Math.sin(this.az));
+    const fwd = new THREE.Vector3(-Math.sin(this.az), 0, -Math.cos(this.az));
+    this.goalTarget.addScaledVector(right, -dx * s).addScaledVector(fwd, (dy * s) / Math.sin(this.el));
+    this.follow = null; this.onPan?.();
+  }
+
   constructor(el: HTMLElement) {
     this.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 5, 1200);
-    let down: { x: number; y: number; b: number; moved: boolean } | null = null;
-    el.addEventListener('contextmenu', (e) => e.preventDefault(), { signal: this.ac.signal });
-    el.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, b: e.button, moved: false }; el.setPointerCapture(e.pointerId); }, { signal: this.ac.signal });
-    el.addEventListener('pointermove', (e) => {
-      if (!down) return;
-      const dx = e.clientX - down.x, dy = e.clientY - down.y;
-      if (!down.moved && Math.hypot(dx, dy) < 4) return;
-      down.moved = true;
-      if (down.b === 2 || e.shiftKey) { this.goalAz -= dx * 0.006; this.goalEl = clamp(this.goalEl + dy * 0.004, 0.25, 1.35); }
-      else {
-        const s = (2 * this.zoom) / el.clientHeight;
-        const right = new THREE.Vector3(Math.cos(this.az), 0, -Math.sin(this.az));
-        const fwd = new THREE.Vector3(-Math.sin(this.az), 0, -Math.cos(this.az));
-        this.goalTarget.addScaledVector(right, -dx * s).addScaledVector(fwd, (dy * s) / Math.sin(this.el));
-        this.follow = null; this.onPan?.();
+    const sig = { signal: this.ac.signal };
+    const pointers = new Map<number, { x: number; y: number }>();
+    let single: { id: number; startX: number; startY: number; x: number; y: number; b: number; touch: boolean; moved: boolean } | null = null;
+    let multi: { midX: number; midY: number; dist: number; ang: number } | null = null;
+    let multiStart: { idA: number; ax: number; ay: number; idB: number; bx: number; by: number; midX: number; midY: number; dist: number; ang: number } | null = null;
+    let multiMode: '' | 'tilt' | 'transform' = '';
+    let hadMulti = false;
+    const pair = () => {
+      const it = pointers.entries();
+      const [idA, a] = it.next().value!, [idB, b] = it.next().value!;
+      return {
+        idA, ax: a.x, ay: a.y, idB, bx: b.x, by: b.y,
+        midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2,
+        dist: Math.hypot(b.x - a.x, b.y - a.y),
+        ang: Math.atan2(b.y - a.y, b.x - a.x),
+      };
+    };
+    el.addEventListener('contextmenu', (e) => e.preventDefault(), sig);
+    el.addEventListener('pointerdown', (e) => {
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try { el.setPointerCapture(e.pointerId); } catch { /* synthetic events without active pointer */ }
+      if (pointers.size === 1) {
+        hadMulti = false; multi = null; multiStart = null; multiMode = '';
+        single = { id: e.pointerId, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, b: e.button, touch: e.pointerType === 'touch', moved: false };
+      } else {
+        hadMulti = true; single = null; multiMode = '';
+        const p = pair();
+        multi = p; multiStart = p;
       }
-      down.x = e.clientX; down.y = e.clientY;
-    }, { signal: this.ac.signal });
-    el.addEventListener('pointerup', (e) => { if (down && !down.moved && down.b === 0 && this.onClick) this.onClick(e.clientX, e.clientY); down = null; }, { signal: this.ac.signal });
+    }, sig);
+    el.addEventListener('pointermove', (e) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size >= 2) {
+        const cur = pair();
+        if (multi && multiStart) {
+          if (!multiMode) {
+            const pA = pointers.get(multiStart.idA), pB = pointers.get(multiStart.idB);
+            const dxA = pA ? pA.x - multiStart.ax : 0, dyA = pA ? pA.y - multiStart.ay : 0;
+            const dxB = pB ? pB.x - multiStart.bx : 0, dyB = pB ? pB.y - multiStart.by : 0;
+            const dDist = Math.abs(cur.dist - multiStart.dist);
+            const dAngS = Math.abs(wrapPi(cur.ang - multiStart.ang));
+            const bothMoved = (Math.hypot(dxA, dyA) > 4 && Math.hypot(dxB, dyB) > 4) || Math.abs(dxA) > 10 || Math.abs(dxB) > 10;
+            const sameVert = dyA * dyB > 0 && Math.abs(dyA) > 10 && Math.abs(dyB) > 10
+              && Math.abs(dyA + dyB) > 1.8 * Math.abs(dxA + dxB) && dDist < 20 && dAngS < 0.18;
+            if (sameVert) {
+              multiMode = 'tilt';
+              this.goalEl = clamp(this.goalEl + (cur.midY - multiStart.midY) * 0.005, 0.25, 1.35);
+            } else if (bothMoved && (dDist > 10 || dAngS > 0.10 || Math.abs(cur.midX - multiStart.midX) > 14)) {
+              multiMode = 'transform';
+            }
+          } else if (multiMode === 'tilt') {
+            this.goalEl = clamp(this.goalEl + (cur.midY - multi.midY) * 0.005, 0.25, 1.35);
+          }
+          if (multiMode === 'transform') {
+            if (multi.dist > 12 && cur.dist > 12) {
+              this.goalZoom = clamp(this.goalZoom * (multi.dist / cur.dist), 8, 150);
+            }
+            const dAng = wrapPi(cur.ang - multi.ang);
+            if (Math.abs(dAng) < 0.6) this.goalAz += dAng;
+            const dMidX = cur.midX - multi.midX, dMidY = cur.midY - multi.midY;
+            if (Math.abs(dMidX) > 0.1 || Math.abs(dMidY) > 0.1) this.panBy(dMidX, dMidY, el.clientHeight);
+          }
+        }
+        multi = cur;
+        return;
+      }
+      if (!single || e.pointerId !== single.id) return;
+      const dx = e.clientX - single.x, dy = e.clientY - single.y;
+      const slop = single.touch ? 10 : 4;
+      if (!single.moved && Math.hypot(e.clientX - single.startX, e.clientY - single.startY) < slop) return;
+      single.moved = true;
+      if (single.b === 2 || e.shiftKey) { this.goalAz -= dx * 0.006; this.goalEl = clamp(this.goalEl + dy * 0.004, 0.25, 1.35); }
+      else if (!this.lockSinglePan) this.panBy(dx, dy, el.clientHeight);
+      single.x = e.clientX; single.y = e.clientY;
+    }, sig);
+    const endPointer = (e: PointerEvent) => {
+      const wasTap = e.type === 'pointerup' && !!single && e.pointerId === single.id && !single.moved && !hadMulti && single.b === 0;
+      pointers.delete(e.pointerId);
+      if (pointers.size === 0) {
+        single = null; multi = null; multiStart = null; multiMode = ''; hadMulti = false;
+        if (wasTap && this.onClick) this.onClick(e.clientX, e.clientY);
+      } else if (pointers.size === 1) {
+        multi = null; multiStart = null; multiMode = '';
+        const [remId, pos] = pointers.entries().next().value!;
+        // Keep dragging smoothly with the remaining finger without jumping or triggering a tap on release.
+        single = { id: remId, startX: pos.x, startY: pos.y, x: pos.x, y: pos.y, b: 0, touch: true, moved: true };
+      } else {
+        const p = pair();
+        multi = p; multiStart = p; multiMode = '';
+      }
+    };
+    el.addEventListener('pointerup', endPointer, sig);
+    el.addEventListener('pointercancel', endPointer, sig);
     el.addEventListener('wheel', (e) => { e.preventDefault(); this.goalZoom = clamp(this.goalZoom * Math.exp(e.deltaY * 0.0012), 8, 150); }, { passive: false, signal: this.ac.signal });
     window.addEventListener('keydown', (e) => {
       if (e.defaultPrevented || !(e.target instanceof HTMLElement) || e.target.closest('input,select,textarea,[contenteditable="true"]')) return;
