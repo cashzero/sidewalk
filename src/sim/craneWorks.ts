@@ -256,7 +256,7 @@ function deliverParts(w: World, tc: TowerCrane) {
   const f = new Flatbed();
   f.units = 0; f.order = -1; f.parts = load.map((p) => ({ id: p.id, k: p.k, bed: p.bed, len: p.len }));
   f.bay = erectBay ? 'unload2' : ql('unload') <= ql('unload2') ? 'unload' : 'unload2';
-  f.name = `塔吊零件車（${PART[load[0].k].label}）`;
+  f.name = `平板貨車（${PART[load[0].k].label}）`;
   w.add(f);
   f.spawnAt(w, 'WN');
   for (const p of load) { p.st = 'truck'; p.truck = f.id; }
@@ -1799,7 +1799,7 @@ function haulPadStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: 
     if (ql(bay) > 0) return R(false);
     const f = new Flatbed();
     f.pickup = true; f.pickupDone = false; f.units = 0; f.order = -1; f.parts = []; f.bay = bay;
-    f.name = '塔吊零件清運車';
+    f.name = `平板貨車（${PART[pending[0].k].label}）`;
     w.add(f); f.spawnAt(w, 'WN');
     w.inv.pay(w.gm, CRANE_FEE.truck, 'crane', '塔吊零件清運');
     s.loaded = 0; s.grp = '';

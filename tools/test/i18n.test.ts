@@ -40,6 +40,8 @@ test('switching languages formats live messages and text from old saves', () => 
       'A · Residential tower · Column and wall pour (6F, zone 1): dispatching 14.1 m³');
     assert.equal(display('陳志明（普工）'), '陳志明 (General laborer)');
     assert.equal(display('塔吊零件車（標準節）'), 'Crane parts truck (Mast section)');
+    assert.equal(display('平板貨車（標準節）'), 'Flatbed truck (Mast section)');
+    assert.equal(display('平板貨車（鋼筋）'), 'Flatbed truck (Rebar)');
     assert.equal(display('頂升加節（第 1/3 節）：油缸頂升'),
       'Climbing and adding mast sections (section 1/3): Extend hydraulic jack');
     setLanguage('fr');

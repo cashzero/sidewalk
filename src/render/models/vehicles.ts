@@ -387,8 +387,8 @@ export function flatbedModel(tanker: boolean, detail: () => VehicleDetail = () =
     fallback.add(box(2.4, 1.1, 0.12, mm.dark, { y: 1.9, z: 2.45 }));
   }
   const cargo = new THREE.Group(); cargo.name = 'cargo'; cargo.position.set(0, BED.y, BED.z); root.add(cargo);
-  // tower-crane parts on the bed (docs/TOWER_CRANE.md), in their bed slots
-  const craneLoad = new THREE.Group(); craneLoad.name = 'crane_parts'; cargo.add(craneLoad);
+  // tower-crane parts on the bed (docs/TOWER_CRANE.md), in their bed slots — sibling of `cargo` so buildCargo never clears it
+  const craneLoad = new THREE.Group(); craneLoad.name = 'crane_parts'; craneLoad.position.copy(cargo.position); root.add(craneLoad);
   let craneKey = '';
   const tieDowns = tanker ? undefined : truckTieDowns();
   if (tieDowns) { tieDowns.root.position.copy(cargo.position); root.add(tieDowns.root); }
@@ -425,7 +425,7 @@ export function flatbedModel(tanker: boolean, detail: () => VehicleDetail = () =
       }
       tieDowns?.pose(lj(e, 5, a));
       const bed = (e as { parts?: { id: number; k: PartKind; bed: number; len: number }[] }).parts ?? [];
-      const ck = bed.map((p) => `${p.id}:${p.k}:${p.bed}`).join(',');
+      const ck = bed.map((p) => `${p.id}:${p.k}:${p.bed}:${p.len}`).join(',');
       if (ck !== craneKey) {
         craneKey = ck;
         while (craneLoad.children.length) craneLoad.remove(craneLoad.children[0]);

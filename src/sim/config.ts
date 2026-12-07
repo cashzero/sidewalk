@@ -78,7 +78,7 @@ export type MachineKind =
 export const MACHINE_LABEL: Record<MachineKind, string> = {
   towerCrane: '塔式起重機', mobileCrane: '移動式起重機', excavator: '挖土機', bulldozer: '推土機',
   loader: '輪式裝載機', dumpTruck: '砂石車', mixer: '預拌混凝土車', pump: '混凝土泵浦車',
-  forklift: '堆高機', roller: '壓路機', pileRig: '履帶式鑽掘機', flatbed: '材料運輸車', hoist: '施工電梯', car: '市區車輛',
+  forklift: '堆高機', roller: '壓路機', pileRig: '履帶式鑽掘機', flatbed: '平板貨車', hoist: '施工電梯', car: '市區車輛',
 };
 /** Rental per game hour (charged while on site, after the prepaid minimum). */
 export const MACHINE_RENT: Partial<Record<MachineKind, number>> = {

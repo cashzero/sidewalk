@@ -441,4 +441,6 @@ export const siteMessages = [
   "{0}（{1}）|{0} ({1})|{0} ({1})|{0} ({1})|{0} ({1})|{0}（{1}）|{0}（{1}）",
   "材料車|Materials truck|Camión de materiales|Material-Lkw|Camion de matériaux|資材運搬車|材料车",
   "塔吊零件車|Crane parts truck|Camión de piezas de grúa|Kranteile-Lkw|Camion de pièces de grue|クレーン部品運搬車|塔吊零件车",
+  "平板貨車|Flatbed truck|Camión plataforma|Pritschenwagen|Camion plateau|平ボディトラック|平板货车",
+  "平板貨車（{0}）|Flatbed truck ({0})|Camión plataforma ({0})|Pritschenwagen ({0})|Camion plateau ({0})|平ボディトラック（{0}）|平板货车（{0}）",
 ];

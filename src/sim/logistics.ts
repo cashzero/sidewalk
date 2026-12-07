@@ -102,7 +102,7 @@ export class Logistics {
       // the supplier holds the truck back until a bay is free: a queue inside the gate blocks the mixers
       if (Math.min(ql('unload'), ql('unload2')) > 0) { w.stats.flag('bayFull'); break; }
       f.bay = ql('unload') <= ql('unload2') ? 'unload' : 'unload2';
-      f.name = `材料車 #${o.id}（${MATERIAL_LABEL[o.material]}）`;
+      f.name = `平板貨車（${MATERIAL_LABEL[o.material]}）`;
       w.add(f);
       f.spawnAt(w, 'WN');
       o.truck = f.id; o.state = 'enroute';

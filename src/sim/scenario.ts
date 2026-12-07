@@ -272,7 +272,7 @@ function progressedSite(seed: number, o: ProgressOpts): World {
   const fl = put(new Forklift(), `${MACHINE_LABEL.forklift} FL-1`, 'yard', 8, -30, 0);
   fl.rti = 31; fl.rtj = 15; fl.rdir = 1;
   // a rebar delivery is being unloaded
-  const fb = new Flatbed(); fb.mat = 'rebar'; fb.units = 4; fb.name = '材料車 #0（鋼筋）'; w.add(fb);
+  const fb = new Flatbed(); fb.mat = 'rebar'; fb.units = 4; fb.name = '平板貨車（鋼筋）'; w.add(fb);
   fb.placeInZone('unload'); fb.y = 0; fb.phase = 'unloading'; fb.dock = { ...ZONES.find((z) => z.id === 'unload')!.pose };
   w.locks.acquire('z:unload', fb.id); fb.held.push('z:unload'); fb.rti = 31; fb.rtj = 11; fb.rdir = 1;
   w.inv.orders.push({ id: 0, material: 'rebar', units: 4, eta: 0, truck: fb.id, state: 'unloading', auto: true });

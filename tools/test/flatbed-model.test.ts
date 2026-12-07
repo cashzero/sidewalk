@@ -6,10 +6,10 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { bindFlatbedAsset, FLATBED_GATE_NAMES } from '../../src/render/models/flatbedAsset.ts';
 import { forkliftModel } from '../../src/render/models/machines.ts';
-import { buildCargo } from '../../src/render/models/vehicles.ts';
+import { buildCargo, flatbedModel } from '../../src/render/models/vehicles.ts';
 import { BED, FORK_LOAD_DY, FORK_REACH, bedUnit, topOfLastStack } from '../../src/sim/cargo.ts';
 import { DELIVERY_SIZE, MATERIALS } from '../../src/sim/config.ts';
-import { Forklift } from '../../src/sim/agents/trucks.ts';
+import { Flatbed, Forklift } from '../../src/sim/agents/trucks.ts';
 
 function crossesMesh(root: Object3D, regions: Box3[]) {
   const triangle = new Triangle();
@@ -106,4 +106,22 @@ test('flatbed deck fits the shared cargo layout and leaves both fork paths open'
       units -= pick.n;
     }
   }
+
+  // Crane parts on a flatbed must survive buildCargo(cargo, 0, 0, 'truck') clearing regular cargo
+  const fbModel = flatbedModel(false);
+  const fb = new Flatbed();
+  fb.units = 0;
+  fb.parts = [
+    { id: 1, k: 'mast', bed: 0, len: 0 },
+    { id: 2, k: 'mast', bed: 1, len: 0 },
+    { id: 3, k: 'mast', bed: 2, len: 0 },
+  ];
+  fb.snapshot();
+  fbModel.update(fb, 1, 0, 0);
+  const craneParts = fbModel.root.getObjectByName('crane_parts');
+  assert.ok(craneParts, 'crane_parts group stays mounted on flatbed root');
+  assert.equal(craneParts.children.length, 3, 'all 3 mast sections rendered on flatbed');
+  fb.parts = fb.parts.slice(1);
+  fbModel.update(fb, 1, 0, 0);
+  assert.equal(craneParts.children.length, 2, '2 mast sections remain after unloading 1');
 });
