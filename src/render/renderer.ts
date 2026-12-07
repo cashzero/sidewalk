@@ -222,7 +222,7 @@ export class SceneRenderer {
   private makeModel(e: Entity, w: World): Model | null {
     switch (e.kind) {
       case 'towerCrane': return towerCraneModel(this.vehicleDetail(e, TOWER_CRANE_LOD.span, TOWER_CRANE_LOD.far), undefined, w);
-      case 'hoist': return hoistModel(w.bmap[(e as Hoist).b], this.vehicleDetail(e, HOIST_LOD_SPAN));
+      case 'hoist': return hoistModel(w.bmap[(e as Hoist).b], this.vehicleDetail(e, HOIST_LOD_SPAN), () => this.cutLevel);
       case 'excavator': return excavatorModel(this.vehicleDetail(e));
       case 'bulldozer': return bulldozerModel(this.vehicleDetail(e));
       case 'loader': return loaderModel(this.vehicleDetail(e));

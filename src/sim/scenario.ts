@@ -7,6 +7,7 @@ import { fbm } from '../core/rng.ts';
 import { type Trade, LOT, TRADE_LABEL, MACHINE_LABEL } from './config.ts';
 import { Worker } from './agents/worker.ts';
 import { Hoist } from './agents/hoist.ts';
+import { Elevator } from './agents/elevator.ts';
 import { HOIST, hoistSectionsFor, hoistStopY } from './hoistGeometry.ts';
 import { TowerCrane, MobileCrane } from './agents/cranes.ts';
 import { Excavator, DumpTruck, Loader, Bulldozer, Roller } from './agents/earthmovers.ts';
@@ -54,12 +55,16 @@ export function completeWP(w: World, wp: WP, frac = 1, pourAgo = 2000) {
   const n = Math.round(wp.items.length * frac);
   const flag: Partial<Record<WPKind, number>> = {
     piling: F.CONC, pileChip: F.DONE, pitCompactHand: F.COMPACT, gbeamRebar: F.REBAR, raftRebar: F.REBAR, colRebar: F.REBAR, slabRebar: F.REBAR, raftForm: F.FORM, colForm: F.FORM, slabForm: F.FORM,
-    raftStrip: F.STRIP, colStrip: F.STRIP, slabStrip: F.STRIP, scaffold: F.DONE, facade: F.DONE, mep: F.MEP, finish: F.DONE, roof: F.DONE, scaffoldDown: F.STRIP,
+    raftStrip: F.STRIP, colStrip: F.STRIP, slabStrip: F.STRIP,
+    pentRebar: F.REBAR, pentForm: F.FORM, pentPour: F.CONC, pentStrip: F.STRIP,
+    elevRail: F.DONE, elevDoor: F.DONE, elevCar: F.DONE,
+    extStairUp: F.DONE, extStairDown: F.STRIP, hoistOut: F.STRIP, hoistPatch: F.PATCH,
+    scaffold: F.DONE, facade: F.DONE, mep: F.MEP, finish: F.DONE, roof: F.DONE, scaffoldDown: F.STRIP,
     tieAnchor: F.ANCHOR, patch: F.PATCH, plugForm: F.FORM, plugRebar: F.REBAR, plugPour: F.CONC, plugStrip: F.STRIP,
   };
   for (let k = 0; k < n; k++) {
     const e = b.elems[wp.items[k]];
-    if (spec.cat === 'pour' || wp.kind === 'piling' || wp.kind === 'plugPour') {
+    if (spec.cat === 'pour' || wp.kind === 'piling' || wp.kind === 'plugPour' || wp.kind === 'pentPour') {
       if (wp.kind === 'blinding') { e.st |= F.BLIND; e.bFill = 1; e.bPourT = w.gm - pourAgo; }
       else { e.st |= F.CONC; e.fill = 1; e.pourT = w.gm - pourAgo; }
     } else if (spec.cat === 'cure') {
@@ -160,6 +165,23 @@ export function addInfrastructure(w: World) {
   hoist.snapshot();
   w.add(hoist);
 }
+/** Permanent building elevators (initially uninstalled; activated when `elevCar` completes). */
+export function addElevators(w: World) {
+  for (const b of w.buildings) {
+    for (const el of b.core.elevators) {
+      const ev = new Elevator();
+      ev.b = b.id; ev.shaftIdx = el.idx;
+      ev.name = `${b.id}棟 電梯 #${el.idx + 1}`;
+      ev.x = (el.x0 + el.x1) * 0.5; ev.z = (el.z0 + el.z1) * 0.5;
+      ev.cap = b.core.elevators.length >= 2 ? 6 : 4;
+      ev.carY = ev.j[0] = b.levelY(b.base);
+      ev.target = b.base;
+      ev.ready = b.elems.some((e) => e.t === 'elev' && e.ax === 2 && e.ix === el.idx && (e.st & F.DONE) !== 0);
+      ev.snapshot();
+      w.add(ev);
+    }
+  }
+}
 /** A worker already on site, idle at (x, z). */
 export function addWorker(w: World, trade: Trade, x: number, z: number): Worker {
   const wk = new Worker();
@@ -231,7 +253,7 @@ function progressedSite(seed: number, o: ProgressOpts): World {
     if (['excavate', 'pitCompactHand', 'blinding', 'blindingCure', 'gbeamRebar'].includes(wp.kind)) completeWP(w, wp, 1, 4000);
     if (!o.bDone) { if (wp.kind === 'raftRebar') completeWP(w, wp, 0.5); continue; }
     // B's frame is complete: everything structural done, facade going up from the ground floor
-    if (wp.kind.startsWith('raft') || ['colRebar', 'colForm', 'colPour', 'colCure', 'colStrip', 'slabForm', 'slabRebar', 'slabPour', 'slabSet', 'slabStrip', 'scaffold', 'backfill'].includes(wp.kind)) completeWP(w, wp, 1, 2000);
+    if (wp.kind.startsWith('raft') || ['colRebar', 'colForm', 'colPour', 'colCure', 'colStrip', 'slabForm', 'slabRebar', 'slabPour', 'slabSet', 'slabStrip', 'scaffold', 'extStairUp', 'backfill'].includes(wp.kind)) completeWP(w, wp, 1, 2000);
     else if (wp.kind === 'facade' && wp.lv === 1) completeWP(w, wp, 0.5);
   }
   w.earth.pits.A.done = true;
@@ -320,6 +342,7 @@ function progressedSite(seed: number, o: ProgressOpts): World {
     wk.x = x; wk.z = z;
   }
   void n;
+  addElevators(w);
   // ---- start the column pour on A 6F zone 1 right away
   const colPour = wpsOf(A).find((x) => x.kind === 'colPour' && x.lv === top + 1 && x.zn === 0)!;
   colPour.state = 'ready';
@@ -371,5 +394,6 @@ export function greenfield(o: GreenOpts = {}): World {
     wk.x = p.x; wk.z = p.z;
     wk.updateY(w); wk.snapshot();
   }
+  addElevators(w);
   return w;
 }

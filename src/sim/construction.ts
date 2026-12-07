@@ -19,6 +19,7 @@ import { LAG, laggingWorkSpot, laggingStackPickSpot } from './lagging.ts';
 import { STAGE_SLOTS, UNIT_GEOM } from './cargo.ts';
 import { crewTask as craneCrewTask, towerCrane } from './craneWorks.ts';
 import { OPENING } from './craneGeometry.ts';
+import { floorFinishPieces, floorMepPieces, interiorSpot, interiorVisibleCount } from './interior.ts';
 
 /** Fixers shuffle from piece to piece over the bars a little slower than they walk. */
 const MAT_WALK = 1.1;
@@ -26,13 +27,18 @@ const MAT_WALK = 1.1;
 const STEP_V = 0.8, CLIMB_V = 0.6, LADDER_T = 1.2;
 
 const KIND_PRIO: Partial<Record<WPKind, number>> = {
-  scaffold: 4, pileChip: 3.6, pitCompactHand: 3.5, gbeamRebar: 3.2, colRebar: 3, colForm: 3, slabForm: 3, slabRebar: 3, raftRebar: 3, raftForm: 3, raftStrip: 3,
-  colStrip: 3, slabStrip: 2.5, facade: 2, mep: 1.5, finish: 1.5, roof: 2, scaffoldDown: 1, cleanup: 1,
+  scaffold: 4, extStairUp: 3.8, pileChip: 3.6, pitCompactHand: 3.5, gbeamRebar: 3.2, colRebar: 3, colForm: 3, slabForm: 3, slabRebar: 3, raftRebar: 3, raftForm: 3, raftStrip: 3,
+  colStrip: 3, slabStrip: 2.5, pentRebar: 2.8, pentForm: 2.8, pentPour: 2.8, pentStrip: 2.5,
+  facade: 2, elevRail: 2.0, elevDoor: 1.9, elevCar: 2.0, mep: 1.5, finish: 1.5, roof: 2, scaffoldDown: 1, extStairDown: 1.1, hoistOut: 1.4, hoistPatch: 1.5, cleanup: 1,
   tieAnchor: 3.4, patch: 1.5, plugForm: 2.5, plugRebar: 2.5, plugPour: 2.6, plugStrip: 2,
 };
 export const ITEM_FLAG: Partial<Record<WPKind, number>> = {
   pileChip: F.DONE, pitCompactHand: F.COMPACT, gbeamRebar: F.REBAR, raftRebar: F.REBAR, colRebar: F.REBAR, slabRebar: F.REBAR, raftForm: F.FORM, colForm: F.FORM, slabForm: F.FORM,
-  raftStrip: F.STRIP, colStrip: F.STRIP, slabStrip: F.STRIP, scaffold: F.DONE, facade: F.DONE, mep: F.MEP, finish: F.DONE, roof: F.DONE,
+  raftStrip: F.STRIP, colStrip: F.STRIP, slabStrip: F.STRIP,
+  pentRebar: F.REBAR, pentForm: F.FORM, pentPour: F.CONC, pentStrip: F.STRIP,
+  elevRail: F.DONE, elevDoor: F.DONE, elevCar: F.DONE,
+  extStairUp: F.DONE, extStairDown: F.STRIP, hoistOut: F.STRIP, hoistPatch: F.PATCH,
+  scaffold: F.DONE, facade: F.DONE, mep: F.MEP, finish: F.DONE, roof: F.DONE,
   scaffoldDown: F.STRIP, cleanup: F.DONE,
   tieAnchor: F.ANCHOR, patch: F.PATCH, plugForm: F.FORM, plugRebar: F.REBAR, plugPour: F.CONC, plugStrip: F.STRIP,
 };
@@ -100,7 +106,32 @@ export class Construction {
         if (e.ax === 9 || e.lv === -99) { p = { x: e.x + j(2), z: e.z + j(3) }; break; }
         p = e.ax === 0 ? { x: e.x + j(1) * 2, z: e.z + 0.9 } : e.ax === 1 ? { x: e.x + j(1) * 2, z: e.z - 0.9 } : e.ax === 2 ? { x: e.x + 0.9, z: e.z + j(1) * 2 } : { x: e.x - 0.9, z: e.z + j(1) * 2 };
         break;
+      case 'coreWall': {
+        // stand on the lobby side of the core bay, clear of stair and elevator shafts
+        const el = b.core.elevators[0];
+        p = el ? { x: el.lobbyX, z: el.lobbyZ } : { x: b.core.stair.outsideX, z: b.core.stair.outsideZ };
+        break;
+      }
+      case 'stair': {
+        p = { x: b.core.stair.outsideX, z: b.core.stair.outsideZ };
+        break;
+      }
+      case 'elev': {
+        const el = b.core.elevators[e.ix] ?? b.core.elevators[0];
+        p = el ? { x: el.lobbyX, z: el.lobbyZ } : { x: e.x, z: e.z };
+        break;
+      }
+      case 'extStair': {
+        if (e.ax === 9) { p = { x: b.def.access.x + 0.8, z: b.def.access.z }; break; }
+        p = { x: Math.max(r.x0 + 0.45, Math.min(r.x1 - 0.45, b.def.access.x)), z: Math.max(r.z0 + 0.45, Math.min(r.z1 - 0.45, b.def.access.z)) };
+        break;
+      }
       case 'facade': case 'scaf': {
+        if (kind === 'hoistPatch') {
+          // work from inside the floor slab edge (scaffold is already dismantled)
+          p = { x: r.x1 - 0.55, z: b.def.access.z };
+          break;
+        }
         const o = SCAF.offMid;
         p = e.ax === 0 ? { x: e.x + j(1) * 2, z: e.z - o } : e.ax === 1 ? { x: e.x + j(1) * 2, z: e.z + o } : e.ax === 2 ? { x: e.x - o, z: e.z + j(1) * 2 } : { x: e.x + o, z: e.z + j(1) * 2 };
         break;
@@ -271,11 +302,22 @@ export class Construction {
     });
     const pending = w.tasks.countBy((t) => t.type === 'elem' && t.d.wp === wp.id && t.state === 'pending');
     if (pending >= 2) { wp.block = wp.block || 'noCrew'; return; }
+    const overlaps = (a: Elem, c: Elem) => {
+      if ((a.t === 'stair' && (c.t === 'slab' || c.t === 'beam')) || (c.t === 'stair' && (a.t === 'slab' || a.t === 'beam'))) {
+        return Math.abs(a.x - c.x) < (a.w + c.w) * 0.55 && Math.abs(a.z - c.z) < (a.d + c.d) * 0.55;
+      }
+      if ((a.t === 'slab' && c.t === 'beam' && b.slabHoles(a).length > 0) || (c.t === 'slab' && a.t === 'beam' && b.slabHoles(c).length > 0)) {
+        return Math.abs(a.x - c.x) < (a.w + c.w) * 0.55 + 0.3 && Math.abs(a.z - c.z) < (a.d + c.d) * 0.55 + 0.3;
+      }
+      if (a.t === 'coreWall' || c.t === 'coreWall') return Math.abs(a.x - c.x) < (a.w + c.w) * 0.55 + 0.8 && Math.abs(a.z - c.z) < (a.d + c.d) * 0.55 + 0.8;
+      return false;
+    };
     for (const k of order) {
       if (active >= spec.crew) break;
       const e = b.elems[wp.items[k]];
+      if (wp.claim.some((c, j) => c > 0 && overlaps(e, b.elems[wp.items[j]]))) continue;
       const lv = this.standLevel(b, wp, e);
-      const ground = wp.kind === 'cleanup';
+      const ground = wp.kind === 'cleanup' || wp.kind === 'hoistOut';
       const st = ground ? null : this.stageFor(w, b, lv);
       // the landing closes only once the rest of the deck is under way and no load is on its way down to it / up from it
       if (isLid(k) && st) {
@@ -292,6 +334,7 @@ export class Construction {
       const mk = rebarKindFor(wp.kind, e);
       const fk = mk ? null : formworkKindFor(wp.kind, e);
       const sk = !mk && !fk && isScaffoldWork(wp.kind, e);
+      const intKind = !mk && !fk && !sk && e.t === 'fit' && (wp.kind === 'mep' || wp.kind === 'finish') ? wp.kind : '';
       const strip = wp.kind.endsWith('Strip') || wp.kind === 'scaffoldDown';
       let pos: { x: number; z: number; yaw: number }, dur = spec.dur(e);
       if (mk) {
@@ -312,11 +355,15 @@ export class Construction {
         const s = scaffoldSpot(L, firstSi, fi, strip);
         pos = { x: s.x, z: s.z, yaw: s.yaw };
         dur = Math.max(dur * 0.45, dur - scaffoldOverhead(L, strip, MAT_WALK, CLIMB_V) / TS);
+      } else if (intKind) {
+        const pieces = intKind === 'mep' ? floorMepPieces(b, e.lv, e.ix, e.iz) : floorFinishPieces(b, e.lv, e.ix, e.iz);
+        const sp0 = interiorSpot(pieces, 0, this.workPos(b, e, wp.kind));
+        pos = this.freeSpot(w, b, lv, ground, sp0);
       } else pos = this.freeSpot(w, b, lv, ground, this.workPos(b, e, wp.kind));
       const t = w.tasks.add(w, {
         type: 'elem', prio: (KIND_PRIO[wp.kind] ?? 1) + b.priority * 2, kinds: ['worker'], trade: spec.trade,
         x: e.x, z: e.z, y: ground ? 0 : b.levelY(lv), zone: b.id, b: b.id, label: `${b.id}棟 ${this.levelName(b, lv)} ${spec.label}`,
-        d: { wp: wp.id, el: e.id, k, stage: st ? st.id : '', mat: spec.mat ?? '', amt, ret: spec.returns ?? '', lv, ground, wx: pos.x, wz: pos.z, wyaw: pos.yaw, dur, anim: spec.anim, mk: mk ?? '', fk: fk ?? '', sk: sk ? 1 : 0, strip: strip ? 1 : 0 },
+        d: { wp: wp.id, el: e.id, k, stage: st ? st.id : '', mat: spec.mat ?? '', amt, ret: spec.returns ?? '', lv, ground, wx: pos.x, wz: pos.z, wyaw: pos.yaw, dur, anim: spec.anim, mk: mk ?? '', fk: fk ?? '', sk: sk ? 1 : 0, intKind, strip: strip ? 1 : 0 },
       });
       wp.claim[k] = t.id;
       active++;
@@ -333,9 +380,30 @@ export class Construction {
     const b = w.bmap[wp.b];
     const e = b.elems[elId];
     e.st |= ITEM_FLAG[wp.kind] ?? 0;
-    if (wp.kind === 'plugPour') {
+    if (wp.kind === 'plugPour' || wp.kind === 'pentPour') {
       e.fill = 1; e.pourT = w.gm;
-      w.inv.pay(w.gm, e.vol * CONCRETE_COST_M3 + CRANE_FEE.closure, 'crane', `樓板開口封口（${this.levelName(b, wp.lv)}）`);
+      if (wp.kind === 'plugPour') w.inv.pay(w.gm, e.vol * CONCRETE_COST_M3 + CRANE_FEE.closure, 'crane', `樓板開口封口（${this.levelName(b, wp.lv)}）`);
+      else w.inv.pay(w.gm, e.vol * CONCRETE_COST_M3, 'concrete', `${b.id}棟屋突混凝土`);
+    }
+    if (wp.kind === 'elevCar') {
+      const elev = w.elevatorsFor(b.id).find((el) => el.shaftIdx === e.ix);
+      if (elev && !elev.ready) {
+        elev.ready = true;
+        elev.carY = b.levelY(b.base);
+        elev.target = b.base;
+        w.log(`${b.def.name} ${elev.name} 試車完成並啟用`, 'milestone', { b: b.id, e: elev.id });
+      }
+    }
+    if (wp.kind === 'hoistOut') {
+      const ho = w.hoistFor(b.id);
+      if (ho) {
+        for (const wid of ho.riders.slice()) {
+          const r = w.ent(wid) as Worker | undefined;
+          if (r) { r.inHoist = false; r.hoistReq = false; }
+        }
+        ho.riders = []; ho.reqs = []; ho.active = false; ho.removed = true;
+        w.log(`${b.def.name} 外部施工電梯已拆除撤離`, 'milestone', { b: b.id });
+      }
     }
     e.wk = 0;
     wp.claim[k] = -1; wp.done++;
@@ -391,7 +459,7 @@ export class Construction {
     }
     b.version++;
     if (wp.kind === 'backfill' && w.earth.pits[wp.b]) w.earth.pits[wp.b].wallVer++;
-    if (['slabPour', 'raftPour', 'blinding', 'facade', 'excavate', 'piling', 'retainingPile', 'roof', 'prep', 'backfill'].includes(wp.kind)) {
+    if (['slabPour', 'raftPour', 'blinding', 'facade', 'excavate', 'piling', 'retainingPile', 'pentStrip', 'elevCar', 'hoistPatch', 'roof', 'prep', 'backfill'].includes(wp.kind)) {
       w.log(`${b.def.name} ${spec.label}${wp.kind === 'excavate' || wp.kind === 'prep' || wp.kind === 'backfill' ? '' : `（${this.levelName(b, wp.lv)}${b.def.zones > 1 && spec.cat === 'pour' ? ' 第' + (wp.zn + 1) + '區' : ''}）`}完成`, 'milestone', { b: b.id });
     }
     if (wp.kind === 'cleanup') { w.logistics.clearGroundScafBundles(wp.b); b.complete = true; w.log(`🏁 ${b.def.name} 竣工！`, 'milestone', { b: b.id }); }
@@ -508,12 +576,21 @@ function elemTask(w: World, wk: Worker, t: Task, dt: number) {
       if (d.mk) { rebarWork(w, wk, b, e, d, dt); if (e.wk >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; } break; }
       if (d.fk) { formWork(w, wk, b, e, d, dt); if (e.wk >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; } break; }
       if (d.sk) { scafWork(w, wk, b, e, d, dt); if (e.wk >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; } break; }
+      if (d.intKind) { interiorWork(w, wk, b, e, d, dt); if (e.wk >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; } break; }
       if (d.anim === 'compact') { compactWork(w, wk, b, e, d, dt); if (e.wk >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; } break; }
-      if (e.t === 'facade' && e.lv >= 2) wk.y = approach(wk.y, b.levelY(d.lv) + SCAF.plankTop, STEP_V * dt);
+      if (e.t === 'facade' && e.lv >= 2 && wp.kind !== 'hoistPatch') wk.y = approach(wk.y, b.levelY(d.lv) + SCAF.plankTop, STEP_V * dt);
       wk.anim = d.anim; wk.yaw = d.wyaw;
       const p = wk.workProgress(dt, d.dur, w);
       e.wk = p;
-      if (e.t === 'plug' && d.anim === 'vibrate') e.fill = p;
+      if ((e.t === 'plug' || wp.kind === 'pentPour') && d.anim === 'vibrate') e.fill = p;
+      if (wp.kind === 'hoistOut') {
+        const ho = w.hoistFor(b.id);
+        if (ho) {
+          ho.dismantling = true;
+          ho.mastSections = Math.max(1, Math.round((1 - p) * Math.max(4, ho.topLevel * 3)));
+          ho.j[2] = ho.mastSections;
+        }
+      }
       if (((w.tick + wk.id) & 15) === 0) b.version++;
       if (p >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; }
       break;
@@ -531,7 +608,7 @@ function elemTask(w: World, wk: Worker, t: Task, dt: number) {
         wk.y = approach(wk.y, ty, STEP_V * dt); if (wk.y !== ty) break;
       }
       // exterior scaffold / facade workers climb to floor elevation and step smoothly inside bRect before going idle
-      if (d.sk || el.t === 'facade') {
+      if (d.sk || (el.t === 'facade' && wp.kind !== 'hoistPatch')) {
         const ty = b.floorYAt(d.lv, wk.x, wk.z, w.groundY(wk.x, wk.z));
         if (wk.y !== ty) { wk.y = approach(wk.y, ty, CLIMB_V * dt); wk.anim = 'climb'; wk.speed = 0; break; }
         const ret = scaffoldRetreatSpot(b, el);
@@ -683,6 +760,26 @@ function rebarWork(w: World, wk: Worker, b: Building, e: Elem, d: Task['d'], dt:
   // redraw when a piece goes in (or now and then while tying), not every step
   if (after.si !== before.si || after.i !== before.i || (before.f < PLACE_F) !== (after.f < PLACE_F) || ((w.tick + wk.id) & 15) === 0) b.version++;
 }
+/** Progressive piece-by-piece interior MEP / finish work (src/sim/interior.ts): worker walks from piece to piece. */
+function interiorWork(w: World, wk: Worker, b: Building, e: Elem, d: Task['d'], dt: number) {
+  const pieces = d.intKind === 'mep' ? floorMepPieces(b, e.lv, e.ix, e.iz) : floorFinishPieces(b, e.lv, e.ix, e.iz);
+  const sp = interiorSpot(pieces, e.wk, { x: d.wx, z: d.wz, yaw: d.wyaw });
+  const dx = sp.x - wk.x, dz = sp.z - wk.z, dd = Math.hypot(dx, dz);
+  if (dd > 0.12) {
+    const mv = MAT_WALK * w.workFactor(), step = Math.min(dd, mv * dt);
+    wk.x += (dx / dd) * step; wk.z += (dz / dd) * step;
+    wk.yaw = Math.atan2(dx, dz); wk.speed = mv; wk.anim = 'walk';
+    wk.updateY(w, dt);
+    return;
+  }
+  wk.speed = 0; wk.yaw = sp.yaw; wk.anim = sp.anim;
+  wk.updateY(w, dt);
+  const before = interiorVisibleCount(pieces, e.wk, false);
+  e.wk = wk.workProgress(dt, d.dur, w);
+  const after = interiorVisibleCount(pieces, e.wk, false);
+  if (after !== before || ((w.tick + wk.id) & 15) === 0) b.version++;
+}
+
 /** Hand plate-compactor pass across a shallow pit bay: serpentine walk turning dirt into compacted soil. */
 function compactWork(w: World, wk: Worker, b: Building, e: Elem, d: Task['d'], dt: number) {
   const strips = 4;

@@ -21,6 +21,7 @@ import { Earthworks } from './earthworks.ts';
 import { Traffic } from './traffic.ts';
 import { Worker } from './agents/worker.ts';
 import { Hoist } from './agents/hoist.ts';
+import { Elevator } from './agents/elevator.ts';
 import { TowerCrane, MobileCrane } from './agents/cranes.ts';
 import { Excavator, DumpTruck, Loader, Bulldozer, Roller } from './agents/earthmovers.ts';
 import { PileRig } from './agents/pileRig.ts';
@@ -55,7 +56,7 @@ export class Stats {
   accumulate(w: World, dt: number) {
     this.t = w.t;
     for (const e of w.list) {
-      if (!e.active || e.kind === 'car' || e.kind === 'mixer' || e.kind === 'flatbed' || e.kind === 'hoist') continue;
+      if (!e.active || e.kind === 'car' || e.kind === 'mixer' || e.kind === 'flatbed' || e.kind === 'hoist' || e.kind === 'elevator') continue;
       const k = e.kind;
       const u = this.util[k] ?? (this.util[k] = { work: 0, wait: 0, idle: 0 });
       if (e.wait) { u.wait += dt; this.cur[e.wait] = (this.cur[e.wait] ?? 0) + dt; }
@@ -77,7 +78,7 @@ export class Stats {
 
 type Ctor = new () => Entity;
 export const ENTITY_CLASSES: Record<string, Ctor> = {
-  worker: Worker, hoist: Hoist, towerCrane: TowerCrane, mobileCrane: MobileCrane, excavator: Excavator, dumpTruck: DumpTruck,
+  worker: Worker, hoist: Hoist, elevator: Elevator, towerCrane: TowerCrane, mobileCrane: MobileCrane, excavator: Excavator, dumpTruck: DumpTruck,
   loader: Loader, bulldozer: Bulldozer, roller: Roller, pileRig: PileRig, pump: PumpTruck, mixer: Mixer, flatbed: Flatbed, forklift: Forklift, car: CityCar,
 };
 
@@ -136,7 +137,13 @@ export class World {
     return e;
   }
   ent(id: number): Entity | undefined { return this.map.get(id); }
-  hoistFor(b: string): Hoist | undefined { return this.list.find((e) => e.kind === 'hoist' && (e as Hoist).b === b) as Hoist | undefined; }
+  hoistFor(b: string): Hoist | undefined { return this.list.find((e) => e.kind === 'hoist' && !e.removed && e.active && (e as Hoist).b === b) as Hoist | undefined; }
+  elevatorsFor(b: string): Elevator[] { return this.list.filter((e) => e.kind === 'elevator' && !e.removed && (e as Elevator).b === b) as Elevator[]; }
+  elevatorFor(b: string): Elevator | undefined {
+    const ready = this.elevatorsFor(b).filter((e) => e.ready);
+    if (!ready.length) return undefined;
+    return ready.sort((a, c) => a.reqs.length - c.reqs.length || a.shaftIdx - c.shaftIdx)[0];
+  }
   spawnCar(from: string, to: string) {
     const c = new CityCar();
     c.variant = this.rng.int(0, 5); c.color = this.rng.int(0, 7);

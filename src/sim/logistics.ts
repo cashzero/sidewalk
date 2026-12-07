@@ -575,7 +575,7 @@ export class Logistics {
       const cur = pourCursor(b, e, job.blinding ? e.bFill : e.fill, !!job.blinding);
       if (cur) return { x: cur.x, y: cur.y, z: cur.z };
     }
-    const y = e.t === 'col' || e.t === 'wall' ? b.levelY(e.lv) - 0.2 : b.levelY(e.lv);
+    const y = e.t === 'col' || e.t === 'wall' || e.t === 'coreWall' ? b.levelY(e.lv) - 0.2 : e.t === 'stair' ? b.levelY(e.lv - 1) + b.storeyH(e.lv) * e.fill : b.levelY(e.lv);
     return { x: e.x, y, z: e.z };
   }
   crewPresent(w: World, job: PourJob): number {

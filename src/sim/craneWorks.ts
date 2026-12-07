@@ -576,7 +576,7 @@ function startClimb(w: World, tc: TowerCrane, host: Building, nextLv: number, to
 }
 
 // ------------------------------------------------------------------ P4: dismantling & hoist mast extension builders
-const CRANE_NEEDED_WPS = new Set(['slabStrip', 'colStrip', 'raftStrip', 'facade', 'roof', 'scaffold', 'scaffoldDown']);
+const CRANE_NEEDED_WPS = new Set(['slabStrip', 'colStrip', 'raftStrip', 'pentStrip', 'facade', 'roof', 'scaffold', 'scaffoldDown']);
 /**
  * Departure trigger (P4, docs/TOWER_CRANE.md §10): true once every building's structure, facade, roof and exterior
  * scaffold dismantling are complete and no external lifts or waiting scaffold bundles remain — remaining interior

@@ -28,6 +28,8 @@ export class Hoist extends Entity {
   topLevel = 0;
   /** Installed mast sections (1.5 m each); grows one by one as sections are hoisted and bolted (P4). */
   mastSections = 0;
+  /** True while `hoistOut` is dismantling the exterior construction hoist after permanent elevators are commissioned. */
+  dismantling = false;
   sweep = 0;         // travel direction of the current sweep (collective control)
 
   constructor() { super(); this.kind = 'hoist'; this.j = [this.carY, 0, 0]; }
@@ -48,6 +50,14 @@ export class Hoist extends Entity {
 
   override update(w: World, dt: number) {
     const b = w.bmap[this.b];
+    if (this.dismantling) {
+      // Lower car to ground during dismantling (hoistOut drives mastSections down)
+      const gY = hoistStopY(b, 0);
+      this.doors = Math.max(0, this.doors - dt);
+      if (this.carY > gY) this.carY = Math.max(gY, this.carY - 1.8 * dt);
+      this.j[0] = this.carY; this.j[1] = this.doors; this.j[2] = this.mastSections;
+      return;
+    }
     this.topLevel = Math.max(0, b.structureTop());
     if (this.mastSections <= 0) this.mastSections = hoistSectionsFor(b, this.topLevel);
     const ty = hoistStopY(b, this.target);

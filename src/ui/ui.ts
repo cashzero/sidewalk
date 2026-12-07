@@ -313,8 +313,9 @@ export class UI {
   }
   private cutStep(d: number) {
     const r = this.r, top = 12;
+    const minCut = this.w.buildings.some((b) => b.base < 0) ? -1 : 0;
     const cur = r.cutLevel >= 99 ? top + 1 : r.cutLevel;
-    const nx = Math.max(0, Math.min(top + 1, cur + d));
+    const nx = Math.max(minCut, Math.min(top + 1, cur + d));
     r.cutLevel = nx > top ? 99 : nx;
     this.refresh();
   }
@@ -534,7 +535,7 @@ export class UI {
 
   private renderView() {
     const r = this.r, o = r.overlay;
-    const cut = r.cutLevel >= 99 ? tr('全部') : `${r.cutLevel + 1}F`;
+    const cut = r.cutLevel >= 99 ? tr('全部') : r.cutLevel < 0 ? `B${-r.cutLevel}` : `${r.cutLevel + 1}F`;
     const b = (act: string, icon: string, text: string, on: boolean, title: string, key = '', extra = '') =>
       `<button class="vb ${on ? 'on' : ''}" data-act="${act}" ${extra} title="${title}">${svg(icon)}<span>${text}</span>${key ? `<kbd>${key}</kbd>` : ''}</button>`;
     if (this.tv) {
@@ -582,8 +583,10 @@ export class UI {
         + `<div class="pi" data-act="vmarks">${tr('等待標示')}<span class="switch ${r.markers.on ? 'on' : ''}"></span></div>`;
     } else if (this.pop === 'floor') {
       const cur = r.cutLevel >= 99 ? 99 : r.cutLevel;
+      const minCut = this.w.buildings.some((b) => b.base < 0) ? -1 : 0;
+      const levels = Array.from({ length: 13 - minCut }, (_, i) => 12 - i);
       h = `<div class="pi ${cur === 99 ? 'cur' : ''}" data-act="cut" data-v="99">${tr('全部樓層')}</div>` +
-        Array.from({ length: 13 }, (_, i) => 12 - i).map((k) => `<div class="pi ${cur === k ? 'cur' : ''}" data-act="cut" data-v="${k}">${tr('顯示到 {0}F', k + 1)}</div>`).join('') +
+        levels.map((k) => `<div class="pi ${cur === k ? 'cur' : ''}" data-act="cut" data-v="${k}">${k < 0 ? tr('顯示到 B{0}', -k) : tr('顯示到 {0}F', k + 1)}</div>`).join('') +
         `<div class="ptip">${tr('滾輪停在「樓層」上或按 , . 逐層調整；建物卡片也可直接點樓層')}</div>`;
     } else {
       const desc = ['', tr('砂石車、預拌車、泵浦車等：道路格加離路 1 m 格'), tr('挖土機、推土機：可下坑、上緩坡'), tr('工人步行')];
@@ -826,18 +829,23 @@ export class UI {
   private buildingCard(b: Building): string {
     const w = this.w, r = this.r;
     const p = w.construction.progress(w, b);
+    const elevs = w.elevatorsFor(b.id);
+    const elevReady = elevs.filter((e) => e.ready).length;
+    const stairDone = b.elems.filter((e) => e.t === 'stair' && (e.st & F.STRIP)).length;
+    const stairTot = b.elems.filter((e) => e.t === 'stair').length;
     let h = `<div class="sec"><div class="row"><span class="k">${tr('完成度')}</span><span class="v mono">${pct(p)}</span></div><div class="bar"><b style="width:${p * 100}%"></b></div>
       ${this.row(tr('目前階段'), esc(b.complete ? tr('已竣工') : display(b.phase) || '—'))}
+      ${this.row(tr('安全梯 / 電梯'), `${stairDone}/${stairTot} 層 · ${elevReady}/${elevs.length} 座啟用`)}
       ${this.row(tr('施工優先'), `<span class="seg">${[tr('低'), tr('中'), tr('高')].map((l, i) => `<button data-act="prio" data-v="${b.id}:${i}" class="${b.priority === i ? 'on' : ''}">${l}</button>`).join('')}</span>`)}</div>`;
-    // floors: click one to cut the view away above it
+    // floors: click one to cut the view away above it (storey k stands on slab k - 1)
     const rows: string[] = [];
     for (let k = b.top; k >= b.base + 1; k--) {
       const els = b.elems.filter((e) => e.lv === k);
       const frac = (pred: (e: typeof els[0]) => boolean, f: number) => { const a = els.filter(pred); return a.length ? a.filter((e) => e.st & f).length / a.length : -1; };
-      const st = frac((e) => e.t === 'col' || e.t === 'slab' || e.t === 'wall' || e.t === 'beam', F.CONC);
+      const st = frac((e) => e.t === 'col' || e.t === 'slab' || e.t === 'wall' || e.t === 'coreWall' || e.t === 'stair' || e.t === 'beam', F.CONC);
       const fa = frac((e) => e.t === 'facade', F.DONE), me = frac((e) => e.t === 'fit', F.MEP), fi = frac((e) => e.t === 'fit', F.DONE);
       const cell = (v: number, c: string) => (v < 0 ? '<td class="n dim">—</td>' : `<td><div class="bar ${c}"><b style="width:${v * 100}%"></b></div></td>`);
-      rows.push(`<tr class="fl ${r.cutLevel === k ? 'cur' : ''}" data-act="cut" data-v="${k}"><td>${k <= 0 ? 'B' + (1 - k) : k + 'F'}</td>${cell(st, '')}${cell(fa, 'b')}${cell(me, 'g')}${cell(fi, 'g')}</tr>`);
+      rows.push(`<tr class="fl ${r.cutLevel === k - 1 ? 'cur' : ''}" data-act="cut" data-v="${k - 1}"><td>${k <= 0 ? 'B' + (1 - k) : k + 'F'}</td>${cell(st, '')}${cell(fa, 'b')}${cell(me, 'g')}${cell(fi, 'g')}</tr>`);
     }
     h += `<div class="sec"><h4>${tr('各樓層（點一層即剖視到該層）')}</h4><table class="t fls"><tr><th>${tr('樓層')}</th><th>${tr('結構')}</th><th>${tr('外牆')}</th><th>${tr('機電')}</th><th>${tr('裝修')}</th></tr>${rows.join('')}</table></div>`;
     // work packages under way, what holds them back, curing countdowns

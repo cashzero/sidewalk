@@ -1,6 +1,6 @@
 // Shared concrete paintbrush pouring paths & heightfield model (used by both simulation and rendering).
 // Covers PC blinding, ground beams, raft foundations (2-layer), beams, and floor slabs.
-import { clamp } from '../core/math.ts';
+import { clamp, type Rect } from '../core/math.ts';
 import type { Building, Elem } from './building.ts';
 import { OPENING } from './craneGeometry.ts';
 import { zoneById } from './layout.ts';
@@ -24,6 +24,8 @@ export interface PourSpec {
   d: number;
   /** Half-size of an internal-climbing opening left unpoured in the middle of the slab (0 = solid). */
   hole: number;
+  /** Local rectangular openings (internal climbing, elevator shaft, stairwell, atrium) left unpoured. */
+  holes: Rect[];
   /** Finished concrete bottom Y, top Y, and total thickness. */
   y0: number;
   y1: number;
@@ -237,6 +239,9 @@ export function pourSpec(b: Building, e: Elem, blinding: boolean): PourSpec | nu
   }
 
   const hole = e.t === 'slab' && !blinding && b.hasOpening(e) ? OPENING.half : 0;
+  const holes = e.t === 'slab' && !blinding
+    ? b.slabHoles(e).map((h) => ({ x0: h.x0 - e.x, z0: h.z0 - e.z, x1: h.x1 - e.x, z1: h.z1 - e.z }))
+    : [];
   const { path, totalLen } = parameterize(raw);
   return {
     kind: e.t,
@@ -246,6 +251,7 @@ export function pourSpec(b: Building, e: Elem, blinding: boolean): PourSpec | nu
     w,
     d,
     hole,
+    holes,
     y0,
     y1,
     h,
@@ -300,11 +306,18 @@ export function pourCursor(b: Building, e: Elem, fill: number, blinding: boolean
   }
   const pt = samplePath(spec.path, layerFill, reverse);
   let px = pt.x, pz = pt.z;
-  // keep the pump hose nozzle clear of an internal-climbing mast opening
-  if (spec.hole > 0 && Math.abs(px) < spec.hole + 0.28 && Math.abs(pz) < spec.hole + 0.28) {
-    const out = spec.hole + 0.34;
-    if (Math.abs(px) >= Math.abs(pz)) px = (px >= 0 ? 1 : -1) * Math.min(spec.w * 0.48, out);
-    else pz = (pz >= 0 ? 1 : -1) * Math.min(spec.d * 0.48, out);
+  // keep the pump hose nozzle clear of slab openings (crane, shaft, stair, atrium)
+  for (const h of spec.holes) {
+    const pad = 0.28;
+    if (px > h.x0 - pad && px < h.x1 + pad && pz > h.z0 - pad && pz < h.z1 + pad) {
+      const dL = Math.abs(px - (h.x0 - 0.34)), dR = Math.abs(px - (h.x1 + 0.34));
+      const dN = Math.abs(pz - (h.z0 - 0.34)), dS = Math.abs(pz - (h.z1 + 0.34));
+      const md = Math.min(dL, dR, dN, dS);
+      if (md === dL) px = Math.max(-spec.w * 0.48, h.x0 - 0.34);
+      else if (md === dR) px = Math.min(spec.w * 0.48, h.x1 + 0.34);
+      else if (md === dN) pz = Math.max(-spec.d * 0.48, h.z0 - 0.34);
+      else pz = Math.min(spec.d * 0.48, h.z1 + 0.34);
+    }
   }
   const y = spec.layers === 2 ? (layer === 0 ? spec.y0 + spec.h * 0.5 : spec.y1) : spec.y1;
   return {

@@ -27,7 +27,7 @@ export const TC = {
   hoistClear: 3,
   /** Sections added per jacking. */
   jackMin: 3, jackMax: 5,
-  /** Roof structures (plant, parapet) above the roof slab once it is cast. */
+  /** Roof structures (parapet / equipment) above the roof slab once it is cast (jibClear = 8 m already clears the 3.4 m penthouse by > 6 m). */
   roofExtra: 1.5,
   /** Highest hook block (hook origin) below the slewing support: the trolley and the block under the jib. */
   hookTop: 0.7,

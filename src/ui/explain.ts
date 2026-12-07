@@ -131,6 +131,11 @@ export function why(w: World, e: Entity): Why | null {
     const h = w.hoistFor((e as Worker).bId) as Hoist | undefined, i = h ? h.reqs.findIndex((r) => r.w === e.id) : -1;
     if (h && i >= 0) out.hoist = { pos: i + 1, of: h.reqs.length };
   }
+  if (e.kind === 'worker' && e.wait === 'elevator') {
+    const ev = w.elevatorsFor((e as Worker).bId).find((el) => el.reqs.some((r) => r.w === e.id));
+    const i = ev ? ev.reqs.findIndex((r) => r.w === e.id) : -1;
+    if (ev && i >= 0) out.hoist = { pos: i + 1, of: ev.reqs.length };
+  }
   return out;
 }
 

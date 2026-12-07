@@ -7,6 +7,8 @@ import { MUSTER_POINT, REST_POINT, WORKER_GATE, WORKER_SPAWN, YARD_RECT, bRect }
 import type { Building } from '../building.ts';
 import { approach, clamp } from '../../core/math.ts';
 import { HOIST, hoistStopY } from '../hoistGeometry.ts';
+import { stairFlightWaypoints } from '../interior.ts';
+import type { Elevator } from './elevator.ts';
 
 export type Loc = { mode: 'g'; x: number; z: number } | { mode: 'b'; b: string; level: number; x: number; z: number };
 type Step =
@@ -14,7 +16,7 @@ type Step =
   | { k: 'b'; x: number; z: number }
   | { k: 'enter'; b: string }
   | { k: 'exit' }
-  | { k: 'v'; b: string; to: number };
+  | { k: 'v'; b: string; to: number; via?: 'hoist' | 'extStair' | 'stair' | 'elev' };
 
 const WALK = 1.35;
 const LABOR_WAIT = { x: -12.5, z: -24 };
@@ -45,6 +47,13 @@ export class Worker extends Entity {
   arriveOffset = 0;
   inHoist = false;
   hoistReq = false;
+  /** Entity id of permanent building Elevator currently ridden (0 = none). */
+  inElev = 0;
+  /** Entity id of permanent building Elevator currently requested (0 = none). */
+  elevReq = 0;
+  /** Flattened [x, y, z, ...] waypoints for continuous interior RC stair walking. */
+  stairPts: number[] = [];
+  stairIdx = 0;
   vT = 0;            // vertical progress (stairs)
   climbing = false;
   vY0 = 0;
@@ -72,6 +81,26 @@ export class Worker extends Entity {
   locNow(): Loc {
     return this.mode !== 'b' ? { mode: 'g', x: this.x, z: this.z } : { mode: 'b', b: this.bId, level: this.level, x: this.x, z: this.z };
   }
+  /** Pick the best vertical route between `from` and `to` inside building `b` (interior stair -> permanent elevator -> exterior hoist/stair). */
+  private pickVertical(w: World, b: Building, from: number, to: number): { via: 'hoist' | 'extStair' | 'stair' | 'elev'; x: number; z: number } {
+    const hi = Math.max(from, to), diff = Math.abs(to - from);
+    const stairOk = b.stairReadyTo(hi);
+    const elev = w.elevatorFor(b.id);
+    const hoist = b.def.access.kind === 'hoist' ? w.hoistFor(b.id) : undefined;
+    const hoistOk = !!hoist && !hoist.dismantling;
+    // Prefer permanent interior RC stair for short 1-2 storey hops or on low-rise buildings once ready
+    if (stairOk && (diff <= 2 || (!hoistOk && !elev) || (b.def.access.kind === 'stair' && !elev))) {
+      return { via: 'stair', x: b.core.stair.outsideX, z: b.core.stair.outsideZ };
+    }
+    // Prefer commissioned permanent elevator once hoist is dismantled or on buildings without a hoist
+    if (elev && (!hoistOk || b.def.access.kind !== 'hoist')) {
+      const sp = elev.spec(w)!;
+      return { via: 'elev', x: sp.lobbyX, z: sp.lobbyZ };
+    }
+    if (hoistOk) return { via: 'hoist', x: b.def.access.x, z: b.def.access.z };
+    if (stairOk) return { via: 'stair', x: b.core.stair.outsideX, z: b.core.stair.outsideZ };
+    return { via: b.def.access.kind === 'hoist' ? 'hoist' : 'extStair', x: b.def.access.x, z: b.def.access.z };
+  }
   goTo(w: World, dest: Loc): boolean {
     const steps: Step[] = [];
     let cx = this.x, cz = this.z;
@@ -81,12 +110,20 @@ export class Worker extends Entity {
       const b = w.bmap[inB];
       const acc = b.def.access;
       if (dest.mode === 'b' && dest.b === inB) {
-        if (dest.level !== lvl) { steps.push({ k: 'b', x: acc.x, z: acc.z }); steps.push({ k: 'v', b: inB, to: dest.level }); }
+        if (dest.level !== lvl) {
+          const v = this.pickVertical(w, b, lvl, dest.level);
+          steps.push({ k: 'b', x: v.x, z: v.z });
+          steps.push({ k: 'v', b: inB, to: dest.level, via: v.via });
+        }
         steps.push({ k: 'b', x: dest.x, z: dest.z });
         this.steps = steps; this.pi = 0; return true;
       }
+      if (lvl !== b.base) {
+        const v = this.pickVertical(w, b, lvl, b.base);
+        steps.push({ k: 'b', x: v.x, z: v.z });
+        steps.push({ k: 'v', b: inB, to: b.base, via: v.via });
+      }
       steps.push({ k: 'b', x: acc.x, z: acc.z });
-      if (lvl !== b.base) steps.push({ k: 'v', b: inB, to: b.base });
       steps.push({ k: 'exit' });
       cx = acc.x; cz = acc.z; inB = ''; lvl = 0;
     }
@@ -104,7 +141,11 @@ export class Worker extends Entity {
     if (dest.mode === 'b') {
       const b = w.bmap[dest.b];
       steps.push({ k: 'enter', b: dest.b });
-      if (dest.level !== b.base) steps.push({ k: 'v', b: dest.b, to: dest.level });
+      if (dest.level !== b.base) {
+        const v = this.pickVertical(w, b, b.base, dest.level);
+        if (Math.hypot(v.x - b.def.access.x, v.z - b.def.access.z) > 0.4) steps.push({ k: 'b', x: v.x, z: v.z });
+        steps.push({ k: 'v', b: dest.b, to: dest.level, via: v.via });
+      }
       steps.push({ k: 'b', x: dest.x, z: dest.z });
     }
     this.steps = steps; this.pi = 0;
@@ -115,8 +156,9 @@ export class Worker extends Entity {
   /** Execute movement steps; returns true when done. */
   move(w: World, dt: number): boolean {
     const st = this.steps[0];
-    // A reassigned worker may be walking a new route after giving up a hoist request.
+    // A reassigned worker may be walking a new route after giving up a hoist or elevator request.
     if (!this.inHoist && st?.k !== 'v') this.hoistReq = false;
+    if (!this.inElev && st?.k !== 'v') this.elevReq = 0;
     if (!st) return true;
     const sp = WALK * w.workFactor() * (this.carry ? 0.85 : 1);
     if (st.k === 'g' || st.k === 'b') {
@@ -131,7 +173,7 @@ export class Worker extends Entity {
         const nx = this.x + (dx / d) * ns, nz = this.z + (dz / d) * ns;
         if (this.evadeT > 0) this.evadeT = Math.max(0, this.evadeT - dt);
         const blk = st.k === 'g'
-          ? (this.evadeT > 0 ? w.traffic.inVehicle(nx, nz, 0.35) : w.traffic.pedestrianCheck(this.x, this.z, yaw, this.id))
+          ? (this.evadeT > 0 ? w.traffic.inVehicle(nx, nz, 0.12) : w.traffic.pedestrianCheck(this.x, this.z, yaw, this.id))
           : null;
         if (blk) {
           const prevP = this.pauseT;
@@ -156,9 +198,48 @@ export class Worker extends Entity {
               st.pts = flat; this.pi = 0;
               return false;
             }
+            // If the goal sits right beside a stopped vehicle (e.g. rigging a flatbed or pad beside a parked forklift),
+            // detour cleanly around its corners, alternating ends on retry if one end is blocked.
+            if (stopped && this.pauseT >= 3 && this.evadeT <= 0 && Math.hypot(gx - this.x, gz - this.z) > 1.2) {
+              const sY = Math.sin(blk.yaw), cY = Math.cos(blk.yaw);
+              const side1 = (this.x - blk.x) * cY - (this.z - blk.z) * sY >= 0 ? 1 : -1;
+              const side2 = (gx - blk.x) * cY - (gz - blk.z) * sY >= 0 ? 1 : -1;
+              const end0 = (this.x - blk.x) * sY + (this.z - blk.z) * cY >= 0 ? 1 : -1;
+              const flip = Math.floor(this.pauseT / 3) % 2 === 0 ? -1 : 1;
+              const corner = (eS: number, sS: number): [number, number] => [
+                blk.x + cY * sS * (blk.halfW + 1.05) + sY * eS * (blk.halfL + 1.05),
+                blk.z - sY * sS * (blk.halfW + 1.05) + cY * eS * (blk.halfL + 1.05),
+              ];
+              for (const eS of [end0 * flip, -end0 * flip]) {
+                const [c1x, c1z] = corner(eS, side1);
+                if (w.traffic.inVehicle(c1x, c1z, 0.25)) continue;
+                const pts = [c1x, c1z];
+                let dLen = Math.hypot(c1x - this.x, c1z - this.z);
+                if (side2 !== side1) {
+                  const [c2x, c2z] = corner(eS, side2);
+                  if (w.traffic.inVehicle(c2x, c2z, 0.25)) continue;
+                  dLen += Math.hypot(c2x - c1x, c2z - c1z) + Math.hypot(gx - c2x, gz - c2z);
+                  pts.push(c2x, c2z);
+                } else {
+                  dLen += Math.hypot(gx - c1x, gz - c1z);
+                }
+                pts.push(gx, gz);
+                st.pts = pts; this.pi = 0; this.evadeT = Math.min(12, dLen / WALK + 0.8);
+                return false;
+              }
+            }
+          }
+          // If already standing right beside a stopped vehicle that occupies the exact goal point (e.g. rigging a pad
+          // beside a parked forklift), complete the walk step from here rather than deadlocking the crane forever.
+          if (stopped && this.pauseT >= 10 && st.k === 'g') {
+            const gx = st.pts[st.pts.length - 2], gz = st.pts[st.pts.length - 1];
+            if (Math.hypot(gx - this.x, gz - this.z) <= 2.2) {
+              this.pauseT = 0; this.steps.shift(); this.pi = 0; this.updateY(w, dt);
+              return false;
+            }
           }
           // never step directly into a vehicle's body even after waiting
-          if (this.pauseT < 10 || w.traffic.inVehicle(nx, nz, 0.35)) return false;
+          if (this.pauseT < 10 || w.traffic.inVehicle(nx, nz, stopped ? 0.08 : 0.35)) return false;
         } else this.pauseT = 0;
         const s = ns;
         this.x += (dx / d) * s; this.z += (dz / d) * s;
@@ -179,10 +260,89 @@ export class Worker extends Entity {
     if (st.k === 'exit') { this.mode = 'g'; this.bId = ''; this.level = 0; this.steps.shift(); this.updateY(w, dt); return false; }
     if (st.k === 'v') {
       const b = w.bmap[st.b];
-      if (b.def.access.kind === 'hoist') return this.rideHoist(w, b, st.to, dt);
+      if (st.via === 'stair') return this.climbInterior(w, b, st.to, dt);
+      if (st.via === 'elev') return this.rideElevator(w, b, st.to, dt);
+      if (st.via === 'hoist' || (!st.via && b.def.access.kind === 'hoist')) return this.rideHoist(w, b, st.to, dt);
       return this.climb(w, b, st.to, dt);
     }
     return true;
+  }
+  /** Walk continuously along the building's permanent double-flight RC stairwell (AGENTS.md rule 2). */
+  private climbInterior(w: World, b: Building, to: number, dt: number): boolean {
+    const st = b.core.stair;
+    if (!this.climbing || !this.stairPts.length) {
+      const dir = Math.sign(to - this.level);
+      if (dir === 0) { this.climbing = false; this.stairPts = []; this.steps.shift(); this.updateY(w); return false; }
+      const flat: number[] = [];
+      for (let lv = this.level; lv !== to; lv += dir) {
+        const yLo = b.levelY(dir > 0 ? lv : lv - 1);
+        const yHi = b.levelY(dir > 0 ? lv + 1 : lv);
+        const pts = stairFlightWaypoints(st, yLo, yHi, dir > 0);
+        for (const p of pts) flat.push(p.x, p.y, p.z);
+      }
+      flat.push(st.outsideX, b.levelY(to), st.outsideZ);
+      this.stairPts = flat;
+      this.stairIdx = 0;
+      this.climbing = true;
+    }
+    const tx = this.stairPts[this.stairIdx * 3];
+    const ty = this.stairPts[this.stairIdx * 3 + 1];
+    const tz = this.stairPts[this.stairIdx * 3 + 2];
+    const dx = tx - this.x, dy = ty - this.y, dz = tz - this.z;
+    const d = Math.hypot(dx, dy, dz);
+    const sp = 1.05 * w.workFactor() * (this.carry ? 0.85 : 1);
+    if (d <= sp * dt + 0.02) {
+      this.x = tx; this.y = ty; this.z = tz;
+      this.stairIdx++;
+      if (this.stairIdx * 3 >= this.stairPts.length) {
+        this.level = to; this.climbing = false; this.stairPts = []; this.stairIdx = 0;
+        this.steps.shift(); this.updateY(w);
+        return false;
+      }
+    } else {
+      const f = (sp * dt) / d;
+      this.x += dx * f; this.y += dy * f; this.z += dz * f;
+      if (Math.hypot(dx, dz) > 0.01) this.yaw = Math.atan2(dx, dz);
+      this.speed = sp;
+      this.anim = Math.abs(dy) > 0.01 ? 'climb' : (this.carry ? 'carry' : 'walk');
+    }
+    return false;
+  }
+  /** Ride a commissioned permanent building elevator between floors. */
+  private rideElevator(w: World, b: Building, to: number, dt: number): boolean {
+    let elev = (this.inElev || this.elevReq) ? (w.ent(this.inElev || this.elevReq) as Elevator | undefined) : undefined;
+    if (!elev || !elev.ready) elev = w.elevatorFor(b.id);
+    if (!elev) {
+      // Fallback smoothly to interior stairs if elevator not yet ready
+      return this.climbInterior(w, b, to, dt);
+    }
+    if (this.level === to && !this.inElev) {
+      elev.cancel(this.id);
+      this.elevReq = 0; this.steps.shift(); this.wait = ''; this.updateY(w);
+      return false;
+    }
+    if (this.inElev) { this.anim = 'idle'; this.wait = ''; return false; }
+    if (!elev.reqs.some((r) => r.w === this.id && r.to === to)) {
+      elev.cancel(this.id);
+      elev.request(this.id, this.level, to);
+    }
+    this.elevReq = elev.id;
+    const sp = elev.spec(w)!;
+    const tx = -sp.dirZ, tz = sp.dirX;
+    const side = (this.id % 2 === 0 ? -1 : 1) * 0.45;
+    const qx = sp.lobbyX + tx * side, qz = sp.lobbyZ + tz * side;
+    const d = Math.hypot(qx - this.x, qz - this.z);
+    this.anim = 'idle';
+    if (d > 0.02) {
+      const step = Math.min(d, 0.06);
+      this.x += ((qx - this.x) / d) * step; this.z += ((qz - this.z) / d) * step;
+      if (d > 0.1) { this.yaw = Math.atan2(qx - this.x, qz - this.z); this.anim = 'walk'; }
+    } else {
+      this.yaw = Math.atan2(-sp.dirX, -sp.dirZ);
+    }
+    this.wait = 'elevator';
+    this.updateY(w, dt);
+    return false;
   }
   private climb(w: World, b: Building, to: number, dt: number): boolean {
     const y0 = b.levelY(this.level), y1 = b.levelY(to);
@@ -211,7 +371,13 @@ export class Worker extends Entity {
   }
   private rideHoist(w: World, b: Building, to: number, dt: number): boolean {
     const hoist = w.hoistFor(b.id);
-    if (!hoist) { this.level = to; this.steps.shift(); this.updateY(w); return false; }
+    if (!hoist || hoist.dismantling) {
+      this.hoistReq = false;
+      const elev = w.elevatorFor(b.id);
+      if (elev) return this.rideElevator(w, b, to, dt);
+      if (b.stairReadyTo(Math.max(this.level, to))) return this.climbInterior(w, b, to, dt);
+      this.level = to; this.steps.shift(); this.updateY(w); return false;
+    }
     if (this.level === to && !this.inHoist) {
       hoist.cancel(this.id);
       this.hoistReq = false; this.steps.shift(); this.wait = ''; this.updateY(w);
@@ -262,7 +428,7 @@ export class Worker extends Entity {
       if ((work || (min >= arrive && min < WORK_END_MIN)) && !w.isLunch()) this.arrive(w);
       return;
     }
-    if (this.inHoist) return; // hoist carries us
+    if (this.inHoist || this.inElev) return; // hoist or permanent elevator carries us
     switch (this.state) {
       case 'arrive':
         if (this.move(w, dt)) { this.setState('idle'); this.anim = 'idle'; }
@@ -312,7 +478,7 @@ export class Worker extends Entity {
         if (!t) { this.setState('idle'); this.carry = ''; break; }
         // shift over: interruptible work stops (pours pause overnight, items in hand are finished; crane foundation tasks follow regular shifts)
         if ((!work || (w.isLunch() && t.type === 'crane' && t.d.found)) && t.type !== 'carry' && !(t.type === 'crane' && !t.d.found) && !(t.type === 'elem' && (this.phase === 'work' || this.phase === 'complete' || this.phase === 'return'))) {
-          w.tasks.release(w, t); this.finishTask(w); this.steps = []; this.hoistReq = false; this.inHoist = false;
+          w.tasks.release(w, t); this.finishTask(w); this.steps = []; this.hoistReq = false; this.inHoist = false; this.elevReq = 0; this.inElev = 0; this.climbing = false; this.stairPts = [];
           break;
         }
         w.workerTask(this, t, dt);

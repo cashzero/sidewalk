@@ -12,8 +12,9 @@
 import type { Elem, Building } from './building.ts';
 import { bRect } from './layout.ts';
 import { hash2 } from '../core/rng.ts';
-import { clamp } from '../core/math.ts';
+import { clamp, type Rect } from '../core/math.ts';
 import { OPENING } from './craneGeometry.ts';
+import { clipSegment1D, pointInHoles } from './interior.ts';
 
 export type RebarKind = 'raft' | 'slab' | 'col' | 'wall' | 'beam' | 'gbeam';
 export type PieceKind = 'spacer' | 'barX' | 'barZ' | 'chair' | 'starter' | 'main' | 'hoop' | 'wallV' | 'wallH' | 'bmBot' | 'stirrup' | 'bmTop';
@@ -59,8 +60,8 @@ export interface RebarLayout {
   h: number; ext: number;
   /** column cage outer size; wall / beam: length along the line, unit vector along it, unit normal into the building */
   s: number; len: number; ax: number; az: number; nx2: number; nz2: number;
-  /** building outline the fixer stays inside; half-size of internal-climbing opening (0 = solid slab) */
-  rx0: number; rz0: number; rx1: number; rz1: number; hole: number;
+  /** building outline the fixer stays inside; half-size of internal-climbing opening (0 = solid slab); local slab openings */
+  rx0: number; rz0: number; rx1: number; rz1: number; hole: number; holes: Rect[];
   /** raft: column positions (local to the bay centre) whose first-storey starter bars belong to this bay */
   starters: { x: number; z: number }[];
   stages: RebarStage[]; total: number;
@@ -70,15 +71,15 @@ export interface RebarLayout {
 const at = (L: number, n: number, i: number) => -L / 2 + ((i + 0.5) * L) / n;
 const count = (L: number, sp: number) => Math.max(2, Math.round(L / sp));
 
-/** The rebar a work item puts in, if any: raft bays, slab panels, beams, columns and walls under the rebar packages. */
+/** The rebar a work item puts in, if any: raft bays, slab panels, beams, columns, walls, core walls and stairs under rebar packages. */
 export function rebarKindFor(wpKind: string, e: Elem): RebarKind | null {
   if (wpKind === 'gbeamRebar' && e.t === 'gbeam') return 'gbeam';
   if (wpKind === 'raftRebar' && e.t === 'raft') return 'raft';
-  if (wpKind === 'slabRebar' && e.t === 'slab') return 'slab';
+  if ((wpKind === 'slabRebar' || wpKind === 'pentRebar') && (e.t === 'slab' || e.t === 'stair')) return 'slab';
   if (wpKind === 'plugRebar' && e.t === 'plug') return 'slab';
   if (wpKind === 'slabRebar' && e.t === 'beam') return 'beam';
   if (wpKind === 'colRebar' && e.t === 'col') return 'col';
-  if (wpKind === 'colRebar' && e.t === 'wall') return 'wall';
+  if ((wpKind === 'colRebar' || wpKind === 'pentRebar') && (e.t === 'wall' || e.t === 'coreWall')) return 'wall';
   return null;
 }
 
@@ -86,7 +87,7 @@ export function rebarLayout(b: Building, e: Elem, kind: RebarKind): RebarLayout 
   const r = bRect(b.def), cx = (r.x0 + r.x1) / 2, cz = (r.z0 + r.z1) / 2;
   const L: RebarLayout = {
     kind, id: e.id, x: e.x, z: e.z, w: e.w, d: e.d, y0: 0, stand: 0, nx: 0, nz: 0, tnx: 0, tnz: 0, h: 0, ext: 0,
-    s: 0, len: 0, ax: 1, az: 0, nx2: 0, nz2: 1, rx0: r.x0, rz0: r.z0, rx1: r.x1, rz1: r.z1, hole: 0, starters: [], stages: [], total: 0,
+    s: 0, len: 0, ax: 1, az: 0, nx2: 0, nz2: 1, rx0: r.x0, rz0: r.z0, rx1: r.x1, rz1: r.z1, hole: 0, holes: [], starters: [], stages: [], total: 0,
   };
   const st = (k: PieceKind, n: number, cost: number, top = false, cols = 1) => L.stages.push({ k, top, n, cols, cost });
   if (kind === 'raft' || kind === 'slab') {
@@ -94,6 +95,9 @@ export function rebarLayout(b: Building, e: Elem, kind: RebarKind): RebarLayout 
     const clear = kind === 'raft' ? 0.66 : 0;
     L.y0 = L.stand = b.levelY(e.lv) - s.depth;
     L.hole = kind === 'slab' && e.t === 'slab' && b.hasOpening(e) ? OPENING.half : 0;
+    L.holes = kind === 'slab' && e.t === 'slab'
+      ? b.slabHoles(e).map((h) => ({ x0: h.x0 - e.x, z0: h.z0 - e.z, x1: h.x1 - e.x, z1: h.z1 - e.z }))
+      : [];
     L.nx = count(Math.max(1, e.w - clear), s.sp); L.nz = count(Math.max(1, e.d - clear), s.sp);
     L.tnx = count(Math.max(1, e.w - clear), s.spTop); L.tnz = count(Math.max(1, e.d - clear), s.spTop);
     const sc = count(Math.max(1, e.w - clear), SPACER_GRID), sr = count(Math.max(1, e.d - clear), SPACER_GRID);
@@ -268,10 +272,17 @@ export function rebarSpot(L: RebarLayout, e: Elem, si: number, i: number): Rebar
       return { x: L.x + sx, z: L.z + sz, yaw: Math.atan2(-sx, -sz), y: L.stand + MAT_SPEC.slab.depth, rung: 0, anim: 'tie' };
     }
     let fx = clamp(x, -L.w / 2 + m, L.w / 2 - m), fz = clamp(z, -L.d / 2 + m, L.d / 2 - m);
-    if (L.hole > 0 && Math.abs(fx) < L.hole + 0.50 && Math.abs(fz) < L.hole + 0.50) {
-      const out = L.hole + 0.58;
-      if (Math.abs(fx) >= Math.abs(fz)) fx = (fx >= 0 ? 1 : -1) * Math.min(L.w / 2 - 0.45, out);
-      else fz = (fz >= 0 ? 1 : -1) * Math.min(L.d / 2 - 0.45, out);
+    for (const h of L.holes) {
+      const pad = 0.50;
+      if (fx > h.x0 - pad && fx < h.x1 + pad && fz > h.z0 - pad && fz < h.z1 + pad) {
+        const dL = Math.abs(fx - (h.x0 - 0.58)), dR = Math.abs(fx - (h.x1 + 0.58));
+        const dN = Math.abs(fz - (h.z0 - 0.58)), dS = Math.abs(fz - (h.z1 + 0.58));
+        const md = Math.min(dL, dR, dN, dS);
+        if (md === dL) fx = Math.max(-L.w / 2 + 0.45, h.x0 - 0.58);
+        else if (md === dR) fx = Math.min(L.w / 2 - 0.45, h.x1 + 0.58);
+        else if (md === dN) fz = Math.max(-L.d / 2 + 0.45, h.z0 - 0.58);
+        else fz = Math.min(L.d / 2 - 0.45, h.z1 + 0.58);
+      }
     }
     return { x: L.x + fx, z: L.z + fz, yaw, y: L.stand + on, rung: 0, anim: 'tie' };
   }
@@ -342,30 +353,32 @@ export function forEachRebarBox(L: RebarLayout, e: Elem, wk: number, cb: (k: Box
     const n = c.done || si < c.si ? st.n : c.i + (c.f >= PLACE_F ? 1 : 0);
     for (let i = 0; i < n; i++) {
       const p = piecePos(L, e, si, i);
-      const H = L.hole;
+      const holes = L.holes;
       switch (st.k) {
         case 'spacer':
-          if (H > 0 && Math.abs(p.x) < H + 0.08 && Math.abs(p.z) < H + 0.08) break;
+          if (holes.length && pointInHoles(p.x, p.z, holes, 0.08)) break;
           put('spacer', p.x, mat!.spacerH / 2, p.z, 0.05, mat!.spacerH, 0.05);
           break;
         case 'barX': {
           const y = st.top ? mat!.topX : mat!.botX;
-          if (H > 0 && Math.abs(p.z) < H + 0.06) {
-            const cut = H + 0.03, seg = lx / 2 - cut;
-            if (seg > 0.1) { put('bar', -(cut + seg / 2), y, p.z, seg, B, B); put('bar', cut + seg / 2, y, p.z, seg, B, B); }
+          if (holes.length) {
+            const cuts: [number, number][] = [];
+            for (const h of holes) if (p.z > h.z0 - 0.06 && p.z < h.z1 + 0.06) cuts.push([h.x0 - 0.03, h.x1 + 0.03]);
+            for (const [a, b2] of clipSegment1D(-lx / 2, lx / 2, cuts, 0.1)) put('bar', (a + b2) / 2, y, p.z, b2 - a, B, B);
           } else put('bar', 0, y, p.z, lx, B, B);
           break;
         }
         case 'barZ': {
           const y = st.top ? mat!.topZ : mat!.botZ;
-          if (H > 0 && Math.abs(p.x) < H + 0.06) {
-            const cut = H + 0.03, seg = lz / 2 - cut;
-            if (seg > 0.1) { put('bar', p.x, y, -(cut + seg / 2), B, B, seg); put('bar', p.x, y, cut + seg / 2, B, B, seg); }
+          if (holes.length) {
+            const cuts: [number, number][] = [];
+            for (const h of holes) if (p.x > h.x0 - 0.06 && p.x < h.x1 + 0.06) cuts.push([h.z0 - 0.03, h.z1 + 0.03]);
+            for (const [a, b2] of clipSegment1D(-lz / 2, lz / 2, cuts, 0.1)) put('bar', p.x, y, (a + b2) / 2, B, B, b2 - a);
           } else put('bar', p.x, y, 0, B, B, lz);
           break;
         }
         case 'chair': {
-          if (H > 0 && Math.abs(p.x) < H + 0.08 && Math.abs(p.z) < H + 0.18) break;
+          if (holes.length && holes.some((h) => p.x > h.x0 - 0.08 && p.x < h.x1 + 0.08 && p.z > h.z0 - 0.18 && p.z < h.z1 + 0.18)) break;
           const t = 0.018, leg = 0.014, h = mat!.chair1 - t - mat!.chair0;
           put('bar', p.x, mat!.chair1 - t / 2, p.z, t, t, 0.32);
           for (const s of [-1, 1]) put('bar', p.x, mat!.chair0 + h / 2, p.z + s * 0.13, leg, h - 0.002, leg);

@@ -5,8 +5,9 @@ import { bRect } from './layout.ts';
 import type { Material, Trade } from './config.ts';
 import { CURE_BLINDING, CURE_COLUMN, CURE_SLAB_SET, CURE_RAFT } from './config.ts';
 import { CLIMB, OPENING } from './craneGeometry.ts';
+import { planBuildingCore, type CoreSpec, type SlabHole } from './interior.ts';
 
-export type ElemType = 'col' | 'beam' | 'slab' | 'raft' | 'gbeam' | 'pile' | 'wall' | 'facade' | 'fit' | 'roof' | 'scaf' | 'plug';
+export type ElemType = 'col' | 'beam' | 'slab' | 'raft' | 'gbeam' | 'pile' | 'wall' | 'coreWall' | 'stair' | 'elev' | 'extStair' | 'facade' | 'fit' | 'roof' | 'scaf' | 'plug';
 /** ANCHOR: tie anchor plate cast into an edge beam; PATCH: facade hole of a tie rod made good after the crane left. */
 export const F = { REBAR: 1, FORM: 2, CONC: 4, CURED: 8, STRIP: 16, DONE: 32, MEP: 64, COMPACT: 128, BLIND: 256, ANCHOR: 512, PATCH: 1024 } as const;
 /**
@@ -32,6 +33,9 @@ export type WPKind =
   | 'gbeamRebar' | 'raftRebar' | 'raftForm' | 'raftPour' | 'raftCure' | 'raftStrip'
   | 'colRebar' | 'colForm' | 'colPour' | 'colCure' | 'colStrip'
   | 'slabForm' | 'slabRebar' | 'slabPour' | 'slabSet' | 'slabStrip'
+  | 'pentRebar' | 'pentForm' | 'pentPour' | 'pentCure' | 'pentStrip'
+  | 'elevRail' | 'elevDoor' | 'elevCar'
+  | 'extStairUp' | 'extStairDown' | 'hoistOut' | 'hoistPatch'
   | 'scaffold' | 'facade' | 'mep' | 'finish' | 'roof' | 'backfill' | 'scaffoldDown' | 'cleanup'
   | 'tieAnchor' | 'craneTie' | 'craneOut' | 'patch' | 'plugForm' | 'plugRebar' | 'plugPour' | 'plugCure' | 'plugStrip';
 export type WPCat = 'worker' | 'pour' | 'cure' | 'machine';
@@ -69,16 +73,31 @@ export const WPS: Record<WPKind, WPSpec> = {
   raftPour: { label: '筏基澆置', cat: 'pour', anim: 'vibrate', flag: F.CONC, dur: one, amt: () => 0, stand: (_k, b) => b, crew: 3 },
   raftCure: { label: '筏基養護', cat: 'cure', anim: '', flag: F.CURED, dur: one, amt: () => 0, stand: (_k, b) => b, crew: 0 },
   raftStrip: { label: '筏基拆側模', cat: 'worker', trade: 'carpenter', returns: 'formwork', anim: 'pry', flag: F.STRIP, dur: () => 10, amt: () => 0.25, stand: (_k, b) => b, crew: 6 },
-  colRebar: { label: '柱牆鋼筋', cat: 'worker', trade: 'rebar', mat: 'rebar', anim: 'tie', flag: F.REBAR, dur: (e) => (e.t === 'wall' ? 30 : 24), amt: (e) => (e.t === 'wall' ? 0.45 : 0.25), stand: (k) => k - 1, crew: 6 },
-  colForm: { label: '柱牆模板', cat: 'worker', trade: 'carpenter', mat: 'formwork', anim: 'hammer', flag: F.FORM, dur: (e) => (e.t === 'wall' ? 26 : 20), amt: (e) => (e.t === 'wall' ? 0.4 : 0.25), stand: (k) => k - 1, crew: 6 },
+  colRebar: { label: '柱牆鋼筋', cat: 'worker', trade: 'rebar', mat: 'rebar', anim: 'tie', flag: F.REBAR, dur: (e) => (e.t === 'coreWall' ? 9 : e.t === 'wall' ? 30 : 24), amt: (e) => (e.t === 'coreWall' ? 0.10 : e.t === 'wall' ? 0.45 : 0.25), stand: (k) => k - 1, crew: 6 },
+  colForm: { label: '柱牆模板', cat: 'worker', trade: 'carpenter', mat: 'formwork', anim: 'hammer', flag: F.FORM, dur: (e) => (e.t === 'coreWall' ? 8 : e.t === 'wall' ? 26 : 20), amt: (e) => (e.t === 'coreWall' ? 0.10 : e.t === 'wall' ? 0.4 : 0.25), stand: (k) => k - 1, crew: 6 },
   colPour: { label: '柱牆澆置', cat: 'pour', anim: 'vibrate', flag: F.CONC, dur: one, amt: () => 0, stand: (k) => k - 1, crew: 2 },
   colCure: { label: '柱牆養護', cat: 'cure', anim: '', flag: F.CURED, dur: one, amt: () => 0, stand: (k) => k - 1, crew: 0 },
-  colStrip: { label: '柱牆拆模', cat: 'worker', trade: 'carpenter', returns: 'formwork', anim: 'pry', flag: F.STRIP, dur: () => 10, amt: (e) => (e.t === 'wall' ? 0.4 : 0.25), stand: (k) => k - 1, crew: 6 },
-  slabForm: { label: '樑板模板支撐', cat: 'worker', trade: 'carpenter', mat: 'formwork', anim: 'hammer', flag: F.FORM, dur: (e) => (e.t === 'slab' ? 30 : 11), amt: (e) => (e.t === 'slab' ? 1.0 : 0.2), stand: (k) => k - 1, crew: 6 },
-  slabRebar: { label: '樑板鋼筋', cat: 'worker', trade: 'rebar', mat: 'rebar', anim: 'tie', flag: F.REBAR, dur: (e) => (e.t === 'slab' ? 30 : 11), amt: (e) => (e.t === 'slab' ? 0.5 : 0.15), stand: (k) => k, crew: 6 },
+  colStrip: { label: '柱牆拆模', cat: 'worker', trade: 'carpenter', returns: 'formwork', anim: 'pry', flag: F.STRIP, dur: (e) => (e.t === 'coreWall' ? 5 : 10), amt: (e) => (e.t === 'coreWall' ? 0.10 : e.t === 'wall' ? 0.4 : 0.25), stand: (k) => k - 1, crew: 6 },
+  slabForm: { label: '樑板模板支撐', cat: 'worker', trade: 'carpenter', mat: 'formwork', anim: 'hammer', flag: F.FORM, dur: (e) => (e.t === 'slab' ? 30 : e.t === 'stair' ? 12 : 11), amt: (e) => (e.t === 'slab' ? 1.0 : e.t === 'stair' ? 0.25 : 0.2), stand: (k) => k - 1, crew: 6 },
+  slabRebar: { label: '樑板鋼筋', cat: 'worker', trade: 'rebar', mat: 'rebar', anim: 'tie', flag: F.REBAR, dur: (e) => (e.t === 'slab' ? 30 : e.t === 'stair' ? 10 : 11), amt: (e) => (e.t === 'slab' ? 0.5 : e.t === 'stair' ? 0.18 : 0.15), stand: (k) => k, crew: 6 },
   slabPour: { label: '樑板澆置', cat: 'pour', anim: 'vibrate', flag: F.CONC, dur: one, amt: () => 0, stand: (k) => k, crew: 3 },
   slabSet: { label: '樓板養護', cat: 'cure', anim: '', flag: 0, dur: one, amt: () => 0, stand: (k) => k, crew: 0 },
-  slabStrip: { label: '樓板拆模', cat: 'worker', trade: 'carpenter', returns: 'formwork', anim: 'pry', flag: F.STRIP | F.CURED, dur: (e) => (e.t === 'slab' ? 16 : 6), amt: (e) => (e.t === 'slab' ? 1.0 : 0.2), stand: (k) => k - 1, crew: 6 },
+  slabStrip: { label: '樓板拆模', cat: 'worker', trade: 'carpenter', returns: 'formwork', anim: 'pry', flag: F.STRIP | F.CURED, dur: (e) => (e.t === 'slab' ? 16 : 6), amt: (e) => (e.t === 'slab' ? 1.0 : e.t === 'stair' ? 0.25 : 0.2), stand: (k) => k - 1, crew: 6 },
+  // rooftop penthouse (elevator machine room + stair roof exit, docs/INTERIOR.md §3.1)
+  pentRebar: { label: '屋突鋼筋', cat: 'worker', trade: 'rebar', mat: 'rebar', anim: 'tie', flag: F.REBAR, dur: () => 12, amt: () => 0.15, stand: (_k, _b, t) => t, crew: 4 },
+  pentForm: { label: '屋突模板', cat: 'worker', trade: 'carpenter', mat: 'formwork', anim: 'hammer', flag: F.FORM, dur: () => 12, amt: () => 0.2, stand: (_k, _b, t) => t, crew: 4 },
+  pentPour: { label: '屋突澆置', cat: 'worker', trade: 'concrete', anim: 'vibrate', flag: F.CONC, dur: () => 14, amt: () => 0, stand: (_k, _b, t) => t, crew: 3 },
+  pentCure: { label: '屋突養護', cat: 'cure', anim: '', flag: F.CURED, dur: one, amt: () => 0, stand: (_k, _b, t) => t, crew: 0 },
+  pentStrip: { label: '屋突拆模', cat: 'worker', trade: 'carpenter', returns: 'formwork', anim: 'pry', flag: F.STRIP, dur: () => 8, amt: () => 0.2, stand: (_k, _b, t) => t, crew: 4 },
+  // permanent elevator installation chain (docs/INTERIOR.md §5.2)
+  elevRail: { label: '電梯導軌與主機', cat: 'worker', trade: 'mep', mat: 'mep', anim: 'install', flag: F.DONE, dur: () => 14, amt: () => 0.25, stand: (_k, _b, t) => t, crew: 2 },
+  elevDoor: { label: '電梯乘場門安裝', cat: 'worker', trade: 'mep', mat: 'mep', anim: 'install', flag: F.DONE, dur: () => 9, amt: () => 0.12, stand: (k) => k - 1, crew: 3 },
+  elevCar: { label: '電梯車廂與試車', cat: 'worker', trade: 'mep', mat: 'mep', anim: 'install', flag: F.DONE, dur: () => 16, amt: () => 0.25, stand: (_k, b) => b, crew: 2 },
+  // exterior temporary stair tower (B/C/D) & construction hoist removal (A) (docs/INTERIOR.md §5.4)
+  extStairUp: { label: '施工梯塔搭設', cat: 'worker', trade: 'laborer', anim: 'install', flag: F.DONE, dur: () => 7, amt: () => 0, stand: (k) => k - 1, crew: 2 },
+  extStairDown: { label: '施工梯塔拆除', cat: 'worker', trade: 'laborer', anim: 'pry', flag: F.STRIP, dur: () => 6, amt: () => 0, stand: (k) => k - 1, crew: 2 },
+  hoistOut: { label: '施工電梯拆除', cat: 'worker', trade: 'laborer', anim: 'pry', flag: F.STRIP, dur: () => 18, amt: () => 0, stand: () => 0, crew: 3 },
+  hoistPatch: { label: '電梯口外牆封閉與大門', cat: 'worker', trade: 'facade', mat: 'facade', anim: 'install', flag: F.PATCH, dur: () => 10, amt: () => 0.2, stand: (k) => k - 1, crew: 3 },
   scaffold: { label: '外架搭設', cat: 'worker', trade: 'laborer', anim: 'install', flag: F.DONE, dur: () => 12, amt: () => 0, stand: (k) => k - 1, crew: 3 },
   facade: { label: '外牆板安裝', cat: 'worker', trade: 'facade', mat: 'facade', anim: 'install', flag: F.DONE, dur: () => 26, amt: () => 1, stand: (k) => k - 1, crew: 4 },
   mep: { label: '機電管線', cat: 'worker', trade: 'mep', mat: 'mep', anim: 'drill', flag: F.MEP, dur: () => 32, amt: () => 0.6, stand: (k) => k - 1, crew: 4 },
@@ -100,7 +119,7 @@ export const WPS: Record<WPKind, WPSpec> = {
   plugCure: { label: '開口混凝土養護', cat: 'cure', anim: '', flag: F.CURED, dur: one, amt: () => 0, stand: (k) => k, crew: 0 },
   plugStrip: { label: '開口拆模', cat: 'worker', trade: 'carpenter', returns: 'formwork', anim: 'pry', flag: F.STRIP, dur: () => 8, amt: () => 0.3, stand: (k) => k - 1, crew: 2 },
 };
-export const CURE_TIME: Partial<Record<WPKind, number>> = { blindingCure: CURE_BLINDING, colCure: CURE_COLUMN, slabSet: CURE_SLAB_SET, raftCure: CURE_RAFT, plugCure: CURE_SLAB_SET };
+export const CURE_TIME: Partial<Record<WPKind, number>> = { blindingCure: CURE_BLINDING, colCure: CURE_COLUMN, slabSet: CURE_SLAB_SET, raftCure: CURE_RAFT, plugCure: CURE_SLAB_SET, pentCure: CURE_COLUMN };
 /** Size of an internal-climbing slab opening (the plug filling it later). */
 export const PLUG = 2.6;
 
@@ -118,6 +137,8 @@ export class Building {
   complete = false;
   navBlocked = false;
   colSize = 0.6;
+  /** Permanent vertical circulation core (stairwell, elevator shafts, riser, penthouse, atrium; docs/INTERIOR.md). */
+  core: CoreSpec;
 
   constructor(def: BuildingDef) {
     this.def = def; this.id = def.id;
@@ -126,12 +147,15 @@ export class Building {
     this.nx = def.bayX.length; this.nz = def.bayZ.length;
     this.base = -def.basements; this.top = def.floors;
     this.colSize = def.id === 'A' ? 0.6 : 0.5;
+    this.core = planBuildingCore(def);
   }
   get rect() { return bRect(this.def); }
-  /** Top-of-slab elevation for slab level k. */
+  /** Top-of-slab elevation for slab level k (levels above `top` rise by the rooftop penthouse height). */
   levelY(k: number): number {
     const d = this.def;
-    return k <= 0 ? d.groundY + k * d.basementH : d.groundY + k * d.floorH;
+    if (k <= 0) return d.groundY + k * d.basementH;
+    if (k > this.top) return d.groundY + this.top * d.floorH + (k - this.top) * this.core.penthouse.h;
+    return d.groundY + k * d.floorH;
   }
   /** Actual walkable surface elevation at (x, z) on level k: pit floor → blinding → rebar mat → cast raft, or deck → rebar → cast slab. */
   floorYAt(k: number, x: number, z: number, groundY: number): number {
@@ -181,7 +205,7 @@ export class Building {
   heightNow(): number {
     let h = this.levelY(this.base);
     for (const e of this.elems) {
-      if ((e.t === 'col' || e.t === 'wall') && e.st) h = Math.max(h, this.levelY(e.lv) + 1.2);
+      if ((e.t === 'col' || e.t === 'wall' || e.t === 'coreWall') && e.st) h = Math.max(h, this.levelY(e.lv) + 1.2);
       if ((e.t === 'slab' || e.t === 'beam') && e.st) h = Math.max(h, this.levelY(e.lv) + 1.2);
     }
     return h;
@@ -192,6 +216,71 @@ export class Building {
   /** True if `e` is a floor slab bay that holds an internal-climbing opening. */
   hasOpening(e: Elem): boolean {
     return !!this.plugBay && e.t === 'slab' && e.lv >= 1 && e.ix === this.plugBay[0] && e.iz === this.plugBay[1];
+  }
+  /** All rectangular openings (world XZ) cut through slab element `e`: internal climbing crane, elevator shafts, stairwell, mall atrium. */
+  slabHoles(e: Elem): SlabHole[] {
+    if (e.t !== 'slab' || e.lv > this.top) return [];
+    const out: SlabHole[] = [];
+    if (this.hasOpening(e)) {
+      const H = OPENING.half;
+      out.push({ x0: e.x - H, z0: e.z - H, x1: e.x + H, z1: e.z + H, kind: 'crane', guard: true });
+    }
+    if (e.lv >= this.base + 1 && e.lv <= this.top) {
+      const st = this.core.stair;
+      if (st.bay[0] === e.ix && st.bay[1] === e.iz) out.push(st.hole);
+      for (const el of this.core.elevators) {
+        if (el.bay[0] === e.ix && el.bay[1] === e.iz) out.push(el.hole);
+      }
+      if (this.core.atrium && e.lv >= this.core.atrium.fromLv && e.lv < this.top) {
+        for (const ah of this.core.atrium.holes) {
+          if (ah.bay[0] === e.ix && ah.bay[1] === e.iz) out.push(ah.hole);
+        }
+      }
+    }
+    return out;
+  }
+  /** True if storey `s` (standing on slab `s - 1`, capped by slab `s`) is completely enclosed by cast upper slab & finished outer walls. */
+  isFloorSealed(s: number): boolean {
+    if (s > this.top || s < this.base + 1) return false;
+    const upperSlabs = this.elems.filter((e) => e.t === 'slab' && e.lv === s);
+    if (!upperSlabs.length || !upperSlabs.every((e) => (e.st & F.CONC) !== 0)) return false;
+    if (s <= 0) {
+      const walls = this.elems.filter((e) => e.t === 'wall' && e.lv === s);
+      return walls.length > 0 && walls.every((e) => (e.st & F.CONC) !== 0);
+    }
+    const facs = this.elems.filter((e) => e.t === 'facade' && e.lv === s);
+    return facs.length > 0 && facs.every((e) => (e.st & F.DONE) !== 0);
+  }
+  /** True when the permanent RC stair is cured & stripped continuously from `base` up to floor level `lv`. */
+  stairReadyTo(lv: number): boolean {
+    if (lv <= this.base) return true;
+    for (let s = this.base + 1; s <= lv; s++) {
+      const st = this.elems.find((e) => e.t === 'stair' && e.lv === s);
+      if (!st || !(st.st & F.STRIP)) return false;
+    }
+    return true;
+  }
+  /** True when at least one permanent elevator has finished car assembly & commissioning. */
+  elevReady(): boolean {
+    return this.elems.some((e) => e.t === 'elev' && e.ax === 2 && (e.st & F.DONE) !== 0);
+  }
+  /** True once the exterior construction hoist (Building A) has been dismantled. */
+  hoistRemoved(): boolean {
+    const h = this.elems.find((e) => e.t === 'extStair' && e.ax === 9);
+    return !!h && (h.st & F.STRIP) !== 0;
+  }
+  /** True once the hoist portal on east facade panel `e` has been closed (after hoist dismantling). */
+  hoistPortalPatched(lv: number): boolean {
+    const f = this.elems.find((e) => e.t === 'facade' && e.lv === lv && e.ax === 3 && Math.abs(e.z - this.def.access.z) < e.w * 0.55);
+    return !!f && (f.st & F.PATCH) !== 0;
+  }
+  /** Highest floor reached by erected exterior temporary stair tower (B/C/D). */
+  extStairTop(): number {
+    const sts = this.elems.filter((e) => e.t === 'extStair' && e.ax !== 9);
+    if (!sts.length) return this.structureTop();
+    let top = this.base - 1;
+    for (const e of sts) if ((e.st & F.DONE) && !(e.st & F.STRIP)) top = Math.max(top, e.lv);
+    return top;
   }
   /** The plug element filling the internal-climbing opening on slab level `lv`, if any. */
   plugAt(lv: number): Elem | undefined {
@@ -209,6 +298,7 @@ export class Building {
   generateElements(o: CraneOpts = {}) {
     const E = this.elems;
     this.plugBay = o.plugBay ?? null;
+    this.core = planBuildingCore(this.def, this.plugBay);
     const add = (t: ElemType, lv: number, ix: number, iz: number, ax: number, x: number, z: number, w: number, d: number, vol: number) => {
       E.push({ id: E.length, t, lv, zn: this.zoneOf(x), ix, iz, ax, x, z, w, d, vol, st: 0, fill: 0, pourT: -1, wk: 0, bFill: 0, bPourT: -1 });
     };
@@ -240,10 +330,19 @@ export class Building {
       add('gbeam', this.base, i, k, 1, gx, (zs[k] + zs[k + 1]) / 2, 0.6, len, len * 0.6 * 0.34);
     }
     const cs = this.colSize;
+    const core = this.core;
     for (let s = this.base + 1; s <= this.top; s++) {
       const h = this.storeyH(s) - 0.2;
       for (let k = 0; k <= nz; k++) for (let i = 0; i <= nx; i++) add('col', s, i, k, 0, xs[i], zs[k], cs, cs, cs * cs * h);
       if (s <= 0) perim((side, idx, x, z, len) => add('wall', s, idx, side, side, x, z, len, 0.3, len * 0.3 * h));
+      // RC core shear walls (stairwell + elevator shafts, one grouped element per core bay per storey)
+      for (const [ci, ck] of core.coreBays) {
+        const segs = core.coreWalls.filter((w) => w.bay[0] === ci && w.bay[1] === ck);
+        if (!segs.length) continue;
+        const w = xs[ci + 1] - xs[ci], d = zs[ck + 1] - zs[ck];
+        const totalLen = segs.reduce((a, sg) => a + sg.len, 0);
+        add('coreWall', s, ci, ck, 0, (xs[ci] + xs[ci + 1]) / 2, (zs[ck] + zs[ck + 1]) / 2, w, d, totalLen * 0.18 * h * 0.55);
+      }
       for (let k = 0; k <= nz; k++) for (let i = 0; i < nx; i++) {
         const len = xs[i + 1] - xs[i]; add('beam', s, i, k, 0, (xs[i] + xs[i + 1]) / 2, zs[k], len, 0.3, len * 0.3 * 0.35);
       }
@@ -254,9 +353,16 @@ export class Building {
         const w = xs[i + 1] - xs[i], d = zs[k + 1] - zs[k];
         add('slab', s, i, k, 0, (xs[i] + xs[i + 1]) / 2, (zs[k] + zs[k + 1]) / 2, w, d, w * d * 0.18);
       }
+      // Double-flight RC permanent staircase connecting (s - 1) -> s
+      const st = core.stair;
+      add('stair', s, st.bay[0], st.bay[1], st.axis === 'z' ? 1 : 0, (st.x0 + st.x1) / 2, (st.z0 + st.z1) / 2, st.x1 - st.x0, st.z1 - st.z0, 2.2);
       if (s >= 1) {
         perim((side, idx, x, z, len) => add('scaf', s, idx, side, side, x, z, len, 1.2, 0));
         perim((side, idx, x, z, len) => add('facade', s, idx, side, side, x, z, len, 0.25, 0));
+      }
+      // Exterior temporary stair tower section (B/C/D) built & dismantled floor-by-floor
+      if (this.def.access.kind === 'stair' && s >= 1) {
+        add('extStair', s, 0, 0, 0, this.def.access.x, this.def.access.z, 1.6, 3.1, 0);
       }
       for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
         add('fit', s, i, k, 0, (xs[i] + xs[i + 1]) / 2, (zs[k] + zs[k + 1]) / 2, xs[i + 1] - xs[i], zs[k + 1] - zs[k], 0);
@@ -266,8 +372,30 @@ export class Building {
         add('plug', s, i, k, 0, (xs[i] + xs[i + 1]) / 2, (zs[k] + zs[k + 1]) / 2, PLUG, PLUG, PLUG * PLUG * 0.18);
       }
     }
+    // Rooftop penthouse (elevator machine room + stair roof exit) on lv = top + 1 over core bays
+    const pent = core.penthouse;
+    const pentH = this.storeyH(this.top + 1) - 0.2;
+    for (const [ci, ck] of pent.bays) {
+      const w = xs[ci + 1] - xs[ci], d = zs[ck + 1] - zs[ck];
+      const cx = (xs[ci] + xs[ci + 1]) / 2, cz = (zs[ck] + zs[ck + 1]) / 2;
+      add('coreWall', this.top + 1, ci, ck, 1, cx, cz, w, d, (w + d) * 2 * 0.18 * pentH * 0.5);
+      add('slab', this.top + 1, ci, ck, 1, cx, cz, w, d, w * d * 0.18);
+    }
+    // Permanent elevator installation elements: ax=0 rail+machine (per shaft), ax=1 landing door (per shaft & floor), ax=2 car+commissioning (per shaft)
+    for (const el of core.elevators) {
+      const ecx = (el.x0 + el.x1) / 2, ecz = (el.z0 + el.z1) / 2;
+      add('elev', this.top, el.idx, 0, 0, ecx, ecz, el.x1 - el.x0, el.z1 - el.z0, 0);
+      for (let s = this.base + 1; s <= this.top; s++) {
+        add('elev', s, el.idx, s, 1, el.doorX, el.doorZ, el.doorW, 0.25, 0);
+      }
+      add('elev', this.base + 1, el.idx, 0, 2, ecx, ecz, el.carW, el.carD, 0);
+    }
+    // Exterior construction hoist removal marker (Building A)
+    if (this.def.access.kind === 'hoist') {
+      add('extStair', 0, 0, 0, 9, this.def.access.x, this.def.access.z, 2.0, 2.4, 0);
+    }
     perim((side, idx, x, z, len) => add('roof', this.top + 1, idx, side, side, x, z, len, 0.25, 0));
-    add('roof', this.top + 1, -1, -1, 9, (xs[0] + xs[nx]) / 2, (zs[0] + zs[nz]) / 2, 4, 3, 0);
+    add('roof', this.top + 1, -1, -1, 9, (pent.x0 + pent.x1) / 2, (pent.z0 + pent.z1) / 2, pent.x1 - pent.x0, pent.z1 - pent.z0, 0);
     // cleanup points (ground level, around the building)
     const r = this.rect;
     for (let k = 0; k < 6; k++) {
@@ -330,11 +458,12 @@ export class Building {
     const setByLevel: number[][] = [];
     const stripByLevel: number[][] = [];
     const scafByLevel: number[] = [];
+    const extStairUpByLv: number[] = [];
     for (let s = base + 1; s <= top; s++) {
       const set: number[] = [], strip: number[] = [];
       for (const z of zones) {
-        const vert = sel((e) => (e.t === 'col' || e.t === 'wall') && e.lv === s && e.zn === z);
-        const horiz = sel((e) => (e.t === 'slab' || e.t === 'beam') && e.lv === s && e.zn === z);
+        const vert = sel((e) => (e.t === 'col' || e.t === 'wall' || e.t === 'coreWall') && e.lv === s && e.zn === z);
+        const horiz = sel((e) => (e.t === 'slab' || e.t === 'beam' || e.t === 'stair') && e.lv === s && e.zn === z);
         const cr = mk('colRebar', s, z, vert, [prevSet[z]]);
         const cf = mk('colForm', s, z, vert, [cr]);
         const cp = mk('colPour', s, z, vert, [cf]);
@@ -365,6 +494,15 @@ export class Building {
         if (tieWP[s - 1] !== undefined) scDeps.push(tieWP[s - 1]);
         const sc = mk('scaffold', s, 0, sel((e) => e.t === 'scaf' && e.lv === s), scDeps);
         scafByLevel[s] = sc; scafIds.push(sc);
+        if (this.def.access.kind === 'stair') {
+          const esItems = sel((e) => e.t === 'extStair' && e.lv === s && e.ax !== 9);
+          if (esItems.length) {
+            const esDeps = [...prevSet];
+            if (s === 1 && shallowBackfill >= 0) esDeps.push(shallowBackfill);
+            if (s > 1 && extStairUpByLv[s - 1] !== undefined) esDeps.push(extStairUpByLv[s - 1]);
+            extStairUpByLv[s] = mk('extStairUp', s, 0, esItems, esDeps);
+          }
+        }
       }
       if (s === 0) backfillDep = set;
       prevSet = set;
@@ -381,7 +519,31 @@ export class Building {
       const mep = mk('mep', s, 0, sel((e) => e.t === 'fit' && e.lv === s), fac >= 0 ? [fac] : [...stripByLevel[s]]);
       finishes.push(mk('finish', s, 0, sel((e) => e.t === 'fit' && e.lv === s), [mep]));
     }
-    const roof = mk('roof', top, 0, sel((e) => e.t === 'roof' && e.lv === top + 1), slabStripTop);
+    // Rooftop penthouse (elevator machine room + stair roof exit)
+    const pentItems = sel((e) => (e.t === 'coreWall' || e.t === 'slab') && e.lv === top + 1);
+    let pentStrip = -1;
+    if (pentItems.length) {
+      const pr = mk('pentRebar', top + 1, 0, pentItems, [...setByLevel[top]]);
+      const pf = mk('pentForm', top + 1, 0, pentItems, [pr]);
+      const pp = mk('pentPour', top + 1, 0, pentItems, [pf]);
+      const pc = mk('pentCure', top + 1, 0, pentItems, [pp]);
+      pentStrip = mk('pentStrip', top + 1, 0, pentItems, [pc]);
+    }
+    const roof = mk('roof', top, 0, sel((e) => e.t === 'roof' && e.lv === top + 1), pentStrip >= 0 ? [...slabStripTop, pentStrip] : slabStripTop);
+    // Permanent elevator installation (rails & machine -> landing doors -> car & commissioning)
+    const elevFinal: number[] = [];
+    const railItems = sel((e) => e.t === 'elev' && e.ax === 0);
+    if (railItems.length) {
+      const erDeps = pentStrip >= 0 ? [pentStrip] : [...slabStripTop];
+      const er = mk('elevRail', top, 0, railItems, erDeps);
+      const doorWPs: number[] = [];
+      for (let s = base + 1; s <= top; s++) {
+        const di = sel((e) => e.t === 'elev' && e.ax === 1 && e.lv === s);
+        if (di.length) doorWPs.push(mk('elevDoor', s, 0, di, [er, ...stripByLevel[s]]));
+      }
+      const carItems = sel((e) => e.t === 'elev' && e.ax === 2);
+      if (carItems.length) elevFinal.push(mk('elevCar', base + 1, 0, carItems, doorWPs.length ? doorWPs : [er]));
+    }
     const bf = shallowBackfill >= 0 ? shallowBackfill : (this.def.basements > 0 ? mk('backfill', 0, 0, [], backfillDep) : -1);
     // the crane leaves once every structure on site is up (P4: src/sim/craneWorks.ts finishes craneOut); then the tie
     // holes in the facade are made good and the climbing openings are closed. Until P4 dismantling is enabled, do not
@@ -416,8 +578,33 @@ export class Building {
       else deps.push(sds[sds.length - 1]);
       sds.push(mk('scaffoldDown', s, 0, sel((e) => e.t === 'scaf' && e.lv === s), deps));
     }
+    // Exterior temporary stair tower dismantling (B/C/D): top-down once exterior scaffold is down and permanent stairs are stripped
+    const extStairDowns: number[] = [];
+    if (this.def.access.kind === 'stair') {
+      for (let s = top; s >= 1; s--) {
+        const items = sel((e) => e.t === 'extStair' && e.lv === s && e.ax !== 9);
+        if (!items.length) continue;
+        const deps: number[] = [...slabStripTop];
+        if (extStairUpByLv[s] !== undefined) deps.push(extStairUpByLv[s]);
+        if (s === top) deps.push(...sds);
+        else deps.push(extStairDowns[extStairDowns.length - 1]);
+        extStairDowns.push(mk('extStairDown', s, 0, items, deps));
+      }
+    }
+    // Exterior construction hoist dismantling + east portal facade closing / 1F main entrance installation (Building A)
+    const hoistFinal: number[] = [];
+    if (this.def.access.kind === 'hoist') {
+      const hm = sel((e) => e.t === 'extStair' && e.ax === 9);
+      if (hm.length) {
+        const hout = mk('hoistOut', 0, 0, hm, [...sds, roof, ...elevFinal]);
+        for (let s = 1; s <= top; s++) {
+          const portalFac = sel((e) => e.t === 'facade' && e.lv === s && e.ax === 3 && Math.abs(e.z - this.def.access.z) < e.w * 0.55);
+          if (portalFac.length) hoistFinal.push(mk('hoistPatch', s, 0, portalFac, [hout, facades[s - 1]]));
+        }
+      }
+    }
     const patchIds = patches.filter((x): x is number => x !== undefined);
-    mk('cleanup', 0, 0, sel((e) => e.lv === -99), [...finishes, ...sds, roof, ...raftStrip, ...(bf >= 0 ? [bf] : []), ...(craneOut >= 0 ? [craneOut] : []), ...patchIds, ...plugs]);
+    mk('cleanup', 0, 0, sel((e) => e.lv === -99), [...finishes, ...sds, roof, ...raftStrip, ...(bf >= 0 ? [bf] : []), ...(craneOut >= 0 ? [craneOut] : []), ...patchIds, ...plugs, ...elevFinal, ...extStairDowns, ...hoistFinal]);
     void scafIds;
   }
 }

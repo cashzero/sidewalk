@@ -196,7 +196,7 @@ export class Excavator extends Vehicle {
           const spot = pit.truckSpot(w, this.x, this.z, truckWay(w, pit, this));
           if (spot) pit.spots[this.id] = spot;
         } else this.reviewSpot(w, pit);
-        this.phase = this.fill > 0.05 ? 'toDump' : 'toDig'; t.state = 'executing';
+        this.phase = this.fill > 0.05 ? 'toDump' : 'toDig'; this.stateT = 0; t.state = 'executing';
         return true;
       }
       case 'toDig': case 'penetrate': case 'drag': {
@@ -204,7 +204,7 @@ export class Excavator extends Vehicle {
         const hv = w.terrain.h[this.dv] - this.y;
         const { swing, r } = this.rel(vx, vz);
         this.setState('digging');
-        if (this.phase === 'toDig' && this.pose(dt, swing, r + 0.5, hv + 1.6, -0.5)) { this.phase = 'penetrate'; this.stateT = 0; }
+        if (this.phase === 'toDig' && (this.pose(dt, swing, r + 0.5, hv + 1.6, -0.5) || this.stateT > 5)) { this.phase = 'penetrate'; this.stateT = 0; }
         else if (this.phase === 'penetrate') {
           const tooth = this.cutPose(w, dt, swing, r + 0.17, -0.2, 0.04);
           if ((tooth.done && tooth.inCut) || this.stateT > 4) { this.phase = 'drag'; this.stateT = 0; }
@@ -219,6 +219,7 @@ export class Excavator extends Vehicle {
           const offset = Math.min(0.72, 0.78 / Math.max(0.1, Math.hypot(dx, dz)));
           if (want > 1e-4) this.fill += w.terrain.dig(vx + dx * offset, vz + dz * offset, want, 1.35) / BUCKET_VOL;
           if (!done) return true;
+          if (this.fill < 0.05) this.fill += w.terrain.dig(vx, vz, BUCKET_VOL * 0.55, 1.35) / BUCKET_VOL;
           const got = this.fill * BUCKET_VOL;
           this.phase = got > 0.05 ? 'lift' : 'select';
           this.lr = Math.max(3.5, this.pr - 0.6); this.lh = Math.max(this.ph, 1.0) + 2.6;

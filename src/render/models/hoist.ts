@@ -68,13 +68,13 @@ function fallbackHoist() {
   return bindHoistAsset(root);
 }
 
-export function hoistModel(b: Building, detail: () => VehicleDetail): Model {
+export function hoistModel(b: Building, detail: () => VehicleDetail, getCutLevel: () => number = () => 99): Model {
   const root = new THREE.Group();
   const fallback = fallbackHoist();
   const load = vehicleLodInstance(hoistAsset, (asset) => {
     asset.root.traverse((o) => { o.userData.pickRoot = root; });
   });
-  let mounted = fallback, top = -1, edge = 0, secs = -1;
+  let mounted = fallback, top = -1, edge = 0, secs = -1, lastCut = 99;
   root.add(fallback.root);
   return {
     root,
@@ -82,8 +82,13 @@ export function hoistModel(b: Building, detail: () => VehicleDetail): Model {
       const desired = detail();
       const asset = load(desired) ?? (desired === false ? fallback : mounted);
       const ho = e as Hoist;
-      const level = ho.topLevel;
-      const mastSecs = Math.round(e.j[2] ?? ho.mastSections ?? 0);
+      const cut = getCutLevel();
+      const rawLevel = ho.topLevel;
+      const level = cut < 99 ? Math.min(rawLevel, Math.max(0, cut)) : rawLevel;
+      const rawSecs = Math.round(e.j[2] ?? ho.mastSections ?? 0);
+      const mastSecs = cut < 99
+        ? Math.min(rawSecs > 0 ? rawSecs : 999, Math.max(2, Math.ceil((hoistStopY(b, level) - b.levelY(0) + 2.4) / HOIST.sectionHeight)))
+        : rawSecs;
       const x = b.rect.x1 - e.x;
       const swapped = mounted !== asset;
       if (swapped) {
@@ -91,11 +96,13 @@ export function hoistModel(b: Building, detail: () => VehicleDetail): Model {
         mounted = asset;
         root.add(mounted.root);
       }
-      if (swapped || top !== level || edge !== x || secs !== mastSecs) {
-        top = level; edge = x; secs = mastSecs;
+      if (swapped || top !== level || edge !== x || secs !== mastSecs || lastCut !== cut) {
+        top = level; edge = x; secs = mastSecs; lastCut = cut;
         mounted.layout(Array.from({ length: top + 1 }, (_, i) => hoistStopY(b, i)), edge, mastSecs > 0 ? mastSecs : undefined);
       }
-      mounted.pose(lj(e, 0, a), lj(e, 1, a));
+      const carY = lj(e, 0, a);
+      mounted.car.visible = cut >= 99 || carY <= hoistStopY(b, level) + 0.5;
+      mounted.pose(carY, lj(e, 1, a));
     },
   };
 }

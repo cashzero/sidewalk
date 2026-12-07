@@ -323,6 +323,7 @@ function readyForDismantle(craneType: 'tied' | 'climb') {
     'blinding', 'blindingCure', 'gbeamRebar', 'raftRebar', 'raftForm', 'raftPour', 'raftCure', 'raftStrip',
     'colRebar', 'colForm', 'colPour', 'colCure', 'colStrip',
     'slabForm', 'slabRebar', 'tieAnchor', 'slabPour', 'slabSet', 'slabStrip',
+    'pentRebar', 'pentForm', 'pentPour', 'pentCure', 'pentStrip', 'extStairUp',
     'craneTie', 'scaffold', 'facade', 'roof', 'backfill', 'scaffoldDown',
   ]);
   for (const b of w.buildings) {
