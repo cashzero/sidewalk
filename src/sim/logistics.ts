@@ -205,7 +205,11 @@ export class Logistics {
   }
   craneCanReach(w: World, a: { x: number; z: number }, b: { x: number; z: number }): boolean {
     for (const e of w.list) {
-      if (e.kind === 'towerCrane') { const c = e as TowerCrane; if (c.operational() && c.reach(a) && c.reach(b)) return true; }
+      if (e.kind === 'towerCrane') {
+        const c = e as TowerCrane;
+        const leaving = c.op?.kind === 'lower' || c.op?.kind === 'untie' || c.op?.kind === 'dismantle';
+        if (c.operational() && !leaving && c.reach(a) && c.reach(b)) return true;
+      }
       if (e.kind === 'mobileCrane' && (e.state === 'ready' || e.state === 'setup')) { const c = e as any; if (c.reach(a) && c.reach(b)) return true; }
     }
     return false;
@@ -217,9 +221,10 @@ export class Logistics {
    * to the working deck or back to the yard, and whatever did not make it in before the landing closed.
    */
   planLifts(w: World) {
-    // lifts still waiting for a crane whose floor landing has since closed over (or is about to): hand delivery
-    // takes over on the next pass
-    for (const t of w.tasks.list()) if (t.type === 'lift' && t.state === 'pending' && !t.d.unload && !liftLandingsOpen(w, t)) this.liftFailed(t);
+    // lifts still waiting for a crane whose floor landing has since closed over (or whose crane has departed): hand
+    // delivery takes over on the next pass
+    const anyCrane = w.list.some((e) => (e.kind === 'towerCrane' && (e as TowerCrane).operational() && !((e as TowerCrane).op?.kind === 'lower' || (e as TowerCrane).op?.kind === 'untie' || (e as TowerCrane).op?.kind === 'dismantle')) || (e.kind === 'mobileCrane' && (e.state === 'ready' || e.state === 'setup')));
+    for (const t of w.tasks.list()) if (t.type === 'lift' && t.state === 'pending' && !t.d.unload && !t.d.op && (!liftLandingsOpen(w, t) || !anyCrane)) this.liftFailed(t);
     // deliveries not yet picked up to a deck now kept clear for its pour (landing.ts deckHold): called off
     for (const t of w.tasks.list()) {
       if (t.state !== 'pending' || (t.type !== 'lift' && t.type !== 'carry') || t.d.unload) continue;
@@ -272,7 +277,15 @@ export class Logistics {
       const crane = this.sources(w, m, st.id, ear).filter((s) => craneLanding(w, s) && this.craneCanReach(w, s, st));
       crane.sort((a, b) => Math.hypot(a.x - st.x, a.z - st.z) - Math.hypot(b.x - st.x, b.z - st.z));
       const closed = floors.filter((s) => !craneLanding(w, s));
-      if (!crane.length && !closed.length) { w.stats.flag(m === 'formwork' ? 'formwork' : 'yardEmpty'); continue; }
+      if (!crane.length && !closed.length) {
+        if (!anyCrane && (floors.length || pads.length)) {
+          // after the tower crane departs, open roofs / slabs still receive materials by hand via the hoist & stairs
+          this.planCarries(w, st, m, need, d.prio, 3, [...floors, ...pads], ear);
+          continue;
+        }
+        w.stats.flag(m === 'formwork' ? 'formwork' : 'yardEmpty');
+        continue;
+      }
       // surplus on open floors by crane, surplus turned over by hand from closed floors (a few carriers at a time),
       // the rest from the yard by crane
       need = byCrane(st, m, need, d.prio, crane.filter((s) => s.kind === 'stage'));

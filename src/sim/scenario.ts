@@ -7,7 +7,7 @@ import { fbm } from '../core/rng.ts';
 import { type Trade, LOT, TRADE_LABEL, MACHINE_LABEL } from './config.ts';
 import { Worker } from './agents/worker.ts';
 import { Hoist } from './agents/hoist.ts';
-import { HOIST, hoistStopY } from './hoistGeometry.ts';
+import { HOIST, hoistSectionsFor, hoistStopY } from './hoistGeometry.ts';
 import { TowerCrane, MobileCrane } from './agents/cranes.ts';
 import { Excavator, DumpTruck, Loader, Bulldozer, Roller } from './agents/earthmovers.ts';
 import { pileEnvelope } from './earthworks.ts';
@@ -153,7 +153,10 @@ export function addInfrastructure(w: World) {
   const access = w.bmap.A.def.access;
   const hoist = new Hoist(); hoist.b = 'A'; hoist.name = '施工電梯 A';
   hoist.x = access.x - HOIST.exitX; hoist.z = access.z;
+  hoist.topLevel = Math.max(0, w.bmap.A.structureTop());
+  hoist.mastSections = hoistSectionsFor(w.bmap.A, hoist.topLevel);
   hoist.carY = hoist.j[0] = hoistStopY(w.bmap.A, 0);
+  hoist.j[2] = hoist.mastSections;
   hoist.snapshot();
   w.add(hoist);
 }

@@ -35,10 +35,11 @@ export const doing = (w: World, e: Entity) => display(activityText(w, e));
 export function craneHold(w: World): string {
   const tc = towerCrane(w);
   if (!tc) return '';
+  if (tc.dismantled) return tr('塔吊已拆除退場');
   if (!tc.operational()) return tc.asm ? tr('塔吊{0}中，尚不能吊運', tc.op ? display(OP_LABEL[tc.op.kind]) : tr('組立')) : tr('塔吊尚未組立');
   const op = tc.op;
   if (!op?.hold) return '';
-  const sec = op.kind === 'jack' || op.kind === 'lower' ? tr('（第 {0}/{1} 節）', Math.min(op.n, op.done + 1), op.n) : '';
+  const sec = op.kind === 'jack' || op.kind === 'lower' || op.kind === 'hoist' ? tr('（第 {0}/{1} 節）', Math.min(op.n, op.done + 1), op.n) : '';
   return tr('塔吊{0}中{1}，停吊', display(OP_LABEL[op.kind]), sec);
 }
 

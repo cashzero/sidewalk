@@ -1,4 +1,4 @@
-import { HOIST, hoistStopY } from '../hoistGeometry.ts';
+import { HOIST, hoistSectionsFor, hoistStopY } from '../hoistGeometry.ts';
 import { Entity } from '../entity.ts';
 import type { World } from '../world.ts';
 import type { Worker } from './worker.ts';
@@ -26,9 +26,11 @@ export class Hoist extends Entity {
   clearing = 0;
   dwell = 0;       // 0 before unloading, 1 unloading / boarding, 2 ready to close
   topLevel = 0;
+  /** Installed mast sections (1.5 m each); grows one by one as sections are hoisted and bolted (P4). */
+  mastSections = 0;
   sweep = 0;         // travel direction of the current sweep (collective control)
 
-  constructor() { super(); this.kind = 'hoist'; this.j = [this.carY, 0]; }
+  constructor() { super(); this.kind = 'hoist'; this.j = [this.carY, 0, 0]; }
   override available() { return false; }
 
   cancel(wid: number) {
@@ -47,6 +49,7 @@ export class Hoist extends Entity {
   override update(w: World, dt: number) {
     const b = w.bmap[this.b];
     this.topLevel = Math.max(0, b.structureTop());
+    if (this.mastSections <= 0) this.mastSections = hoistSectionsFor(b, this.topLevel);
     const ty = hoistStopY(b, this.target);
     // drop requests from workers that no longer exist or left
     this.reqs = this.reqs.filter((r) => {
@@ -103,7 +106,7 @@ export class Hoist extends Entity {
     this.carLevel = this.target;
     for (const id of this.riders) (w.ent(id) as Worker).y = this.carY;
     if (this.state === 'doors' && this.doors === 1) this.moveRiders(w, dt);
-    this.j[0] = this.carY; this.j[1] = this.doors;
+    this.j[0] = this.carY; this.j[1] = this.doors; this.j[2] = this.mastSections;
   }
 
   private moveRiders(w: World, dt: number) {

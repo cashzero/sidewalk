@@ -62,13 +62,15 @@ export function bindHoistAsset(scene: THREE.Object3D) {
 
   return {
     root, car, sill, hinges,
-    layout(levels: readonly number[], edge: number) {
+    layout(levels: readonly number[], edge: number, mastSections?: number) {
       for (const m of modules) { m.removeFromParent(); m.dispose(); }
       floors = levels;
       lastFloor = -1;
       lastAngle = 0;
       const bottom = (floors[0] ?? HOIST.groundRise) - HOIST.groundRise, top = floors.at(-1) ?? bottom;
-      const count = Math.ceil((top - bottom + HOIST.headroom) / HOIST.sectionHeight);
+      const count = mastSections && mastSections > 0
+        ? mastSections
+        : Math.ceil((top - bottom + HOIST.headroom) / HOIST.sectionHeight);
       const tower = instance(segment, count), decks = instance(platform, floors.length);
       const ties = instance(tie, Math.floor((floors.length - 1) / 2));
       gates = gateSources.map((mesh) => instance(mesh, floors.length));

@@ -10,7 +10,7 @@ import type { World } from '../../sim/world.ts';
 import { CAGE, CLIMB, CLIMB_BIT, TC, COLLAR, PART, PAD_DUNNAGE, padSlot, tieGeom, isUpright, rot, type PartKind } from '../../sim/craneGeometry.ts';
 import { TIE, ASM } from '../../sim/craneGeometry.ts';
 import { mat, merge, ScreenRope } from '../kit.ts';
-import { lj } from './vehicles.ts';
+import { lj, lja } from './vehicles.ts';
 import { CRANE_PART_MATS, partObject, partPieces } from './craneParts.ts';
 import type { VehicleDetail } from './vehicleAsset.ts';
 
@@ -127,13 +127,13 @@ function buildFoundStage(st: number, p: number, M: ReturnType<typeof CRANE_PART_
   const half = TC.foot; // 3.075 m
   // stage 1 (dig): low excavated spoil rim along the pit border (outside 6.15 m, raised 0.12 m)
   // stage 2 (PC): lean concrete blinding slab inside the pit (y = -0.34 .. -0.22)
-  const pcFrac = st > 2 ? 1 : st === 2 ? Math.max(0.08, p) : 0;
+  const pcFrac = st === 6 ? 0 : st > 2 ? 1 : st === 2 ? Math.max(0.08, p) : 0;
   if (pcFrac > 0) {
     const w = 5.90 * pcFrac;
     add(pcMat, B(w, 0.12, 5.90, -2.95 + w / 2, -0.28, 0));
   }
   // stage 3 (rebar + formwork + embedded anchor feet) and stage 4 (pour/cure, still enclosed by side formwork)
-  if (st >= 3) {
+  if (st >= 3 && st <= 4) {
     const rFrac = st > 3 ? 1 : p;
     // bottom rebar mat (y = -0.14 x-bars, y = -0.10 z-bars)
     const nBot = Math.round(9 * Math.min(1, rFrac / 0.35));
@@ -182,6 +182,17 @@ function buildFoundStage(st: number, p: number, M: ReturnType<typeof CRANE_PART_
   if (st === 4) {
     const h = Math.max(0.08, 1.40 * Math.min(1, p));
     add(wetMat, B(6.15, h, 6.15, 0, -0.20 + h / 2, 0));
+  }
+  // stage 6 (P4 break-out): cured foundation block chipped down progressively from TC.footH to grade (no formwork)
+  if (st === 6) {
+    const frac = Math.max(0.04, Math.min(1, p));
+    const h = TC.footH * frac;
+    const sz = 6.15 * (0.55 + 0.45 * frac);
+    add(M.concrete, B(sz, h, sz, 0, h / 2, 0));
+    // scattered chipped concrete rubble around the shrinking block
+    for (const [rx, rz, rw, rh, rd] of [[-2.6, 2.5, 0.9, 0.24, 0.7], [2.4, 2.3, 0.8, 0.20, 0.85], [-2.4, -2.5, 0.75, 0.22, 0.75], [2.6, -2.3, 0.85, 0.18, 0.65]] as const) {
+      add(pcMat, B(rw, rh, rd, rx, rh / 2 + 0.01, rz));
+    }
   }
   return buckets;
 }
@@ -237,6 +248,17 @@ export function craneRig(w: World | undefined, mark: (o: THREE.Object3D) => void
   climbJack.add(cjBeam, cjBarrels, cjRods, cjShoes);
   climbJack.traverse(mark);
   const pad = new THREE.Group(); pad.name = 'pad_parts'; group.add(pad);
+  // roof derrick (P4 internal-climbing dismantling, hidden until rcSt > 0 so zero extra draw calls otherwise)
+  const rcGroup = new THREE.Group(); rcGroup.name = 'roof_derrick'; group.add(rcGroup);
+  const rcBaseMesh = partObject('rcBase'); rcBaseMesh.name = 'rc_base'; rcGroup.add(rcBaseMesh);
+  const rcTurret = new THREE.Group(); rcTurret.name = 'rc_turret'; rcTurret.position.set(0, 1.1, 0); rcGroup.add(rcTurret);
+  const rcPitch = new THREE.Group(); rcPitch.name = 'rc_pitch'; rcTurret.add(rcPitch);
+  const rcBoomMesh = partObject('rcBoom'); rcBoomMesh.name = 'rc_boom';
+  rcBoomMesh.position.set(0, 0, PART.rcBoom.len / 2); rcPitch.add(rcBoomMesh);
+  const rcRope = new ScreenRope(0x202226, 0.04); rcRope.mesh.name = 'rc_rope'; group.add(rcRope.mesh);
+  const rcCargo = new THREE.Group(); rcCargo.name = 'rc_cargo'; group.add(rcCargo);
+  rcGroup.traverse(mark); rcGroup.visible = false; rcRope.mesh.visible = false; rcCargo.visible = false;
+  let rcCargoKey = '';
   const tieSig: Sig = { key: '' }, climbSig: Sig = { key: '' }, padSig: Sig = { key: '' }, foundSig: Sig = { key: '' };
   const va = new THREE.Vector3(), vb = new THREE.Vector3();
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), yAxis = new THREE.Vector3(0, 1, 0);
@@ -322,9 +344,9 @@ export function craneRig(w: World | undefined, mark: (o: THREE.Object3D) => void
       frame.rotation.y = e.jackDir;
       const climb = e.ctype === 'climb';
       const fst = Math.round(e.j[20] ?? e.foundSt ?? 5), fp = e.j[21] !== undefined ? lj(e, 21, a) : (e.foundP ?? 1);
-      cage.visible = !climb && !!(e.asm & ASM.cage);
-      footLadder.visible = !climb && fst >= 5 && lod < 2;
-      foundGroup.visible = !climb && fst > 0 && fst < 5;
+      cage.visible = !climb && !e.dismantled && !!(e.asm & ASM.cage);
+      footLadder.visible = !climb && fst === 5 && lod < 2;
+      foundGroup.visible = !climb && ((fst > 0 && fst < 5) || fst === 6);
       if (foundGroup.visible) {
         const qStep = Math.round(fp * 20);
         const fk = `${fst}:${qStep}`;
@@ -373,6 +395,45 @@ export function craneRig(w: World | undefined, mark: (o: THREE.Object3D) => void
       if (ck !== climbSig.key) { climbSig.key = ck; buildClimbs(e); }
       const pk = e.parts.filter((p) => p.st === 'pad').map((p) => `${p.id}:${p.slot}:${p.x.toFixed(2)},${p.z.toFixed(2)}`).join(',');
       if (pk !== padSig.key) { padSig.key = pk; buildPad(e); }
+      // roof derrick (P4 internal-climbing dismantling)
+      const rcSt = Math.round(e.j[25] ?? e.rcSt ?? 0);
+      const host = w?.bmap[w.site.crane.host];
+      rcGroup.visible = climb && rcSt > 0 && !!host;
+      if (rcGroup.visible && host) {
+        const roofY = host.levelY(host.top);
+        rcGroup.position.set(-4.2, roofY, 0);
+        rcBaseMesh.visible = rcSt >= 1;
+        rcTurret.visible = rcSt >= 2;
+        const az = e.j[22] !== undefined ? lja(e, 22, a) : (e.rcSlew ?? 0);
+        const pitch = e.j[23] !== undefined ? lj(e, 23, a) : (e.rcBoom ?? 0.65);
+        rcTurret.rotation.y = az;
+        rcPitch.rotation.x = -pitch;
+        const boomLen = PART.rcBoom.len;
+        const tipX = -4.2 + Math.sin(az) * Math.cos(pitch) * boomLen;
+        const tipY = roofY + 1.1 + Math.sin(pitch) * boomLen;
+        const tipZ = Math.cos(az) * Math.cos(pitch) * boomLen;
+        const hy = e.j[24] !== undefined ? lj(e, 24, a) : (e.rcHookY ?? tipY - 2);
+        rcRope.mesh.visible = rcSt >= 2;
+        if (rcRope.mesh.visible) {
+          va.set(tipX, tipY, tipZ);
+          vb.set(tipX, Math.min(tipY - 0.5, hy), tipZ);
+          rcRope.set(va, vb);
+        }
+        const rk = e.rcPart || '';
+        if (rk !== rcCargoKey) {
+          rcCargoKey = rk;
+          while (rcCargo.children.length) rcCargo.remove(rcCargo.children[0]);
+          if (rk) { const o = partObject(rk as PartKind, e.rcLen || 0); o.traverse(mark); rcCargo.add(o); }
+        }
+        rcCargo.visible = rcSt >= 2 && !!rk;
+        if (rcCargo.visible) {
+          rcCargo.position.set(tipX, Math.min(tipY - 1.5, hy) - (PART[rk as PartKind]?.h ?? 1), tipZ);
+          rcCargo.rotation.y = az;
+        }
+      } else {
+        rcRope.mesh.visible = false;
+        rcCargo.visible = false;
+      }
     },
   };
 }

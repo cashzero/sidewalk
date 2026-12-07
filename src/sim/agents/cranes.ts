@@ -8,7 +8,7 @@ import { liftRefusal, partById, partLiftEnds, runOp, towerCrane, type ClimbRec, 
 import { angleDiff, approach, clamp, wrapAngle } from '../../core/math.ts';
 import { MATERIALS, type Material, WIND_CRANE_LIMIT, TS } from '../config.ts';
 import { BED, CRANE_HOOK, STAGE_SLOTS, UNIT_GEOM, bedUnit, craneLoadDrop, padUnit, stageUnit, topOfLastStack } from '../cargo.ts';
-import { skylineProfile, structTop } from '../skyline.ts';
+import { craneJibTop, skylineProfile, structTop } from '../skyline.ts';
 import { liftLandingsOpen } from '../landing.ts';
 
 /** Longest telescopic boom extension (m). */
@@ -130,6 +130,15 @@ export class TowerCrane extends Entity {
   /** Internal climbing (P3): slab level of the base climbing frame, and installed climbing frames / beams. */
   climbLv = 0;
   climbs: ClimbRec[] = [];
+  /** Dismantled and off-site (P4). */
+  dismantled = false;
+  /** Roof derrick on the host roof slab (P4 internal-climbing dismantling): 0 none, 1 base, 2 full boom; pose & load. */
+  rcSt = 0;
+  rcSlew = 0;
+  rcBoom = 0.65;
+  rcHookY = 0;
+  rcPart: PartKind | '' = '';
+  rcLen = 0;
   /** Erection state (ASM bits): what of the crane stands; 0 before erection begins, ASM_ALL when it works. */
   asm: number = ASM_ALL;
   /** Foundation build stage (0 none, 1 dug, 2 PC, 3 rebar + anchors, 4 poured, 5 cured) and progress within the stage (0..1). */
@@ -149,18 +158,20 @@ export class TowerCrane extends Entity {
     this.kind = 'towerCrane'; this.name = '塔式起重機 TC-1';
     this.x = TOWER_CRANE.x; this.z = TOWER_CRANE.z; this.rented = true;
     this.halfL = 3; this.halfW = 3;
-    this.j = [this.slew, this.trolley, this.hookY, 0, 0, 0, 0, 0, 0, this.slewY, this.sections, 0, this.insR, this.insD, 0, 0, 0, this.asm, this.baseY, 0, this.foundSt, this.foundP];
+    this.j = [this.slew, this.trolley, this.hookY, 0, 0, 0, 0, 0, 0, this.slewY, this.sections, 0, this.insR, this.insD, 0, 0, 0, this.asm, this.baseY, 0, this.foundSt, this.foundP, 0, 0.65, 0, 0];
   }
   /** Saves from before the crane could grow: a free-standing crane at its old full height. */
   restoreLegacy() {
     this.ctype = 'free'; this.baseY = TC.base; this.sections = 20; this.slewY = slewHeight(20); this.asm = ASM_ALL;
     this.foundSt = 5; this.foundP = 1; this.foundCureEnd = 0;
-    this.ties = []; this.climbLv = 0; this.climbs = []; this.parts = []; this.op = null; this.jackDir = 0; this.cyl = 0; this.insK = 0; this.loadPart = ''; this.slingPart = '';
+    this.ties = []; this.climbLv = 0; this.climbs = []; this.dismantled = false;
+    this.rcSt = 0; this.rcSlew = 0; this.rcBoom = 0.65; this.rcHookY = 0; this.rcPart = ''; this.rcLen = 0;
+    this.parts = []; this.op = null; this.jackDir = 0; this.cyl = 0; this.insK = 0; this.loadPart = ''; this.slingPart = '';
     delete (this as { height?: number }).height;     // old saves stored a fixed overall height
     this.syncJ(); this.snapshot();
   }
   /** Erected and working (not being erected or taken down past its working state). */
-  operational() { return (this.asm & ASM_ALL) === ASM_ALL && !this.removed; }
+  operational() { return (this.asm & ASM_ALL) === ASM_ALL && !this.removed && !this.dismantled; }
   reach(p: { x: number; z: number }, rMin: number = TC.trolleyMin) { const d = Math.hypot(p.x - this.x, p.z - this.z); return d >= rMin && d <= this.jib - 1; }
   override available(w: World) { return this.operational() && this.taskId === 0 && w.isWorkTime() && w.weather.wind < WIND_CRANE_LIMIT; }
   canTake(w: World, t: Task) {
@@ -269,6 +280,7 @@ export class TowerCrane extends Entity {
     this.j[15] = this.pull; this.j[16] = this.pullYaw; this.j[17] = this.asm; this.j[18] = this.baseY;
     this.j[19] = this.loadPart ? this.loadLen : this.slingLen;
     this.j[20] = this.foundSt; this.j[21] = this.foundP;
+    this.j[22] = this.rcSlew; this.j[23] = this.rcBoom; this.j[24] = this.rcHookY; this.j[25] = this.rcSt;
   }
   private clearSling() { this.slingT = 0; this.slingMat = ''; this.slingUnits = 0; this.slingPart = ''; this.slingLen = 0; }
   runLift(w: World, t: Task, dt: number) {
@@ -515,9 +527,13 @@ export class MobileCrane extends Vehicle {
     const c = this.pivot3();
     if (r < 2) return -Infinity;
     const prof = skylineProfile(w, c.x, c.z, heading, 1.5, r, 0.5);
+    const sx = Math.sin(heading), sz = Math.cos(heading);
     let need = -Infinity;
     for (let k = 0; k < prof.length; k++) {
-      const s = 1.5 + k * 0.5, rise = prof[k] + 1.0 - c.y;
+      const s = 1.5 + k * 0.5;
+      const jt = craneJibTop(w, c.x + sx * s, c.z + sz * s);
+      const h = Math.max(prof[k], jt);
+      const rise = h + (jt > prof[k] ? 1.5 : 1.0) - c.y;
       if (rise > 0) need = Math.max(need, c.y + (rise * r) / s);
     }
     return need;
@@ -535,7 +551,7 @@ export class MobileCrane extends Vehicle {
     const tS = angleDiff(this.yaw, Math.atan2(dx, dz));
     const r = Math.max(3.5, Math.hypot(dx, dz));
     let tipH = Math.max(ty + 3.8, c.y + 6) - c.y;
-    const eS = angleDiff(this.slew, tS);
+    let eS = angleDiff(this.slew, tS);
     let holdSlew = false;
     let holdHook = false;
     let minHy = -Infinity;
@@ -546,28 +562,43 @@ export class MobileCrane extends Vehicle {
       let arcHook = structTop(w, h0.x, h0.z);
       if (Math.abs(eS) > 0.02) {
         const r0 = Math.cos(this.luff) * this.boom;
-        let arc = -Infinity;
-        const steps = Math.max(8, Math.ceil(Math.abs(eS) * Math.max(r0, r) / 1.5));
-        for (let k = 1; k <= steps; k++) {
-          const f = k / (steps + 1);
-          const ang = this.yaw + this.slew + eS * f, rk = r0 + (r - r0) * f;
-          if (k % Math.max(1, Math.floor(steps / 4)) === 0 || k === steps) arc = Math.max(arc, this.clearTip(w, ang, rk), this.clearTip(w, ang, r0));
-          // check both current radius r0 (boom retracts slower than slew) and interpolated radius rk
-          arcHook = Math.max(
-            arcHook,
-            structTop(w, c.x + Math.sin(ang) * rk, c.z + Math.cos(ang) * rk),
-            structTop(w, c.x + Math.sin(ang) * r0, c.z + Math.cos(ang) * r0),
-          );
+        const evalArc = (sweep: number, useR0: boolean) => {
+          let arc = -Infinity, hookMax = arcHook;
+          const steps = Math.max(8, Math.ceil(Math.abs(sweep) * Math.max(r0, r) / 1.5));
+          for (let k = 1; k <= steps; k++) {
+            const f = k / (steps + 1);
+            const ang = this.yaw + this.slew + sweep * f, rk = r0 + (r - r0) * f;
+            arc = Math.max(arc, this.clearTip(w, ang, rk), useR0 ? this.clearTip(w, ang, r0) : -Infinity);
+            // check both current radius r0 (boom retracts slower than slew) and interpolated radius rk
+            hookMax = Math.max(
+              hookMax,
+              structTop(w, c.x + Math.sin(ang) * rk, c.z + Math.cos(ang) * rk),
+              useR0 ? structTop(w, c.x + Math.sin(ang) * r0, c.z + Math.cos(ang) * r0) : -Infinity,
+            );
+          }
+          return { arc, hookMax };
+        };
+        let best = evalArc(eS, true);
+        // when a slew would cross a tall building or locked crane jib, slew the other way around open space
+        if (Math.abs(eS) > 0.8 && (best.arc > c.y + 14 || best.hookMax > c.y + 14)) {
+          const altSweep = eS - Math.sign(eS) * Math.PI * 2;
+          const curRk = evalArc(eS, false), altRk = evalArc(altSweep, false);
+          if (altRk.hookMax + 5 < curRk.hookMax || (altRk.hookMax <= curRk.hookMax + 5 && altRk.arc + 3 < curRk.arc)) {
+            eS = altSweep; best = evalArc(altSweep, true);
+          }
         }
-        tipH = Math.max(tipH, arc - c.y, arcHook > -1e6 ? arcHook + 3.0 - c.y : -Infinity);
-        holdSlew = this.tipY() < arc - 0.3;
+        arcHook = best.hookMax;
+        tipH = Math.max(tipH, best.arc - c.y, arcHook > -1e6 ? arcHook + 3.0 - c.y : -Infinity);
+        holdSlew = this.tipY() < best.arc - 0.05;
         if (arcHook > -1e6 && this.hookY < arcHook + 1.2) holdHook = true;
       }
       const overTarget = Math.abs(eS) <= 0.02 && Math.hypot(h0.x - tx, h0.z - tz) < 0.5;
       if (arcHook > -1e6) minHy = arcHook + (overTarget ? 0.2 : Math.abs(eS) > 0.02 ? 1.5 : 1.0);
     }
-    const len = clamp(Math.hypot(r, tipH) + 0.5, 11, MC_BOOM_MAX);
-    const tL = Math.acos(clamp(r / len, 0.05, 0.99));
+    const r0 = Math.cos(this.luff) * this.boom;
+    const rEff = holdSlew ? Math.min(r0, r) : r;
+    const len = clamp(Math.hypot(rEff, tipH) + 0.5, 11, MC_BOOM_MAX);
+    const tL = Math.acos(clamp(rEff / len, 0.05, 0.99));
     // waiting to clear: hold the slew unless the boom (and hook) has already reached its limit
     const canWaitBoom = this.boom < MC_BOOM_MAX - 0.2 || Math.abs(this.luff - tL) > 0.02;
     const canWaitHook = holdHook && this.hookY < this.tipY() - 1.7;
@@ -629,7 +660,7 @@ export class MobileCrane extends Vehicle {
           // clear of the structure that keeps growing next to it
           this.idleFor += dt;
           const h = this.hookWorld(), c = this.pivot3();
-          if (this.idleFor > 20) this.driveBoom(dt, c.x + Math.sin(this.yaw) * 9, this.y + 3, c.z + Math.cos(this.yaw) * 9, w);
+          if (this.idleFor > (this.erectFor ? 0.5 : 20)) this.driveBoom(dt, c.x + Math.sin(this.yaw) * 9, this.y + 3, c.z + Math.cos(this.yaw) * 9, w);
           else this.driveBoom(dt, h.x, Math.max(this.hookY, 6), h.z, w);
           this.wait = '';
         }

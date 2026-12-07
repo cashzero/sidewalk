@@ -9,6 +9,8 @@ import type { MobileCrane, TowerCrane } from './agents/cranes.ts';
 import type { Building, WP } from './building.ts';
 import { Worker } from './agents/worker.ts';
 import { Flatbed } from './agents/trucks.ts';
+import type { Hoist } from './agents/hoist.ts';
+import { HOIST, hoistSectionsFor } from './hoistGeometry.ts';
 import { BED } from './cargo.ts';
 import { bRect, zoneById } from './layout.ts';
 import { CRANE_FEE, CURE_RAFT, LOT, LUNCH_START_MIN, WORK_END_MIN, WIND_JACK_LIMIT, type Trade } from './config.ts';
@@ -41,9 +43,10 @@ export interface TieRec { lv: number; st: number }
 export interface ClimbRec { lv: number; st: number }
 export { TIE, TIE_DONE, CLIMB_BIT, CLIMB_DONE };
 
-export type OpKind = 'jack' | 'tie' | 'erect' | 'climb' | 'lower' | 'untie' | 'dismantle';
+export type OpKind = 'jack' | 'tie' | 'erect' | 'climb' | 'lower' | 'untie' | 'dismantle' | 'hoist';
 export const OP_LABEL: Record<OpKind, string> = {
-  jack: '頂升加節', tie: '安裝附著', erect: '塔吊組立', climb: '塔吊爬升', lower: '降節', untie: '拆除附著', dismantle: '塔吊拆除',
+  jack: '頂升加節', tie: '安裝附著', erect: '塔吊組立', climb: '塔吊爬升',
+  lower: '降節拆除', untie: '拆除附著', dismantle: '塔吊拆除', hoist: '施工電梯加節',
 };
 /** One step of an operation (plain JSON; steps keep their own progress fields). */
 export type OpStep = { k: string } & Record<string, any>;
@@ -210,7 +213,12 @@ export function partLiftEnds(w: World, t: Task): { from: P3 & { yaw: number }; t
     if (!f || !f.active || !p) return null;
     from = bedPose(f, p.k, p.bed);
   } else from = { x: t.d.from.x, y: t.d.from.y, z: t.d.from.z, yaw: t.d.from.yaw ?? 0 };
-  const to = { x: t.d.to.x, y: t.d.to.y, z: t.d.to.z, yaw: t.d.to.yaw ?? 0 };
+  let to: P3 & { yaw: number };
+  if (t.d.to.type === 'truck') {
+    const f = w.ent(t.d.to.id) as Flatbed | undefined;
+    if (!f || !f.active) return null;
+    to = bedPose(f, k, (t.d.bed as number | undefined) ?? p?.bed ?? 0);
+  } else to = { x: t.d.to.x, y: t.d.to.y, z: t.d.to.z, yaw: t.d.to.yaw ?? 0 };
   return { from, to, drop: partDrop(k) };
 }
 
@@ -258,7 +266,7 @@ function deliverParts(w: World, tc: TowerCrane) {
 function planPartUnloads(w: World, tc: TowerCrane) {
   const byMobile = !tc.operational();
   for (const e of w.list) {
-    if (!(e instanceof Flatbed) || !e.parts.length || e.phase !== 'unloading' || e.gate < 1 || e.strapRelease < 1) continue;
+    if (!(e instanceof Flatbed) || e.pickup || !e.parts.length || e.phase !== 'unloading' || e.gate < 1 || e.strapRelease < 1) continue;
     if (w.tasks.list().some((t) => t.type === 'lift' && t.d.from?.type === 'truck' && t.d.from.id === e.id)) continue;
     const on = e.parts.map((b) => partById(tc, b.id)).filter((p): p is PartRec => !!p && p.st === 'truck');
     if (!on.length) { e.parts = []; continue; }
@@ -291,13 +299,35 @@ export function partPicked(w: World, t: Task) {
     const rec = tc.climbs.find((c) => c.lv === t.d.rmLv);
     if (rec) rec.st &= ~(t.d.rmBit as number);
   }
+  // removing a tie rod / collar half (P4 untie): detach its TIE bit as the hook takes the weight
+  if (t.d.rmTieBit && t.d.rmTieLv !== undefined) {
+    const rec = tc.ties.find((x) => x.lv === t.d.rmTieLv);
+    if (rec) rec.st &= ~(t.d.rmTieBit as number);
+  }
+  // dismantling a standing crane part by mobile crane (P4): clear its ASM bit / decrement mast section right on pick
+  if (t.d.rmAsm) tc.asm &= ~(t.d.rmAsm as number);
+  if (t.d.rmSec) {
+    tc.sections = Math.max(0, (t.d.rmSec as number) - 1);
+    tc.slewY = tc.sections > 0 ? slewHeight(tc.sections, tc.baseY) : tc.baseY;
+  }
+  if (t.d.clearIns) tc.insK = 0;
 }
-/** A part set down (lift released it): on the pad, unless an operation takes it over. */
+/** A part set down (lift released it): on the pad, loaded onto an outbound truck, or installed. */
 export function partDropped(w: World, t: Task) {
   const tc = towerCrane(w); if (!tc) return;
   const p = partById(tc, t.d.part); if (!p) return;
-  // dismantled climbing gear returned to the crane pad stays there for reuse on the next climb (P3 §5.4)
+  // outbound haul-out truck (P4): part sits visibly on the flatbed bed and leaves the site with it
+  if (t.d.to?.type === 'truck') {
+    const f = w.ent(t.d.to.id) as Flatbed | undefined;
+    const bed = (t.d.bed as number | undefined) ?? 0;
+    const len = p.k === 'jib' || p.k === 'cjib' ? PART[p.k].len : p.len;
+    if (f && !f.removed) f.parts.push({ id: p.id, k: p.k, bed, len });
+    tc.parts = tc.parts.filter((q) => q !== p);
+    return;
+  }
+  // dismantled gear returned to the crane pad stays there for reuse or flatbed haul-out
   if (t.d.toPad) {
+    if (p.k === 'jib' || p.k === 'cjib') p.len = 0; // folded to transport length on the pad
     p.st = 'pad'; p.op = 0; p.x = t.d.to.x; p.y = t.d.to.y; p.z = t.d.to.z; p.yaw = t.d.to.yaw ?? 0;
     return;
   }
@@ -545,6 +575,171 @@ function startClimb(w: World, tc: TowerCrane, host: Building, nextLv: number, to
   return op;
 }
 
+// ------------------------------------------------------------------ P4: dismantling & hoist mast extension builders
+const CRANE_NEEDED_WPS = new Set(['slabStrip', 'colStrip', 'raftStrip', 'facade', 'roof', 'scaffold', 'scaffoldDown']);
+/**
+ * Departure trigger (P4, docs/TOWER_CRANE.md §10): true once every building's structure, facade, roof and exterior
+ * scaffold dismantling are complete and no external lifts or waiting scaffold bundles remain — remaining interior
+ * MEP / fit-out / patching / opening closures are handled via the hoist / stairs.
+ */
+export function craneReadyToLeave(w: World): boolean {
+  if (w.site.v <= 0) return false;
+  const tc = towerCrane(w);
+  if (!tc || tc.dismantled) return false;
+  for (const b of w.buildings) {
+    if (b.structureTop() < b.top) return false;
+    for (const id of b.wps) {
+      const wp = w.wps[id];
+      if (CRANE_NEEDED_WPS.has(wp.kind) && wp.state !== 'done') return false;
+    }
+  }
+  if (w.logistics.scafBundles.some((sb) => sb.state !== 'ground')) return false;
+  if (w.tasks.list().some((t) => t.type === 'lift' && !t.d.op && (t.d.mat === 'facade' || t.d.bundleId))) return false;
+  return true;
+}
+
+/** Reverse jacking (P4, §5.5): unbolt and roll out sections one by one, lowering the top continuously, and crane each section to the pad. */
+function startLower(w: World, tc: TowerCrane, targetSec: number) {
+  const rem = Math.max(1, tc.sections - targetSec);
+  const steps: OpStep[] = [{ k: 'crew' }];
+  for (let i = 0; i < rem; i++) {
+    steps.push(
+      { k: 'chk' }, { k: 'hold' }, { k: 'up' }, { k: 'balance' },
+      { k: 'bolt', set: 'up', undo: 1 }, { k: 'raiseDown' }, { k: 'bolt', set: 'down', undo: 1 },
+      { k: 'eject' }, { k: 'lowerTop' }, { k: 'bolt', set: 'up' },
+      { k: 'lowerHoist' }, { k: 'dropSec' },
+    );
+    if ((i + 1) % 6 === 0 || i === rem - 1) steps.push({ k: 'haulPad', kind: 'mast' });
+  }
+  steps.push({ k: 'down' }, { k: 'unhold' }, { k: 'leave' }, { k: 'end' });
+  const op = newOp(tc, w, 'lower', steps, { n: rem });
+  w.inv.pay(w.gm, CRANE_FEE.jackSection * rem, 'crane', `塔吊降節 ${rem} 節`);
+  w.log(`塔吊安排反向頂升降節：${tc.sections} → ${targetSec} 節`, 'order', { e: tc.id });
+  return op;
+}
+
+/** Remove one tie (P4, §5.5): unbolt and hoist rods + collar halves down to the crane pad before lowering past it. */
+function startUntie(w: World, tc: TowerCrane, host: Building, lv: number) {
+  const steps: OpStep[] = [
+    { k: 'crew' }, { k: 'chk' }, { k: 'hold' }, { k: 'tieUp' }, { k: 'untieBolt' },
+    { k: 'removeTie', part: 'rod2' }, { k: 'removeTie', part: 'rod1' }, { k: 'removeTie', part: 'rod0' },
+    { k: 'removeTie', part: 'collarB' }, { k: 'removeTie', part: 'collarA' },
+    { k: 'clearTieRec', lv }, { k: 'haulPad', kind: 'tie' },
+    { k: 'down' }, { k: 'unhold' }, { k: 'leave' }, { k: 'end' },
+  ];
+  const op = newOp(tc, w, 'untie', steps, { lv, b: host.id });
+  w.inv.pay(w.gm, CRANE_FEE.untie, 'crane', `拆除塔吊附著（${w.construction.levelName(host, lv)}）`);
+  w.log(`塔吊開始拆除附著：${host.def.name} ${w.construction.levelName(host, lv)}樓板邊梁`, 'order', { e: tc.id, b: host.id });
+  return op;
+}
+
+/**
+ * External / free-standing crane dismantling once lowered to 4 sections (P4, §5.5):
+ * mobile crane arrives at mcCrane → reverse piece-by-piece unbolting & lowering to pad (hook → ballast → jib →
+ * counter-jib → slew → cage → mast → base) → flatbeds haul all parts off site → mobile crane packs up & leaves →
+ * foundation concrete block broken out and ground restored → craneOut WP completes (unlocking facade patching).
+ */
+function startDismantle(w: World, tc: TowerCrane, host?: Building) {
+  const steps: OpStep[] = [
+    { k: 'mcIn' }, { k: 'crew' }, { k: 'chk' }, { k: 'hold' },
+    { k: 'slewTo', dir: 'jib' },
+    { k: 'dismantleUnbolt', at: 'hook' }, { k: 'dismantlePart', part: 'hook', bit: ASM.hook },
+    { k: 'slewTo', dir: 'cjib' },
+    { k: 'dismantleUnbolt', at: 'top' }, { k: 'dismantlePart', part: 'ballast', ix: 3 },
+    { k: 'dismantlePart', part: 'ballast', ix: 2 },
+    { k: 'dismantlePart', part: 'ballast', ix: 1, bit: ASM.ball },
+    { k: 'slewTo', dir: 'jib' },
+    { k: 'dismantleUnbolt', at: 'top' },
+    { k: 'dismantlePart', part: 'jib', ix: 2, bit: ASM.jib3, len: 15.6 },
+    { k: 'dismantlePart', part: 'jib', ix: 1, bit: ASM.jib2, len: 20.8 },
+    { k: 'dismantlePart', part: 'jib', ix: 0, bit: ASM.jib1, len: 17.0 },
+    { k: 'slewTo', dir: 'cjib' },
+    { k: 'dismantlePart', part: 'ballast', ix: 0, bit: ASM.ball1 },
+    { k: 'dismantlePart', part: 'cjib', bit: ASM.cjib, len: 14.8 },
+    { k: 'haulPad', kind: 'all' },
+    { k: 'chk' },
+    { k: 'dismantleUnbolt', at: 'slew' }, { k: 'dismantlePart', part: 'slew', bit: ASM.slew },
+    { k: 'dismantleUnbolt', at: 'cage' }, { k: 'dismantlePart', part: 'cage', bit: ASM.cage },
+  ];
+  for (let sec = tc.sections; sec >= 2; sec--) {
+    steps.push({ k: 'dismantleUnbolt', at: 'mast', sec }, { k: 'dismantlePart', part: 'mast', sec });
+  }
+  steps.push(
+    { k: 'dismantleUnbolt', at: 'base' }, { k: 'dismantlePart', part: 'base', sec: 1, bit: ASM.base },
+    { k: 'haulPad', kind: 'all' },
+    { k: 'down' }, { k: 'mcOut' }, { k: 'leave' },
+    { k: 'fBreak' }, { k: 'end' },
+  );
+  const op = newOp(tc, w, 'dismantle', steps, { b: host?.id ?? '', mc: 0 });
+  w.inv.pay(w.gm, CRANE_FEE.dismantle, 'crane', '塔吊拆除工程');
+  w.log('開始拆除塔吊 TC-1（移動式吊車進場反序拆解並清運離場）', 'order', { e: tc.id });
+  return op;
+}
+
+/**
+ * Internal-climbing crane dismantling (P4, §5.5):
+ * truck in & hoist roof derrick (rcBase + rcBoom) onto host roof → derrick strips tower crane piece-by-piece to ground →
+ * crew disassembles roof derrick into man-portable pieces (rcPiece) carried down via the construction hoist →
+ * flatbeds haul out remaining parts → craneOut completes (unlocking upper slab opening closures).
+ */
+function startClimbDismantle(w: World, tc: TowerCrane, host: Building) {
+  const steps: OpStep[] = [
+    { k: 'order', parts: ['rcBase', 'rcBoom'], lead: 15 },
+    { k: 'crew' }, { k: 'chk' }, { k: 'hold' },
+    { k: 'climbCrew', lv: host.top },
+    { k: 'liftRoofCrane', part: 'rcBase' }, { k: 'installRoofCrane', st: 1 },
+    { k: 'liftRoofCrane', part: 'rcBoom' }, { k: 'installRoofCrane', st: 2 },
+    // roof derrick strips the tower crane piece-by-piece and lowers each part clear of the north facade to the ground
+    { k: 'rcStrip', part: 'hook', bit: ASM.hook },
+    { k: 'rcStrip', part: 'ballast', bit: ASM.ball },
+    { k: 'rcStrip', part: 'jib', bit: ASM.jib3 },
+    { k: 'rcStrip', part: 'jib', bit: ASM.jib2 },
+    { k: 'rcStrip', part: 'jib', bit: ASM.jib1 },
+    { k: 'rcStrip', part: 'ballast', bit: ASM.ball1 },
+    { k: 'rcStrip', part: 'cjib', bit: ASM.cjib },
+    { k: 'rcStrip', part: 'slew', bit: ASM.slew | ASM.cage },
+  ];
+  for (let sec = tc.sections; sec >= 1; sec--) {
+    steps.push({ k: 'rcStrip', part: 'mast', sec, bit: sec === 1 ? ASM.base : 0 });
+  }
+  const remClimbs = [...tc.climbs].sort((a, b) => b.lv - a.lv);
+  for (const c of remClimbs) {
+    steps.push({ k: 'rcStrip', part: 'climb', clv: c.lv }, { k: 'rcStrip', part: 'cbeam', clv: c.lv });
+  }
+  // disassemble roof derrick into 3 man-portable pieces and ride the construction hoist down to ground
+  steps.push(
+    { k: 'rcDisassemble', st: 1 },
+    { k: 'rcCarryDown', ix: 1, tot: 3 },
+    { k: 'rcDisassemble', st: 0 },
+    { k: 'rcCarryDown', ix: 2, tot: 3 },
+    { k: 'rcCarryDown', ix: 3, tot: 3 },
+    { k: 'mcIn' }, { k: 'haulPad', kind: 'all' }, { k: 'mcOut' },
+    { k: 'down' }, { k: 'leave' }, { k: 'end' },
+  );
+  const op = newOp(tc, w, 'dismantle', steps, { b: host.id, lv: host.top, mc: 0 });
+  w.inv.pay(w.gm, CRANE_FEE.dismantle, 'crane', '內爬塔吊屋面吊拆除工程');
+  w.log(`開始拆除內爬塔吊 TC-1：於 ${host.def.name} 屋頂組裝屋面吊逐件拆解`, 'order', { e: tc.id, b: host.id });
+  return op;
+}
+
+/** Hoist mast extension (P4, docs/ANIMATION.md): truck in `hmast` sections, hoist each onto the hoist mast top and bolt. */
+function startHoistJack(w: World, tc: TowerCrane, hoist: Hoist, add: number) {
+  const host = w.bmap[hoist.b];
+  const steps: OpStep[] = [
+    { k: 'order', parts: Array(add).fill('hmast'), lead: 10 },
+    { k: 'crew' }, { k: 'chk' }, { k: 'hold' },
+    { k: 'hoistCrew', b: hoist.b, lv: Math.max(0, host.structureTop()) },
+  ];
+  for (let i = 0; i < add; i++) {
+    steps.push({ k: 'liftHmast', b: hoist.b, ix: i + 1 }, { k: 'boltHmast', b: hoist.b });
+  }
+  steps.push({ k: 'down' }, { k: 'unhold' }, { k: 'leave' }, { k: 'end' });
+  const op = newOp(tc, w, 'hoist', steps, { n: add, b: hoist.b });
+  w.inv.pay(w.gm, 1200 * add, 'crane', `施工電梯加節 ${add} 節`);
+  w.log(`施工電梯 ${hoist.b} 安排吊裝標準節加高（+${add} 節，目標 ${hoist.mastSections + add} 節）`, 'order', { e: hoist.id, b: hoist.b });
+  return op;
+}
+
 // ------------------------------------------------------------------ planner (2 Hz)
 export function craneWP(w: World, b: Building, kind: WP['kind'], lv: number): WP | undefined {
   for (const id of b.wps) { const wp = w.wps[id]; if (wp.kind === kind && wp.lv === lv) return wp; }
@@ -563,12 +758,30 @@ export function updateCraneWorks(w: World) {
   deliverParts(w, tc);
   planPartUnloads(w, tc);
   if (tc.op) return;
+  if (tc.dismantled) return;
   if (!tc.operational()) {
     if (w.site.crane.erect && (tc.foundSt >= 5 || w.workers().some((k) => !k.removed && !k.dismissed))) startErect(w, tc);
     return;
   }
   const c = w.site.crane;
   const host = c.host ? w.bmap[c.host] : undefined;
+  // P4 dismantling: once every structure, facade, roof & exterior scaffold is complete and no external lifts remain
+  if (craneReadyToLeave(w)) {
+    const outWp = host ? craneWP(w, host, 'craneOut', host.top) : undefined;
+    if (outWp && outWp.state === 'ready') { outWp.state = 'active'; outWp.t0 = w.gm; }
+    if (c.type === 'climb' && host) { startClimbDismantle(w, tc, host); return; }
+    const freeMaxSec = Math.floor((TC.freeMax - tc.baseY) / TC.section + 1e-6);
+    const topTie = tc.ties.filter((t) => t.st === TIE_DONE).sort((a, b) => b.lv - a.lv)[0];
+    if (topTie && host && tc.sections <= freeMaxSec) { startUntie(w, tc, host, topTie.lv); return; }
+    if (tc.sections > 4) {
+      const floorSec = topTie ? freeMaxSec : 4;
+      const target = Math.max(floorSec, tc.sections - 6);
+      startLower(w, tc, target);
+      return;
+    }
+    startDismantle(w, tc, host);
+    return;
+  }
   // ties first: as soon as the slab has set and its concrete is strong enough (the scaffold above waits for it)
   if (host && c.type === 'tied') {
     for (const lv of c.ties) {
@@ -586,12 +799,27 @@ export function updateCraneWorks(w: World) {
   if (c.type === 'climb') {
     const ct = climbTarget(w, tc);
     tc.block = ct.blocked;
-    if (host && ct.nextLv >= 0) startClimb(w, tc, host, ct.nextLv, ct.topLv);
-    return;
+    if (host && ct.nextLv >= 0) { startClimb(w, tc, host, ct.nextLv, ct.topLv); return; }
+  } else {
+    const j = jackTarget(w, tc);
+    tc.block = j.blocked;
+    if (j.n > tc.sections) { startJack(w, tc, j.n); return; }
   }
-  const j = jackTarget(w, tc);
-  tc.block = j.blocked;
-  if (j.n > tc.sections) startJack(w, tc, j.n);
+  // P4 hoist mast extension: hoist `hmast` sections one by one when a building's structure has outgrown its hoist mast
+  for (const e of w.list) {
+    if (e.kind !== 'hoist' || e.removed) continue;
+    const ho = e as Hoist;
+    const hb = w.bmap[ho.b];
+    if (!hb) continue;
+    const needSec = hoistSectionsFor(hb, Math.max(0, hb.structureTop()));
+    if (ho.mastSections > 0 && needSec > ho.mastSections) {
+      const topY = hb.levelY(0) + needSec * HOIST.sectionHeight;
+      if (tc.slewY >= topY + TC.hoistClear - 1.5) {
+        startHoistJack(w, tc, ho, needSec - ho.mastSections);
+        return;
+      }
+    }
+  }
 }
 
 // ------------------------------------------------------------------ operation engine
@@ -799,6 +1027,9 @@ function stepOp(w: World, tc: TowerCrane, op: CraneOp, s: OpStep, dt: number): {
     }
     case 'mcIn': return erectMcIn(w, op);
     case 'slewTo': {
+      // let the mobile crane finish parking its boom forward over its carrier before slewing the tower crane jib across
+      const mc = op.mc ? w.ent(op.mc) as MobileCrane | undefined : undefined;
+      if (mc && !mc.removed && mc.state === 'ready' && !mc.taskId && Math.abs(mc.slew) > 0.25) { op.wait = 'erect'; return R(false); }
       const target = erectSlew(tc, s.dir as 'jib' | 'cjib');
       const d = angleDiff(tc.slew, target);
       tc.slew = wrapAngle(tc.slew + Math.sign(d) * Math.min(Math.abs(d), 0.35 * dt));
@@ -893,6 +1124,73 @@ function stepOp(w: World, tc: TowerCrane, op: CraneOp, s: OpStep, dt: number): {
       tc.climbs = tc.climbs.filter((c) => c.lv !== lv);
       return R(true);
     }
+    // ---------------------------------------------------------------- P4: reverse jacking, untie, dismantling, roof derrick & hoist mast
+    case 'raiseDown': {
+      // slight hydraulic lift (0.6 m) to clear the top section's joint spigots before rolling it out
+      s.p = s.p ?? 0;
+      act(w, op, ROLE.B, 'pry'); act(w, op, ROLE.A, 'signal');
+      const goal = 0.6;
+      const d = Math.min(goal - s.p, JACK_V.cyl * dt);
+      s.p += d; tc.cyl += d; tc.slewY += d; tc.hookY += d;
+      op.wait = 'lower';
+      return R(s.p >= goal - 1e-9);
+    }
+    case 'eject': {
+      if (op.ph === 0) {
+        tc.sections = Math.max(1, tc.sections - 1);
+        tc.insK = partCode('mast'); tc.insR = 0; tc.insD = HUNG_BOTTOM;
+        op.ph = 1;
+      }
+      act(w, op, ROLE.A, 'pry');
+      tc.insR = approach(tc.insR, CAGE.introR, JACK_V.roll * dt);
+      op.wait = 'lower';
+      return R(Math.abs(tc.insR - CAGE.introR) < 1e-9);
+    }
+    case 'lowerTop': {
+      const target = slewHeight(tc.sections, tc.baseY);
+      act(w, op, ROLE.B, 'pry'); act(w, op, ROLE.A, 'signal');
+      const d = Math.min(tc.slewY - target, JACK_V.lower * dt);
+      tc.slewY -= d; tc.hookY -= d; tc.cyl = Math.max(0, tc.cyl - d);
+      op.wait = 'lower';
+      return R(tc.slewY - target < 1e-9);
+    }
+    case 'lowerHoist': {
+      act(w, op, ROLE.A, 'signal');
+      tc.insD = approach(tc.insD, HANDOVER_BOTTOM, JACK_V.hoist * dt);
+      op.wait = 'lower';
+      return R(Math.abs(tc.insD - HANDOVER_BOTTOM) < 1e-9);
+    }
+    case 'dropSec': return dropSectionStep(w, tc, op);
+    case 'untieBolt': {
+      const host = w.bmap[op.b], g = tieGeom(host, op.lv, tc.x, tc.z), r = bRect(host.def);
+      act(w, op, ROLE.A, 'drill');
+      order(w, op, ROLE.B, tieFloorSpot(host, g, r, g.plates[0]), 'drill');
+      op.wait = 'untie';
+      if (!arrived(w, op, ROLE.B)) return R(false);
+      s.tt = (s.tt ?? 0) + dt * w.workFactor();
+      if (s.tt < 16) return R(false);
+      const rec = tc.ties.find((t) => t.lv === op.lv);
+      if (rec) rec.st &= ~TIE.bolted;
+      return R(true);
+    }
+    case 'removeTie': return removeTiePartStep(w, tc, op, s);
+    case 'clearTieRec': {
+      const lv = s.lv as number;
+      tc.ties = tc.ties.filter((t) => t.lv !== lv);
+      return R(true);
+    }
+    case 'dismantleUnbolt': return dismantleUnboltStep(w, tc, op, s, dt);
+    case 'dismantlePart': return dismantlePartStep(w, tc, op, s);
+    case 'haulPad': return haulPadStep(w, tc, op, s);
+    case 'fBreak': return breakFoundStep(w, tc, op, s, dt);
+    case 'liftRoofCrane': return liftRoofCraneStep(w, tc, op, s);
+    case 'installRoofCrane': return installRoofCraneStep(w, tc, op, s);
+    case 'rcStrip': return rcStripStep(w, tc, op, s, dt);
+    case 'rcDisassemble': return rcDisassembleStep(w, tc, op, s, dt);
+    case 'rcCarryDown': return rcCarryDownStep(w, tc, op, s);
+    case 'hoistCrew': return hoistCrewStep(w, tc, op, s);
+    case 'liftHmast': return liftHmastStep(w, tc, op, s);
+    case 'boltHmast': return boltHmastStep(w, tc, op, s, dt);
     default:
       return R(true);
   }
@@ -1169,7 +1467,7 @@ function erectSlew(tc: TowerCrane, dir: 'jib' | 'cjib'): number {
   const z = zoneById.get('mcCrane')!.pose;
   const cx = z.x - Math.sin(z.yaw) * 2.2, cz = z.z - Math.cos(z.yaw) * 2.2;
   const th = Math.atan2(cx - tc.x, cz - tc.z);
-  return wrapAngle(dir === 'jib' ? th - 0.25 : th + Math.PI - 0.25);
+  return wrapAngle(dir === 'jib' ? th + 0.35 : th + Math.PI + 0.35);
 }
 /** Ground jib pinning step (§5.1.4 step 5): erectors walk to the jib stack on the pad and pin the sections together. */
 function pinJibStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep, dt: number): { done: boolean; drove: boolean } {
@@ -1385,6 +1683,380 @@ function removeClimbPart(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { do
   return R(!L);
 }
 
+// ------------------------------------------------------------------ P4: dismantling, roof derrick, haul-out & hoist mast helpers
+/** Tower crane takes the ejected section off the introduction trolley and lowers it onto the crane pad. */
+function dropSectionStep(w: World, tc: TowerCrane, op: CraneOp): { done: boolean; drove: boolean } {
+  op.wait = 'lower';
+  if (windRewind(w, tc, op)) return R(false);
+  if (op.ph === 0) {
+    const h = L2W(tc, 0, CAGE.introR);
+    const bottom = tc.slewY - HANDOVER_BOTTOM;
+    const p = newPart(tc, 'mast', op.id, 0, 0);
+    p.st = 'air'; p.x = h.x; p.y = bottom; p.z = h.z; p.yaw = wrapAngle(tc.jackDir);
+    const to = padPose(w, 'mast', p.slot);
+    const t = w.tasks.add(w, {
+      type: 'lift', prio: 30, kinds: ['towerCrane'], fixed: tc.id, x: h.x, z: h.z, zone: '', b: '',
+      label: `吊下標準節至堆置墊（第 ${op.done + 1}/${op.n} 節）`,
+      d: { op: op.id, part: p.id, pk: 'mast', toPad: 1, clearIns: 1, from: { type: 'point', x: h.x, y: bottom, z: h.z, yaw: p.yaw }, to: { type: 'point', ...to }, rig: ROLE.A, mat: '', units: 1 },
+    });
+    op.lift = t.id; op.ph = 1;
+  }
+  const L = opLift(w, op);
+  if (L && tc.taskId === L.id && tc.lift.phase === 'hoist') tc.insK = 0;
+  if (!L) { tc.insK = 0; op.done++; return R(true); }
+  return R(false);
+}
+
+/** Tower crane removes one tie rod or collar half and sets it onto the crane pad. */
+function removeTiePartStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: boolean; drove: boolean } {
+  op.wait = 'untie';
+  if (windRewind(w, tc, op)) return R(false);
+  const tg = tieTarget(w, tc, op, s.part);
+  if (op.ph === 0) {
+    const rec = tc.ties.find((t) => t.lv === op.lv);
+    if (!rec || !(rec.st & tg.bit)) return R(true);
+    const p = newPart(tc, tg.kind, op.id, tg.ix, tg.kind === 'rod' ? rodLen(w, tc, op.lv, tg.ix) : 0);
+    p.st = 'air'; p.x = tg.to.x; p.y = tg.to.y; p.z = tg.to.z; p.yaw = tg.to.yaw;
+    const to = padPose(w, p.k, p.slot);
+    const t = w.tasks.add(w, {
+      type: 'lift', prio: 30, kinds: ['towerCrane'], fixed: tc.id, x: tg.to.x, z: tg.to.z, zone: '', b: op.b,
+      label: `拆除附著件 ${PART[p.k].label}`,
+      d: { op: op.id, part: p.id, pk: p.k, toPad: 1, rmTieLv: op.lv, rmTieBit: tg.bit, from: { type: 'point', ...tg.to }, to: { type: 'point', ...to }, rig: ROLE.A, mat: '', units: 1 },
+    });
+    op.lift = t.id; op.ph = 1;
+  }
+  return R(!opLift(w, op));
+}
+
+/** Crew unbolts the next dismantling part before the mobile crane lifts it down. */
+function dismantleUnboltStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep, dt: number): { done: boolean; drove: boolean } {
+  op.wait = 'dismantle';
+  const at = s.at as string;
+  const fA: Station = { s: 'c', x: -0.65, y: 0, z: LADDER.topZ, ref: 'm', fx: 0, fz: 0 };
+  const fB: Station = { s: 'c', x: 0.65, y: 0, z: LADDER.topZ, ref: 'm', fx: 0, fz: 0 };
+  if (at === 'base') { order(w, op, ROLE.A, fA, 'idle'); order(w, op, ROLE.B, fB, 'idle'); }
+  else if (at === 'mast') {
+    const y = Math.max(0.8, (((s.sec as number) ?? 2) - 1) * TC.section - 1.2);
+    order(w, op, ROLE.A, ST.mast(y, 1, 0), 'idle'); order(w, op, ROLE.B, fB, 'idle');
+  } else if (at === 'cage') {
+    order(w, op, ROLE.A, ST.mast(Math.max(0.8, tc.sections * TC.section - 1.4), 1, 0), 'idle'); order(w, op, ROLE.B, fB, 'idle');
+  } else {
+    order(w, op, ROLE.A, ST.deckX(0.8), 'idle'); order(w, op, ROLE.B, ST.deckZ(0.4), 'idle');
+  }
+  order(w, op, ROLE.G, { s: 'wait' }, 'idle');
+  if (!arrived(w, op, ROLE.A) || !arrived(w, op, ROLE.B)) return R(false);
+  act(w, op, ROLE.A, 'drill'); act(w, op, ROLE.B, 'drill');
+  s.tt = (s.tt ?? 0) + dt * w.workFactor();
+  if (s.tt < 4) return R(false);
+  act(w, op, ROLE.A, 'idle'); act(w, op, ROLE.B, 'idle');
+  return R(true);
+}
+
+/** Mobile crane lifts one dismantled part from the standing crane down onto the crane pad. */
+function dismantlePartStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: boolean; drove: boolean } {
+  op.wait = 'dismantle';
+  if (windRewind(w, tc, op)) return R(false);
+  const mc = ensureErectMc(w, op);
+  if (!mc || mc.state !== 'ready' || mc.zoneId !== 'mcCrane') { op.wait = 'erectMc'; return R(false); }
+  if (op.ph === 0) {
+    const k = s.part as PartKind;
+    const from = erectTarget(tc, s);
+    const p = newPart(tc, k, op.id, (s.ix as number) ?? 0, (s.len as number) ?? 0);
+    p.st = 'air'; p.x = from.x; p.y = from.y; p.z = from.z; p.yaw = from.yaw;
+    const to = padPose(w, k, p.slot);
+    const t = w.tasks.add(w, {
+      type: 'lift', prio: 30, kinds: ['mobileCrane'], fixed: mc.id, x: from.x, z: from.z, zone: '', b: '',
+      label: `拆除吊下塔吊${PART[k].label}`,
+      d: {
+        op: op.id, part: p.id, pk: k, toPad: 1, rmAsm: (s.bit as number) ?? 0, rmSec: (s.sec as number) ?? 0,
+        from: { type: 'point', ...from }, to: { type: 'point', ...to }, rig: ROLE.A, mat: '', units: 1,
+      },
+    });
+    op.lift = t.id; op.ph = 1;
+  }
+  return R(!opLift(w, op));
+}
+
+/** Summon empty flatbed trucks to haul dismantled parts off the crane pad and out of the site (P4). */
+function haulPadStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: boolean; drove: boolean } {
+  op.wait = 'haul';
+  const kindFilter = (s.kind as string) ?? 'all';
+  const match = (p: PartRec) => p.st === 'pad' && (kindFilter === 'all' || (kindFilter === 'tie' ? (p.k === 'collar' || p.k === 'rod') : p.k === kindFilter));
+  const pending = tc.parts.filter(match);
+  const byMobile = !tc.operational();
+  const mc = byMobile ? ensureErectMc(w, op) : undefined;
+  const activeTruck = w.list.find((e) => e instanceof Flatbed && e.pickup && !e.pickupDone && !e.removed && e.phase !== 'leave') as Flatbed | undefined;
+  if (!pending.length) {
+    if (activeTruck) activeTruck.pickupDone = true;
+    return R(true);
+  }
+  if (!activeTruck) {
+    const ql = (k: string) => {
+      const l = w.locks.get('z:' + k, 1);
+      return l.holders.length + l.queue.length + w.list.filter((e) => e instanceof Flatbed && e.bay === k && e.phase === 'toSite').length;
+    };
+    const bay = byMobile ? 'unload2' : ql('unload') <= ql('unload2') ? 'unload' : 'unload2';
+    if (ql(bay) > 0) return R(false);
+    const f = new Flatbed();
+    f.pickup = true; f.pickupDone = false; f.units = 0; f.order = -1; f.parts = []; f.bay = bay;
+    f.name = '塔吊零件清運車';
+    w.add(f); f.spawnAt(w, 'WN');
+    w.inv.pay(w.gm, CRANE_FEE.truck, 'crane', '塔吊零件清運');
+    s.loaded = 0; s.grp = '';
+    return R(false);
+  }
+  if (activeTruck.phase !== 'unloading' || activeTruck.gate < 1) return R(false);
+  if (opLift(w, op)) return R(false);
+  if (byMobile && (!mc || mc.state !== 'ready' || mc.zoneId !== 'mcCrane')) { op.wait = 'erectMc'; return R(false); }
+  // load one compatible batch onto this flatbed (up to BED_CAP[k] or 2 mixed small parts), then release it to depart
+  const g0 = (s.grp as string) || GROUP(pending[0].k);
+  const same = pending.filter((p) => GROUP(p.k) === g0);
+  const loaded = (s.loaded as number) ?? 0;
+  const cap = same.length ? (isUpright(same[0].k) ? 3 : BED_CAP[same[0].k] ?? 1) : 0;
+  if (!same.length || loaded >= cap) {
+    activeTruck.pickupDone = true;
+    s.loaded = 0; s.grp = '';
+    return R(false);
+  }
+  const p = same.reduce((a, b) => (b.y > a.y ? b : a), same[0]);
+  p.op = op.id; p.bed = loaded;
+  s.grp = g0; s.loaded = loaded + 1;
+  const rs = rigSpot(w, tc, p);
+  order(w, op, ROLE.G, { s: 'g', x: rs.x, z: rs.z, yaw: rs.yaw }, 'idle');
+  const t = w.tasks.add(w, {
+    type: 'lift', prio: 30, kinds: byMobile ? ['mobileCrane'] : ['towerCrane'], fixed: byMobile ? mc!.id : tc.id,
+    x: p.x, z: p.z, zone: '', b: '', label: `裝車清運 ${PART[p.k].label}`,
+    d: {
+      op: op.id, part: p.id, pk: p.k, bed: p.bed,
+      from: { type: 'point', x: p.x, y: p.y, z: p.z, yaw: p.yaw },
+      to: { type: 'truck', id: activeTruck.id }, rig: ROLE.G, mat: '', units: 1,
+    },
+  });
+  op.lift = t.id;
+  return R(false);
+}
+
+/** Break out and clear the tower crane concrete foundation block after external/free-standing dismantling (P4). */
+function breakFoundStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep, dt: number): { done: boolean; drove: boolean } {
+  if (tc.foundSt <= 0) return R(true);
+  const spots = foundSpots(tc);
+  if (op.ph === 0) {
+    tc.foundSt = 6; tc.foundP = 1; s.p = 0; s.tasks = [];
+    for (const sp of spots) {
+      const t = w.tasks.add(w, {
+        type: 'crane', prio: 14, kinds: ['worker'], trade: 'laborer', x: sp.x, z: sp.z, zone: '', b: '', label: '塔吊基礎打除清運',
+        d: { op: op.id, found: 1, go: { s: 'g', x: sp.x, z: sp.z, yaw: sp.yaw }, act: 'chip', at: 0 },
+      });
+      s.tasks.push(t.id);
+    }
+    op.ph = 1;
+  }
+  let working = 0;
+  const ids = (s.tasks as number[]) ?? [];
+  for (let k = 0; k < ids.length; k++) {
+    let t = w.tasks.get(ids[k]);
+    if (!t) {
+      const sp = spots[k];
+      t = w.tasks.add(w, {
+        type: 'crane', prio: 14, kinds: ['worker'], trade: 'laborer', x: sp.x, z: sp.z, zone: '', b: '', label: '塔吊基礎打除清運',
+        d: { op: op.id, found: 1, go: { s: 'g', x: sp.x, z: sp.z, yaw: sp.yaw }, act: 'chip', at: 0 },
+      });
+      ids[k] = t.id;
+    }
+    if ((t.state === 'assigned' || t.state === 'executing') && t.d.at === 1) working++;
+  }
+  if (working > 0 && w.isWorkTime()) {
+    s.p = Math.min(1, (s.p ?? 0) + (working * dt * w.workFactor()) / 60);
+    tc.foundP = Math.max(0.05, 1 - s.p);
+    op.wait = 'dismantle';
+  } else op.wait = w.isWorkTime() ? 'noCrew' : 'break';
+  if ((s.p ?? 0) < 1) return R(false);
+  for (const id of ids) {
+    const t = w.tasks.get(id);
+    if (t) { const wk = t.agent ? w.ent(t.agent) as Worker | undefined : undefined; w.tasks.complete(w, t); wk?.finishTask(w); }
+  }
+  tc.foundSt = 0; tc.foundP = 0;
+  setFoundPit(w, tc, 0, SURF.dirt);
+  return R(true);
+}
+
+/** Roof derrick base centre on the host building's roof slab (4.2 m west of the climbing opening). */
+export function roofDerrickPos(host: Building, tc: TowerCrane): P3 {
+  return { x: tc.x - 4.2, y: host.levelY(host.top), z: tc.z };
+}
+function liftRoofCraneStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: boolean; drove: boolean } {
+  op.wait = 'dismantle';
+  if (windRewind(w, tc, op)) return R(false);
+  if (op.ph === 0) {
+    const k = s.part as PartKind;
+    const p = tc.parts.find((q) => q.op === op.id && q.k === k && q.st === 'pad');
+    if (!p) return R(true);
+    const host = w.bmap[op.b], rc = roofDerrickPos(host, tc);
+    const to = { x: rc.x, y: rc.y + (k === 'rcBoom' ? 1.1 : 0.01), z: rc.z, yaw: Math.PI / 2 };
+    const t = w.tasks.add(w, {
+      type: 'lift', prio: 30, kinds: ['towerCrane'], fixed: tc.id, x: p.x, z: p.z, zone: '', b: op.b,
+      label: `吊上屋面吊${PART[k].label}`,
+      d: { op: op.id, part: p.id, pk: k, from: { type: 'point', x: p.x, y: p.y, z: p.z, yaw: p.yaw }, to: { type: 'point', ...to }, hold: 1, rig: ROLE.G, mat: '', units: 1 },
+    });
+    op.lift = t.id; op.ph = 1;
+    const rs = rigSpot(w, tc, p);
+    order(w, op, ROLE.G, { s: 'g', x: rs.x, z: rs.z, yaw: rs.yaw }, 'idle');
+  }
+  const L = opLift(w, op);
+  return R(!!L && tc.taskId === L.id && tc.lift.phase === 'held');
+}
+function installRoofCraneStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: boolean; drove: boolean } {
+  op.wait = 'dismantle';
+  const L = opLift(w, op);
+  if (op.ph === 0) {
+    if (L) {
+      act(w, op, ROLE.A, 'drill'); act(w, op, ROLE.B, 'drill');
+      if (op.t < 4) return R(false);
+      tc.rcSt = s.st as number;
+      const host = w.bmap[op.b];
+      tc.rcHookY = host.levelY(host.top) + 4.0;
+      tc.rcSlew = Math.PI / 2;
+      tc.loadPart = '';
+      L.d.rel = 1;
+    }
+    order(w, op, ROLE.G, { s: 'wait' }, 'idle');
+    op.ph = 1;
+  }
+  act(w, op, ROLE.A, 'idle'); act(w, op, ROLE.B, 'idle');
+  return R(!L);
+}
+/** Roof derrick slews to the tower crane, detaches one part, slews north over the clear exterior drop zone and lowers it to the crane pad. */
+function rcStripStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep, dt: number): { done: boolean; drove: boolean } {
+  op.wait = 'dismantle';
+  const host = w.bmap[op.b], roofY = host.levelY(host.top);
+  const k = s.part as PartKind;
+  const pickAz = Math.PI / 2;   // east toward mast from roof derrick at (tc.x - 4.2, tc.z)
+  const dropAz = Math.PI;       // north over clear space outside A's north facade
+  if (op.ph === 0) {
+    const d = angleDiff(tc.rcSlew, pickAz);
+    tc.rcSlew = wrapAngle(tc.rcSlew + Math.sign(d) * Math.min(Math.abs(d), 0.7 * dt));
+    tc.rcHookY = approach(tc.rcHookY, roofY + 3.6, 3.5 * dt);
+    if (Math.abs(angleDiff(tc.rcSlew, pickAz)) < 0.02 && Math.abs(tc.rcHookY - (roofY + 3.6)) < 0.08) op.ph = 1;
+    return R(false, true);
+  }
+  if (op.ph === 1) {
+    act(w, op, ROLE.A, 'drill'); act(w, op, ROLE.B, 'drill');
+    s.tt = (s.tt ?? 0) + dt * w.workFactor();
+    if (s.tt < 3.5) return R(false, true);
+    if (s.bit) tc.asm &= ~(s.bit as number);
+    if (s.sec) { tc.sections = Math.max(0, (s.sec as number) - 1); tc.slewY = tc.sections > 0 ? slewHeight(tc.sections, tc.baseY) : tc.baseY; }
+    if (s.clv !== undefined) tc.climbs = tc.climbs.filter((c) => c.lv !== (s.clv as number));
+    tc.rcPart = k; tc.rcLen = PART[k].len;
+    act(w, op, ROLE.A, 'signal'); act(w, op, ROLE.B, 'idle');
+    op.ph = 2;
+    return R(false, true);
+  }
+  if (op.ph === 2) {
+    const d = angleDiff(tc.rcSlew, dropAz);
+    tc.rcSlew = wrapAngle(tc.rcSlew + Math.sign(d) * Math.min(Math.abs(d), 0.7 * dt));
+    if (Math.abs(angleDiff(tc.rcSlew, dropAz)) < 0.02) op.ph = 3;
+    return R(false, true);
+  }
+  if (op.ph === 3) {
+    tc.rcHookY = approach(tc.rcHookY, 2.0, 5.5 * dt);
+    if (tc.rcHookY <= 2.05) {
+      tc.rcPart = ''; tc.rcLen = 0;
+      const p = newPart(tc, k, op.id, 0, 0);
+      const pos = padPose(w, k, p.slot);
+      p.st = 'pad'; p.op = 0; p.x = pos.x; p.y = pos.y; p.z = pos.z; p.yaw = pos.yaw;
+      op.ph = 4;
+    }
+    return R(false, true);
+  }
+  tc.rcHookY = approach(tc.rcHookY, roofY + 3.6, 5.5 * dt);
+  if (Math.abs(tc.rcHookY - (roofY + 3.6)) < 0.08) { act(w, op, ROLE.A, 'idle'); return R(true, true); }
+  return R(false, true);
+}
+function rcDisassembleStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep, dt: number): { done: boolean; drove: boolean } {
+  op.wait = 'dismantle';
+  act(w, op, ROLE.A, 'drill'); act(w, op, ROLE.B, 'drill');
+  s.tt = (s.tt ?? 0) + dt * w.workFactor();
+  if (s.tt < 8) return R(false);
+  tc.rcSt = s.st as number;
+  act(w, op, ROLE.A, 'idle'); act(w, op, ROLE.B, 'idle');
+  return R(true);
+}
+/** Erector carries a disassembled roof-derrick piece from the roof down the construction hoist to the crane pad (P4 §5.5). */
+function rcCarryDownStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: boolean; drove: boolean } {
+  op.wait = 'dismantle';
+  const host = w.bmap[op.b], role = ((s.ix as number) ?? 1) % 2 ? ROLE.A : ROLE.B;
+  const wk = w.ent(op.crew[role]) as Worker | undefined;
+  const pad = w.site.crane.pad ?? { x: 0, z: 6, yaw: 0 };
+  if (op.ph === 0) {
+    const [spA, spB] = climbFloorSpots(host, tc, host.top);
+    order(w, op, role, role === ROLE.A ? spA : spB, 'pick');
+    if (!arrived(w, op, role)) return R(false);
+    if (wk) { wk.carry = 'scaffold'; wk.carryAmt = 1; }
+    op.ph = 1;
+    order(w, op, role, { s: 'g', x: pad.x, z: pad.z + CRANE_PAD.d / 2 + 0.6, yaw: Math.PI }, 'idle');
+    return R(false);
+  }
+  if (!arrived(w, op, role)) return R(false);
+  if (wk) { wk.carry = ''; wk.carryAmt = 0; }
+  const p = newPart(tc, 'rcPiece', op.id, 0, 0);
+  const pos = padPose(w, 'rcPiece', p.slot);
+  p.st = 'pad'; p.op = 0; p.x = pos.x; p.y = pos.y; p.z = pos.z; p.yaw = pos.yaw;
+  return R(true);
+}
+
+/** Hoist mast extension steps (P4): crew to top floor, tower crane hoists `hmast` to mast top, crew bolts and extends. */
+function hoistCrewStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: boolean; drove: boolean } {
+  if (windRewind(w, tc, op)) return R(false);
+  const host = w.bmap[s.b as string], r = bRect(host.def), acc = host.def.access;
+  const lv = s.lv as number;
+  order(w, op, ROLE.A, { s: 'b', b: host.id, lv, x: r.x1 - 0.55, z: acc.z - 0.6, yaw: Math.PI / 2 }, 'idle');
+  order(w, op, ROLE.B, { s: 'b', b: host.id, lv, x: r.x1 - 0.55, z: acc.z + 0.6, yaw: Math.PI / 2 }, 'idle');
+  order(w, op, ROLE.G, { s: 'wait' }, 'idle');
+  op.wait = 'crewMove';
+  return R(arrived(w, op, ROLE.A) && arrived(w, op, ROLE.B));
+}
+function liftHmastStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: boolean; drove: boolean } {
+  op.wait = 'hoist';
+  if (windRewind(w, tc, op)) return R(false);
+  const ho = w.list.find((e) => e.kind === 'hoist' && !e.removed && (e as Hoist).b === s.b) as Hoist | undefined;
+  if (!ho) return R(true);
+  if (op.ph === 0) {
+    const p = tc.parts.find((q) => q.op === op.id && q.k === 'hmast' && q.st === 'pad');
+    if (!p) return R(true);
+    const host = w.bmap[ho.b];
+    const topY = host.levelY(0) + ho.mastSections * HOIST.sectionHeight;
+    const to = { x: ho.x + HOIST.mastX, y: topY, z: ho.z, yaw: 0 };
+    const t = w.tasks.add(w, {
+      type: 'lift', prio: 30, kinds: ['towerCrane'], fixed: tc.id, x: p.x, z: p.z, zone: '', b: ho.b,
+      label: `吊裝電梯標準節（第 ${op.done + 1}/${op.n} 節）`,
+      d: { op: op.id, part: p.id, pk: 'hmast', from: { type: 'point', x: p.x, y: p.y, z: p.z, yaw: p.yaw }, to: { type: 'point', ...to }, hold: 1, rig: ROLE.G, mat: '', units: 1 },
+    });
+    op.lift = t.id; op.ph = 1;
+    const rs = rigSpot(w, tc, p);
+    order(w, op, ROLE.G, { s: 'g', x: rs.x, z: rs.z, yaw: rs.yaw }, 'idle');
+  }
+  const L = opLift(w, op);
+  return R(!!L && tc.taskId === L.id && tc.lift.phase === 'held');
+}
+function boltHmastStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep, dt: number): { done: boolean; drove: boolean } {
+  op.wait = 'hoist';
+  const L = opLift(w, op);
+  const ho = w.list.find((e) => e.kind === 'hoist' && !e.removed && (e as Hoist).b === s.b) as Hoist | undefined;
+  order(w, op, ROLE.G, { s: 'wait' }, 'idle');
+  if (op.ph === 0) {
+    act(w, op, ROLE.A, 'drill'); act(w, op, ROLE.B, 'drill');
+    s.tt = (s.tt ?? 0) + dt * w.workFactor();
+    if (s.tt < 5) return R(false);
+    if (ho) { ho.mastSections++; ho.j[2] = ho.mastSections; }
+    tc.loadPart = '';
+    if (L) L.d.rel = 1;
+    op.done++;
+    op.ph = 1;
+  }
+  act(w, op, ROLE.A, 'idle'); act(w, op, ROLE.B, 'idle');
+  return R(!L);
+}
+
 function endOp(w: World, tc: TowerCrane, op: CraneOp): boolean {
   if (op.kind === 'jack') {
     w.log(`塔吊頂升完成：${tc.sections} 節，回轉面 ${tc.slewY.toFixed(1)} m`, 'milestone', { e: tc.id });
@@ -1398,6 +2070,20 @@ function endOp(w: World, tc: TowerCrane, op: CraneOp): boolean {
   } else if (op.kind === 'climb') {
     const host = w.bmap[op.b];
     w.log(`塔吊內爬完成：底座升至 ${host.def.name} ${w.construction.levelName(host, tc.climbLv)}，回轉面 ${tc.slewY.toFixed(1)} m`, 'milestone', { e: tc.id, b: host.id });
+  } else if (op.kind === 'lower') {
+    w.log(`塔吊降節完成：剩餘 ${tc.sections} 節（回轉面 ${tc.slewY.toFixed(1)} m）`, 'milestone', { e: tc.id });
+  } else if (op.kind === 'untie') {
+    const host = w.bmap[op.b];
+    w.log(`塔吊附著拆除完成：${host.def.name} ${w.construction.levelName(host, op.lv)}樓板邊梁`, 'milestone', { e: tc.id, b: host.id });
+  } else if (op.kind === 'dismantle') {
+    tc.dismantled = true; tc.asm = 0; tc.sections = 0; tc.rcSt = 0; tc.rcPart = ''; tc.climbs = []; tc.ties = [];
+    const host = op.b ? w.bmap[op.b] : undefined;
+    const wp = host ? craneWP(w, host, 'craneOut', host.top) : undefined;
+    if (wp) w.construction.finishWP(w, wp);
+    w.log(`塔吊拆除與清運完成，已退場${host ? `（解鎖${host.def.name}收尾補孔／封口工項）` : ''}`, 'milestone', { e: tc.id, b: host?.id });
+  } else if (op.kind === 'hoist') {
+    const ho = w.list.find((e) => e.kind === 'hoist' && !e.removed && (e as Hoist).b === op.b) as Hoist | undefined;
+    w.log(`施工電梯 ${op.b} 加節完成${ho ? `（共 ${ho.mastSections} 節）` : ''}`, 'milestone', { e: ho?.id ?? tc.id, b: op.b });
   }
   for (const id of op.crew) { const wk = w.ent(id) as Worker | undefined; if (wk && !wk.removed) { wk.dismissed = true; if (!wk.onSite) wk.removed = true; } }
   return true;
@@ -1619,12 +2305,13 @@ export function settleCrane(w: World, tc: TowerCrane) {
 export function opStatus(tc: TowerCrane): string {
   const op = tc.op; if (!op) return '';
   const s = op.steps[op.i];
-  const sec = op.kind === 'jack' ? `（第 ${Math.min(op.n, op.done + 1)}/${op.n} 節）`
+  const sec = op.kind === 'jack' || op.kind === 'lower' || op.kind === 'hoist'
+    ? `（第 ${Math.min(op.n, op.done + 1)}/${op.n} 節）`
     : op.kind === 'climb' && s?.k === 'climbStroke' ? `（衝程 ${s.ix}/${s.tot}）` : '';
   const what: Record<string, string> = {
     order: '等候零件運到', crew: '等候安裝隊進場', chk: '休息中（作業暫停）', hold: '等候目前吊運完成', up: '安裝隊爬上塔身',
     down: '安裝隊下塔', leave: '安裝隊離場', end: '收尾', liftSec: '吊標準節上引進軌道', handover: '標準節掛上引進小車',
-    ihoist: '引進小車吊起標準節', balance: '迴轉鎖定、小車到平衡位置', bolt: s?.undo ? '拆上方接頭螺栓' : '鎖接頭螺栓',
+    ihoist: '引進小車吊起標準節', balance: '迴轉鎖定、小車到平衡位置', bolt: s?.undo ? '拆接頭螺栓' : '鎖接頭螺栓',
     stroke: '油缸頂升', retract: '油缸收回、爬爪換位', insert: '標準節推入缺口', seat: '標準節落座', addSec: '標準節鎖固',
     tieUp: '安裝隊就位', liftTie: '吊附著件', pull: '附著件拉入定位', install: '附著件固定', tieBolt: '鎖附著框螺栓、附著桿插銷',
     fDig: '塔吊基礎開挖', fPc: '塔吊基礎 PC 墊層', fRebar: '塔吊基礎鋼筋籠與預埋支腳', fPour: '塔吊基礎混凝土澆置', fCure: '塔吊基礎養護中',
@@ -1634,6 +2321,13 @@ export function opStatus(tc: TowerCrane): string {
     climbBolt: '楔緊爬升框與固定銷軸', climbBalance: '迴轉鎖定與平衡對位', climbStroke: '液壓缸頂升塔身',
     climbRetract: '油缸收回換步', climbLock: '新樓層承重鎖固', unboltClimb: '拆下層爬升框螺栓',
     removeClimb: '拆運下層爬升框／梁回堆置墊周轉', clearClimbRec: '下層開口淨空完成',
+    raiseDown: '油缸微頂鬆脫頂節', eject: '標準節沿軌道推出', lowerTop: '油缸連續降低塔頂', lowerHoist: '引進小車下放標準節',
+    dropSec: '吊下標準節至堆置墊', untieBolt: '拆除附著框與附著桿螺栓', removeTie: '吊下附著件至堆置墊', clearTieRec: '附著拆除完成',
+    dismantleUnbolt: '高空拆解組立件螺栓', dismantlePart: `吊下${PART[s?.part as PartKind]?.label ?? '拆解件'}`,
+    haulPad: '板車進場清運拆下零件', fBreak: '塔吊基礎打除與復原',
+    liftRoofCrane: `吊上屋面吊${PART[s?.part as PartKind]?.label ?? '零件'}`, installRoofCrane: '屋頂組裝屋面吊',
+    rcStrip: `屋面吊拆解${PART[s?.part as PartKind]?.label ?? '部件'}吊下地面`, rcDisassemble: '拆解屋面吊為人力搬運件',
+    rcCarryDown: '拆解件經施工電梯運下', hoistCrew: '安裝隊就位電梯頂層', liftHmast: '吊裝施工電梯標準節', boltHmast: '鎖固電梯標準節',
   };
   return `${OP_LABEL[op.kind]}${sec}：${what[s?.k ?? ''] ?? s?.k ?? ''}`;
 }
@@ -1643,6 +2337,7 @@ export const CRANE_WAIT: Record<string, string> = {
   needTie: '需先安裝附著才能再頂升', needSlab: '需等上層樓板澆置並養護達標才能內爬',
   parts: '等候塔吊零件運到', crew: '等候塔吊安裝隊', break: '安裝隊休息中', craneBusy: '等候目前吊運完成',
   crewMove: '安裝隊移動中', jack: '頂升中', tie: '附著安裝中', climb: '內爬作業中',
+  lower: '塔吊降節中', untie: '附著拆除中', dismantle: '塔吊拆除中', haul: '等候零件清運板車', hoist: '施工電梯加節中',
   found: '塔吊基礎施工中', erectMc: '等候移動式吊車進場就位', erect: '塔吊組立吊裝中',
 };
 export { CLIMB };

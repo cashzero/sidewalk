@@ -149,10 +149,10 @@ export function towerCraneModel(detail: () => VehicleDetail, load = towerCraneAs
         rig.mast.count = n; rig.mast.instanceMatrix.needsUpdate = true;
         rig.mast.computeBoundingSphere();
       }
-      rig.mast.visible = n > 0;
+      rig.mast.visible = n > 0 && !tc.dismantled;
       const asm = Math.round(e.j[17] ?? tc.asm ?? ASM_ALL);
       rig.slew.position.y = S;
-      rig.slew.visible = !!(asm & (ASM.slew | ASM.cjib | ASM.ball1 | ASM.ball | ASM.jib1 | ASM.jib2 | ASM.jib3 | ASM.hook));
+      rig.slew.visible = !tc.dismantled && !!(asm & (ASM.slew | ASM.cjib | ASM.ball1 | ASM.ball | ASM.jib1 | ASM.jib2 | ASM.jib3 | ASM.hook));
       for (const o of rig.asmParts.slew) o.visible = !!(asm & ASM.slew);
       for (const o of rig.asmParts.cjib) o.visible = !!(asm & ASM.cjib);
       for (const o of rig.asmParts.ball1) o.visible = !!(asm & ASM.ball1);
@@ -160,9 +160,10 @@ export function towerCraneModel(detail: () => VehicleDetail, load = towerCraneAs
       for (const o of rig.asmParts.jib1) o.visible = !!(asm & ASM.jib1);
       for (const o of rig.asmParts.jib2) o.visible = !!(asm & ASM.jib2);
       for (const o of rig.asmParts.jib3) o.visible = !!(asm & ASM.jib3);
-      const hasHook = !!(asm & ASM.hook);
+      const hasHook = !tc.dismantled && !!(asm & ASM.hook);
       for (const o of rig.asmParts.hook) o.visible = hasHook;
-      if (rig.foundation) rig.foundation.visible = tc.ctype !== 'climb' && (tc.foundSt ?? 5) >= 5;
+      const fst = Math.round(e.j[20] ?? tc.foundSt ?? 5);
+      if (rig.foundation) rig.foundation.visible = tc.ctype !== 'climb' && fst === 5;
       works.update(tc, a, det);
       rig.slew.rotation.y = angle;
       rig.trolley.position.z = lj(e, 1, a);

@@ -74,14 +74,16 @@ export function hoistModel(b: Building, detail: () => VehicleDetail): Model {
   const load = vehicleLodInstance(hoistAsset, (asset) => {
     asset.root.traverse((o) => { o.userData.pickRoot = root; });
   });
-  let mounted = fallback, top = -1, edge = 0;
+  let mounted = fallback, top = -1, edge = 0, secs = -1;
   root.add(fallback.root);
   return {
     root,
     update(e, a) {
       const desired = detail();
       const asset = load(desired) ?? (desired === false ? fallback : mounted);
-      const level = (e as Hoist).topLevel;
+      const ho = e as Hoist;
+      const level = ho.topLevel;
+      const mastSecs = Math.round(e.j[2] ?? ho.mastSections ?? 0);
       const x = b.rect.x1 - e.x;
       const swapped = mounted !== asset;
       if (swapped) {
@@ -89,9 +91,9 @@ export function hoistModel(b: Building, detail: () => VehicleDetail): Model {
         mounted = asset;
         root.add(mounted.root);
       }
-      if (swapped || top !== level || edge !== x) {
-        top = level; edge = x;
-        mounted.layout(Array.from({ length: top + 1 }, (_, i) => hoistStopY(b, i)), edge);
+      if (swapped || top !== level || edge !== x || secs !== mastSecs) {
+        top = level; edge = x; secs = mastSecs;
+        mounted.layout(Array.from({ length: top + 1 }, (_, i) => hoistStopY(b, i)), edge, mastSecs > 0 ? mastSecs : undefined);
       }
       mounted.pose(lj(e, 0, a), lj(e, 1, a));
     },

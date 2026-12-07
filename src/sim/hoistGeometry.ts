@@ -11,6 +11,12 @@ export const HOIST = {
 export function hoistStopY(b: { levelY(level: number): number }, level: number) {
   return b.levelY(level) + (level === 0 ? HOIST.groundRise : 0);
 }
+/** Mast sections (1.5 m each) required to serve up to floor `level` with full overhead headroom. */
+export function hoistSectionsFor(b: { levelY(level: number): number }, level: number): number {
+  const bottom = b.levelY(0);
+  const top = hoistStopY(b, Math.max(0, level));
+  return Math.max(4, Math.ceil((top - bottom + HOIST.headroom) / HOIST.sectionHeight));
+}
 
 /** Split east-wall elements around the doorway while keeping their existing construction progress. */
 export function hoistWallSpans(doorZ: number, center: number, width: number): [number, number][] {

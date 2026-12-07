@@ -304,10 +304,11 @@ export function bedPartSlot(k: PartKind, i: number): { a: number; c: number; y: 
   if (k === 'rod') return { a: -0.2, c: i % 2 ? 0.95 : -0.95, y: Math.floor(i / 2) * 0.2 };
   if (k === 'climb') return { a: 1.4, c: 0, y: i * (PART.climb.h + 0.04) };
   if (k === 'cbeam') return { a: -1.9, c: -0.45 + (i % 4) * 0.3, y: Math.floor(i / 4) * 0.54 };
+  if (k === 'rcPiece') return { a: 1.5 - i * 1.5, c: 0, y: 0 };
   return { a: 0, c: 0, y: 0 };
 }
 /** How many parts of a kind one flatbed carries. */
-export const BED_CAP: Partial<Record<PartKind, number>> = { mast: 3, base: 3, hmast: 3, ballast: 2, jib: 2, collar: 2, rod: 3, climb: 2, cbeam: 4 };
+export const BED_CAP: Partial<Record<PartKind, number>> = { mast: 3, base: 3, hmast: 3, ballast: 2, jib: 2, collar: 2, rod: 3, climb: 2, cbeam: 4, rcPiece: 3 };
 
 // ------------------------------------------------------------------ load capacity (D8)
 /** Weight of one unit of each material on a crane hook (t). */

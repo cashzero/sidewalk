@@ -4,7 +4,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { World } from '../../src/sim/world.ts';
-import { buildStatic, greenfield, lateGame, newGame, placeMachine, structureAt } from '../../src/sim/scenario.ts';
+import { buildStatic, completeWP, greenfield, lateGame, newGame, placeMachine, structureAt } from '../../src/sim/scenario.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
 import { ASM, ASM_ALL, CAGE, CLIMB, CLIMB_DONE, JACK_V, LOAD_SLACK, OPENING, TC, TIE_DONE, slewHeight, towerRated, mobileRated, liftWeight } from '../../src/sim/craneGeometry.ts';
 import { checkCraneReach, defaultSite } from '../../src/sim/craneSite.ts';
@@ -12,8 +12,11 @@ import { BUILDINGS } from '../../src/sim/layout.ts';
 import { F } from '../../src/sim/building.ts';
 import { formworkLayout, forEachFormBox, formworkSpot } from '../../src/sim/formwork.ts';
 import { rebarLayout, forEachRebarBox, rebarSpot } from '../../src/sim/rebar.ts';
-import { liftRefusal, towerCrane, topTieY, needNow } from '../../src/sim/craneWorks.ts';
+import { craneReadyToLeave, liftRefusal, towerCrane, topTieY, needNow } from '../../src/sim/craneWorks.ts';
 import { liftEnds, MobileCrane } from '../../src/sim/agents/cranes.ts';
+import type { Hoist } from '../../src/sim/agents/hoist.ts';
+import { hoistSectionsFor } from '../../src/sim/hoistGeometry.ts';
+import type { Flatbed } from '../../src/sim/agents/trucks.ts';
 import { liftWait, whereIs } from '../../src/ui/explain.ts';
 import type { Worker } from '../../src/sim/agents/worker.ts';
 import { run, fmt, STEPS_PER_HOUR } from './kit.ts';
@@ -25,7 +28,7 @@ function watch(w: World, hours: number, done: (w: World) => boolean, each?: (w: 
   const vmax = Math.max(JACK_V.cyl, JACK_V.lower) * SIM_DT + 1e-9;
   for (let i = 0; i < hours * STEPS_PER_HOUR; i++) {
     w.step();
-    assert.ok(Math.abs(tc.slewY - s) <= vmax, `top jumped ${s.toFixed(3)} → ${tc.slewY.toFixed(3)}`);
+    if (tc.asm & ASM.slew) assert.ok(Math.abs(tc.slewY - s) <= vmax, `top jumped ${s.toFixed(3)} → ${tc.slewY.toFixed(3)}`);
     assert.ok(Math.abs(tc.hookY - hy) < 0.5, `hook jumped ${hy.toFixed(2)} → ${tc.hookY.toFixed(2)}`);
     s = tc.slewY; hy = tc.hookY;
     each?.(w);
@@ -136,11 +139,11 @@ test('lateGame and greenfield start with consistent crane state and never block 
   assert.equal(tcL.ctype, 'tied');
   assert.ok(tcL.sections >= 16 && tcL.slewY >= needNow(lg) - 1e-6, `lateGame crane tall enough (${tcL.sections} sections, slewY ${tcL.slewY})`);
   assert.ok(tcL.ties.some((t) => t.lv === 7 && t.st === TIE_DONE), 'lateGame starts with 8F tie complete');
-  // D6: no unfinishable craneOut WP blocking A's scaffoldDown or cleanup in P1
+  // D6: P4 enables craneOut & patch on A, while scaffoldDown still never waits on craneOut or patch
   const aWPs = lg.bmap.A.wps.map((id) => lg.wps[id]);
-  assert.equal(aWPs.some((wp) => wp.kind === 'craneOut'), false, 'P1 does not block building completion with craneOut');
+  assert.equal(aWPs.some((wp) => wp.kind === 'craneOut'), true, 'P4 creates craneOut WP on host building');
   for (const sd of aWPs.filter((wp) => wp.kind === 'scaffoldDown')) {
-    assert.equal(sd.deps.some((d) => lg.wps[d].kind === 'patch'), false, `scaffoldDown L${sd.lv} does not wait on patch (D6)`);
+    assert.equal(sd.deps.some((d) => lg.wps[d].kind === 'patch' || lg.wps[d].kind === 'craneOut'), false, `scaffoldDown L${sd.lv} does not wait on craneOut/patch (D6)`);
   }
   const rL = run(lg, 12);
   assert.equal(rL.violations.length, 0, fmt(rL));
@@ -310,4 +313,141 @@ test('P3 save and load mid-climb hydraulic stroke continue bit for bit', () => {
   const c = new World(); c.load(w.serialize(), buildStatic);
   for (let i = 0; i < STEPS_PER_HOUR / 2; i++) { w.step(); c.step(); }
   assert.equal(c.serialize(), w.serialize());
+});
+
+/** Prepare a late-stage world where every building's structure, facade, roof & exterior scaffold are done so the crane leaves. */
+function readyForDismantle(craneType: 'tied' | 'climb') {
+  const w = lateGame(20261130, craneType);
+  const doneKinds = new Set([
+    'prep', 'piling', 'retainingPile', 'excavate', 'pileChip', 'pitCompact', 'pitCompactHand',
+    'blinding', 'blindingCure', 'gbeamRebar', 'raftRebar', 'raftForm', 'raftPour', 'raftCure', 'raftStrip',
+    'colRebar', 'colForm', 'colPour', 'colCure', 'colStrip',
+    'slabForm', 'slabRebar', 'tieAnchor', 'slabPour', 'slabSet', 'slabStrip',
+    'craneTie', 'scaffold', 'facade', 'roof', 'backfill', 'scaffoldDown',
+  ]);
+  for (const b of w.buildings) {
+    for (const id of b.wps) {
+      const wp = w.wps[id];
+      if (doneKinds.has(wp.kind) && wp.state !== 'done') completeWP(w, wp, 1, 2000);
+    }
+    for (const id of b.wps) {
+      const wp = w.wps[id];
+      if (wp.state === 'locked' && wp.deps.every((d) => w.wps[d].state === 'done')) wp.state = 'ready';
+    }
+  }
+  // clear any remaining exterior lift tasks / scaffold bundles / leftover warm-up delivery trucks & orders
+  w.logistics.scafBundles = [];
+  w.inv.orders = [];
+  for (const t of [...w.tasks.list()]) if (t.type === 'lift' && !t.d.op) w.logistics.liftFailed(t);
+  for (const e of [...w.list]) {
+    if (e.kind === 'flatbed' && !e.removed) { w.locks.releaseAll(e.id); e.removed = true; }
+    if (e.kind === 'hoist' && !e.removed) {
+      const ho = e as Hoist;
+      const hb = w.bmap[ho.b];
+      if (hb) { ho.mastSections = hoistSectionsFor(hb, hb.top); ho.j[2] = ho.mastSections; }
+    }
+  }
+  const tc = towerCrane(w)!;
+  tc.op = null; tc.taskId = 0; tc.loadMat = ''; tc.loadUnits = 0; tc.loadPart = ''; tc.parts = [];
+  if (craneType === 'tied') {
+    tc.sections = 16; tc.slewY = slewHeight(16, tc.baseY);
+    if (!tc.ties.some((x) => x.lv === 7 && x.st === TIE_DONE)) tc.ties = [{ lv: 7, st: TIE_DONE }];
+  }
+  tc.syncJ(); tc.snapshot();
+  return w;
+}
+
+test('P4 tied dismantling: reverse jacking, untie 8F, mobile crane reverse dismantle, flatbed haul-out, foundation break & facade patch', () => {
+  const w = readyForDismantle('tied');
+  const tc = towerCrane(w)!;
+  assert.equal(craneReadyToLeave(w), true, 'departure trigger activates once all crane-needed WPs are done');
+  const seenOps = new Set<string>();
+  let seenPickupTruck = false, seenBreak = false;
+  const ok = watch(w, 72, () => tc.dismantled && tc.foundSt === 0, (ww) => {
+    if (tc.op) seenOps.add(tc.op.kind);
+    if (tc.foundSt === 6) seenBreak = true;
+    if (ww.list.some((e) => e.kind === 'flatbed' && (e as Flatbed).pickup && (e as Flatbed).parts.length > 0)) seenPickupTruck = true;
+  });
+  assert.ok(ok, `tied dismantle did not finish (dismantled=${tc.dismantled}, sec=${tc.sections}, asm=${tc.asm}, fst=${tc.foundSt}, op=${tc.op?.kind}:${tc.op?.steps[tc.op.i]?.k}, wait=${tc.op?.wait})`);
+  assert.ok(seenOps.has('lower'), 'reverse jacking ran');
+  assert.ok(seenOps.has('untie'), '8F tie removal ran');
+  assert.ok(seenOps.has('dismantle'), 'mobile crane reverse dismantling ran');
+  assert.ok(seenPickupTruck, 'outbound flatbed visibly carried dismantled parts off site');
+  assert.ok(seenBreak, 'foundation break-out stage observed');
+  assert.equal(tc.sections, 0);
+  assert.equal(tc.asm, 0);
+  assert.equal(tc.ties.length, 0);
+  assert.equal(tc.foundSt, 0);
+  // craneOut WP finished and unlocked 8F facade hole patching
+  const A = w.bmap.A;
+  const outWp = A.wps.map((id) => w.wps[id]).find((wp) => wp.kind === 'craneOut')!;
+  assert.equal(outWp.state, 'done', 'craneOut WP completed');
+  const patchWp = A.wps.map((id) => w.wps[id]).find((wp) => wp.kind === 'patch' && wp.lv === 7)!;
+  assert.ok(patchWp && patchWp.state !== 'locked', `8F facade patch unlocked (state=${patchWp?.state})`);
+  const rP = run(w, 12, { until: () => patchWp.state === 'done' });
+  assert.equal(rP.violations.length, 0, fmt(rP));
+  assert.equal(patchWp.state, 'done', '8F facade tie holes patched after crane departure');
+});
+
+test('P4 internal-climbing dismantling: roof derrick assembly, tower strip, hoist carry-down, and upper slab plug closure', () => {
+  const w = readyForDismantle('climb');
+  const tc = towerCrane(w)!;
+  assert.equal(craneReadyToLeave(w), true);
+  let maxRcSt = 0, seenRcPart = false, seenCarryDown = false;
+  const r = run(w, 72, {
+    until: () => {
+      maxRcSt = Math.max(maxRcSt, tc.rcSt);
+      if (tc.rcPart) seenRcPart = true;
+      if (tc.op?.steps[tc.op.i]?.k === 'rcCarryDown') seenCarryDown = true;
+      return tc.dismantled;
+    },
+  });
+  assert.equal(r.violations.length, 0, fmt(r));
+  assert.ok(tc.dismantled, `internal-climbing dismantle finished (rcSt=${tc.rcSt}, sec=${tc.sections}, asm=${tc.asm}, op=${tc.op?.kind}:${tc.op?.steps[tc.op.i]?.k})`);
+  assert.equal(maxRcSt, 2, 'roof derrick assembled on A roof');
+  assert.ok(seenRcPart, 'roof derrick visibly lowered dismantled tower crane parts');
+  assert.ok(seenCarryDown, 'disassembled roof derrick pieces carried down via construction hoist');
+  assert.equal(tc.rcSt, 0, 'roof derrick fully disassembled and removed');
+  assert.equal(tc.sections, 0);
+  assert.equal(tc.climbs.length, 0);
+  // craneOut done -> upper slab opening (e.g. lv=12 roof) plug closure unlocks and starts
+  const A = w.bmap.A;
+  const topPlugForm = A.wps.map((id) => w.wps[id]).find((wp) => wp.kind === 'plugForm' && wp.lv === A.top)!;
+  assert.ok(topPlugForm && topPlugForm.state !== 'locked', `roof slab opening closure unlocked (state=${topPlugForm?.state})`);
+  // save/load determinism mid-dismantle verified in separate test below
+});
+
+test('P4 save and load mid-dismantle continue bit for bit', () => {
+  const w = readyForDismantle('climb');
+  const tc = towerCrane(w)!;
+  const r = run(w, 30, { until: () => tc.rcSt === 2 && tc.rcPart !== '' });
+  assert.equal(r.violations.length, 0, fmt(r));
+  assert.ok(tc.rcSt === 2 && tc.rcPart !== '', 'reached mid roof-derrick strip');
+  const c = new World(); c.load(w.serialize(), buildStatic);
+  for (let i = 0; i < STEPS_PER_HOUR / 2; i++) { w.step(); c.step(); }
+  assert.equal(c.serialize(), w.serialize());
+});
+
+test('P4 hoist mast extension: sections hoisted one by one and bolted instead of jumping', () => {
+  const w = newGame();
+  const tc = towerCrane(w)!;
+  const ho = w.list.find((e) => e.kind === 'hoist' && !e.removed) as Hoist;
+  // complete initial tower crane jacking first or start with tall enough crane and 2 missing hoist sections
+  tc.op = null; tc.sections = 13; tc.slewY = slewHeight(13, tc.baseY); tc.syncJ();
+  const targetSecs = ho.mastSections;
+  ho.mastSections = targetSecs - 2;
+  ho.j[2] = ho.mastSections;
+  const seenSecs = new Set<number>([ho.mastSections]);
+  let prev = ho.mastSections;
+  const r = run(w, 16, {
+    until: () => {
+      assert.ok(ho.mastSections - prev <= 1, `hoist mast jumped ${prev} -> ${ho.mastSections}`);
+      prev = ho.mastSections;
+      seenSecs.add(ho.mastSections);
+      return ho.mastSections === targetSecs && !tc.op;
+    },
+  });
+  assert.equal(r.violations.length, 0, fmt(r));
+  assert.equal(ho.mastSections, targetSecs, `hoist extended to ${targetSecs} sections`);
+  assert.ok(seenSecs.has(targetSecs - 1), 'hoist grew strictly one section at a time');
 });

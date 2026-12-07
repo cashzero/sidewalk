@@ -754,10 +754,15 @@ export class UI {
     const w = this.w;
     const lifts = w.tasks.list().filter((x) => x.type === 'lift' && x.state === 'pending');
     let h = this.row(tr('型式'), esc(display(CRANE_TYPE_LABEL[tc.ctype])));
-    if (tc.ctype !== 'climb' && tc.foundSt < 5) {
-      const fLabels = ['未開挖', '開挖中', 'PC 墊層', '鋼筋與預埋支腳', '澆置與養護'];
+    if (tc.dismantled) {
+      h += this.row(tr('狀態'), `<span class="badge ok">${tr('已拆除退場')}</span>`);
+      return h;
+    }
+    if (tc.ctype !== 'climb' && tc.foundSt !== 5) {
+      const fLabels: Record<number, string> = { 0: '未開挖', 1: '開挖中', 2: 'PC 墊層', 3: '鋼筋與預埋支腳', 4: '澆置與養護', 6: '基礎打除清運' };
       h += this.row(tr('塔吊基礎'), `${esc(tr(fLabels[tc.foundSt] ?? '施工中'))} <span class="mono">${Math.round((tc.foundP ?? 0) * 100)}%</span>`);
     }
+    if (tc.rcSt > 0) h += this.row(tr('屋面吊'), esc(tc.rcSt >= 2 ? tr('已組裝，拆除作業中') : tr('底座已就位')));
     if (tc.ctype === 'climb') {
       const host = w.bmap[w.site.crane.host];
       const baseLabel = host ? display(w.construction.levelName(host, tc.climbLv)) : `${tc.climbLv + 1}F`;
@@ -782,7 +787,7 @@ export class UI {
     if (tc.op) {
       const op = tc.op;
       h += this.row(tr('塔吊作業'), `${tr('{0} · 已進行', esc(display(opStatus(tc))))} <span class="mono">${dur(w.gm - op.t0)}</span>`);
-      if (display(CRANE_WAIT[op.wait]) && !['jack', 'tie', 'climb'].includes(op.wait)) h += this.row(tr('作業等候'), esc(display(CRANE_WAIT[op.wait])));
+      if (display(CRANE_WAIT[op.wait]) && !['jack', 'tie', 'climb', 'lower', 'untie', 'dismantle', 'hoist'].includes(op.wait)) h += this.row(tr('作業等候'), esc(display(CRANE_WAIT[op.wait])));
       if (op.hold) h += this.row(tr('停吊'), `<span class="badge bad">${tr('停吊中')}</span> ${tr('排隊')} <span class="mono">${lifts.length}</span> ${tr('吊等候')}`);
     } else if (tc.operational()) {
       if (tc.ctype === 'climb') {

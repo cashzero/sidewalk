@@ -111,7 +111,7 @@ export function craneJibDepth(w: World, x: number, y: number, z: number, tc = st
   const r = Math.hypot(dx, dz);
   if (r <= CAGE.deckOut + 0.25 || r > tc.jib + 0.3) return -Infinity;
   // while being erected or taken down the jib is locked on its heading (not sweeping 360°), so only the installed beam matters
-  if (!tc.operational()) {
+  if (!tc.operational() || tc.op?.kind === 'dismantle') {
     const c = Math.cos(tc.slew), s = Math.sin(tc.slew);
     const along = dx * s + dz * c, across = Math.abs(dx * c - dz * s);
     if (across > 1.25) return -Infinity;
@@ -123,6 +123,20 @@ export function craneJibDepth(w: World, x: number, y: number, z: number, tc = st
   const yHi = tc.slewY + 0.93 + 2.63 - Math.min(1, r / tc.jib) * 1.71 + 0.2;
   if (y <= yLo || y >= yHi) return -Infinity;
   return Math.min(y - yLo, yHi - y);
+}
+/** Top elevation of the tower crane's locked jib/counter-jib beam at (x, z) during erection/dismantling, or -Infinity. */
+export function craneJibTop(w: World, x: number, z: number, tc = standingCrane(w)): number {
+  if (!tc || (tc.operational() && tc.op?.kind !== 'dismantle') || !(tc.asm & (ASM.jib1 | ASM.cjib))) return NONE;
+  const dx = x - tc.x, dz = z - tc.z;
+  const r = Math.hypot(dx, dz);
+  if (r <= CAGE.deckOut + 0.25 || r > tc.jib + 0.3) return NONE;
+  const c = Math.cos(tc.slew), s = Math.sin(tc.slew);
+  const along = dx * s + dz * c, across = Math.abs(dx * c - dz * s);
+  if (across > 1.35) return NONE;
+  const jibMax = (tc.asm & ASM.jib3) ? tc.jib : (tc.asm & ASM.jib2) ? 37.2 : (tc.asm & ASM.jib1) ? 19.3 : 0;
+  const cjibMin = (tc.asm & ASM.cjib) ? -TC.counterJib : 0;
+  if (along > jibMax + 0.3 || along < cjibMin - 0.3) return NONE;
+  return tc.slewY + 0.93 + 2.63 - Math.min(1, r / tc.jib) * 1.71 + 0.2;
 }
 /** Underside elevation of the tower crane's jib sweep if a circle of `margin` around (x, z) overlaps it; else Infinity. */
 export function craneJibCeiling(w: World, x: number, z: number, margin = 0, tc = standingCrane(w)): number {

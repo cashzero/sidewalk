@@ -469,6 +469,9 @@ export class Flatbed extends Vehicle {
   gate = 0; strapRelease = 0;
   /** Tower-crane parts on the bed (ids in TowerCrane.parts, with kind, bed slot, length; docs/TOWER_CRANE.md). */
   parts: BedPart[] = [];
+  /** Outbound crane-part haul-out mode (P4 dismantling): arrives empty, loads dismantled parts onto the bed, then leaves. */
+  pickup = false;
+  pickupDone = false;
   constructor() {
     super();
     this.kind = 'flatbed'; this.halfL = 5.0; this.halfW = 1.25; this.maxV = 7.5; this.turnR = 8; this.wheelR = 0.5; this.wheelBase = 5.4;
@@ -502,11 +505,13 @@ export class Flatbed extends Vehicle {
         break;
       case 'unloading': {
         this.drive(w, dt);
-        this.setState('unloading');
-        this.wait = w.logistics.flatbedWait(this);
-        const unloadPending = this.units > 0.01 || this.parts.length > 0 || w.tasks.countBy((t) =>
-          (t.type === 'unload' && t.d.truck === this.id) ||
-          (t.type === 'lift' && t.d.from?.type === 'truck' && t.d.from.id === this.id)) > 0;
+        this.setState(this.pickup ? 'loading' : 'unloading');
+        this.wait = this.pickup ? 'loading' : w.logistics.flatbedWait(this);
+        const unloadPending = this.pickup
+          ? (!this.pickupDone || w.tasks.countBy((t) => t.type === 'lift' && t.d.to?.type === 'truck' && t.d.to.id === this.id) > 0)
+          : (this.units > 0.01 || this.parts.length > 0 || w.tasks.countBy((t) =>
+            (t.type === 'unload' && t.d.truck === this.id) ||
+            (t.type === 'lift' && t.d.from?.type === 'truck' && t.d.from.id === this.id)) > 0);
         if (!this.tanker && this.speed <= 0.05) this.gate = approach(this.gate, unloadPending ? 1 : 0, dt / 3);
         if (!this.tanker && unloadPending && this.gate >= 0.5 && this.speed <= 0.05) {
           this.strapRelease = Math.min(1, this.strapRelease + dt / 2.2);

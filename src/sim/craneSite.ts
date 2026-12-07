@@ -105,7 +105,7 @@ export function legacySite(defs: BuildingDef[]): SiteConfig {
 export function craneOptsFor(site: SiteConfig, b: Building): CraneOpts {
   const c = site.crane;
   if (c.host !== b.id) return {};
-  const o: CraneOpts = { host: true };
+  const o: CraneOpts = { host: true, dismantle: site.v > 0 };
   if (c.type === 'climb') o.plugBay = c.bay;
   if (c.type === 'tied') {
     const ax = tieFace(b, c.x, c.z);
