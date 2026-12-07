@@ -14,6 +14,7 @@ export const WAIT_LABEL: Record<string, string> = {
   craneParts: '等候塔吊零件運到', craneCrew: '等候塔吊安裝隊', craneBreak: '安裝隊休息中', craneOp: '塔吊作業停吊',
   craneLow: '塔吊高度不足，等候頂升', craneDown: '塔吊未組立', overload: '超出額定起重量',
   erectMc: '等候移動式吊車進場就位', found: '塔吊基礎施工中', erect: '塔吊組立中',
+  climb: '塔吊內爬作業中', needSlab: '需等上層樓板澆置並養護達標', crane: '等候塔吊爬離此樓層開口',
 };
 export const STATE_LABEL: Record<string, string> = {
   idle: '待命', travel: '移動中', task: '作業中', digging: '開挖中', loading: '裝載中', hauling: '運土中', dumping: '傾卸中', offsite: '場外運輸', offsiteWait: '場外等候', fetching: '出場購土', enRoute: '前往工地', docking: '就位中',

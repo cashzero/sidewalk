@@ -139,7 +139,7 @@ export function towerCraneModel(detail: () => VehicleDetail, load = towerCraneAs
       const angle = lja(e, 0, a), hy = lj(e, 2, a);
       // the mast as built so far and the top riding on it (or up the jacking cage)
       const S = e.j[9] !== undefined ? lj(e, 9, a) : TOWER_MAST.slewY;
-      const n = Math.max(0, Math.min(MAX_SECTIONS, Math.round(e.j[10] ?? 20))), base = e.j[18] ?? TOWER_MAST.base;
+      const n = Math.max(0, Math.min(MAX_SECTIONS, Math.round(e.j[10] ?? 20))), base = e.j[18] !== undefined ? lj(e, 18, a) : TOWER_MAST.base;
       const dir = tc.jackDir ?? 0;
       const mk = `${n}:${base.toFixed(3)}:${dir.toFixed(3)}`;
       if (rig.mastKey.v !== mk) {

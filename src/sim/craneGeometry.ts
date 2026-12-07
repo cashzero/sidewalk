@@ -202,18 +202,28 @@ export function rodDistance(rod: { a: P3; b: P3 }, x: number, z: number): number
 /**
  * Internal climbing: the mast stands in a slab opening of the host building, carried by a climbing frame and two
  * climbing beams on the slab of level `lv` (base frame), and held by a second frame two storeys up (collar frame). The
- * opening is `OPENING.half` either side of the mast axis; a guardrail stands `OPENING.rail` back from its edge.
+ * opening is `OPENING.half` either side of the mast axis; a guardrail stands `OPENING.rail` back from its edge
+ * (1.30 + 0.44 = 1.74 m from the axis, 4 cm clear of the 3.4 m climbing beams' ends at ±1.70 m).
  */
-export const OPENING = { half: 1.3, rail: 0.35, railH: 1.1 } as const;
-/** Climbing frame (爬升框): a steel ring round the mast, wedged at the slab; climbing beams (爬升梁) span the opening. */
+export const OPENING = { half: 1.3, rail: 0.44, railH: 1.1 } as const;
+/**
+ * Climbing frame (爬升框) and climbing beams (爬升梁): the two I-beams span the opening along local X at ±`beamOff`
+ * (z ∈ ±[1.17, 1.47], 7 cm clear of the mast chords at ±1.10), each resting 0.40 m on the solid slab at both ends;
+ * the steel ring frame sits on top of the beams (`beamH` + 6 mm clearance) and wedges around the mast.
+ */
 export const CLIMB = {
   frame: 1.5, frameIn: 1.16, frameH: 0.35,
-  beamLen: 3.4, beamH: 0.5, beamW: 0.3, beamOff: 0.9,
+  beamLen: 3.4, beamH: 0.5, beamW: 0.3, beamOff: 1.32,
+  /** Hydraulic jack stroke per step during internal climbing (4 strokes × 1.7 m = 6.8 m = 2 storeys). */
+  stroke: 1.7,
   /** Storeys per climb; a climb needs the slab `ahead` storeys above the base frame poured and cured. */
   storeys: 2, ahead: 4,
-  /** Mast sections of a climbing crane (fixed). */
+  /** Mast sections of a climbing crane (fixed: 11 × 2.8 = 30.8 m). */
   sections: 11,
 } as const;
+/** Installed parts of one climbing support level (ClimbRec.st bits) and bolted state. */
+export const CLIMB_BIT = { beamA: 1, beamB: 2, frame: 4, bolted: 8 } as const;
+export const CLIMB_DONE = 15;
 
 // ------------------------------------------------------------------ loose parts
 /**

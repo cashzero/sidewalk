@@ -4,6 +4,7 @@ import type { BuildingDef } from './layout.ts';
 import { bRect } from './layout.ts';
 import type { Material, Trade } from './config.ts';
 import { CURE_BLINDING, CURE_COLUMN, CURE_SLAB_SET, CURE_RAFT } from './config.ts';
+import { CLIMB, OPENING } from './craneGeometry.ts';
 
 export type ElemType = 'col' | 'beam' | 'slab' | 'raft' | 'gbeam' | 'pile' | 'wall' | 'facade' | 'fit' | 'roof' | 'scaf' | 'plug';
 /** ANCHOR: tie anchor plate cast into an edge beam; PATCH: facade hole of a tie rod made good after the crane left. */
@@ -95,7 +96,7 @@ export const WPS: Record<WPKind, WPSpec> = {
   patch: { label: '外牆附著孔修補', cat: 'worker', trade: 'facade', anim: 'install', flag: F.PATCH, dur: () => 18, amt: () => 0, stand: (k) => k - 1, crew: 2 },
   plugForm: { label: '樓板開口封模', cat: 'worker', trade: 'carpenter', mat: 'formwork', anim: 'hammer', flag: F.FORM, dur: () => 14, amt: () => 0.3, stand: (k) => k - 1, crew: 2 },
   plugRebar: { label: '樓板開口綁筋', cat: 'worker', trade: 'rebar', mat: 'rebar', anim: 'tie', flag: F.REBAR, dur: () => 12, amt: () => 0.1, stand: (k) => k, crew: 2 },
-  plugPour: { label: '樓板開口澆置', cat: 'pour', anim: 'vibrate', flag: F.CONC, dur: one, amt: () => 0, stand: (k) => k, crew: 2 },
+  plugPour: { label: '樓板開口澆置', cat: 'worker', trade: 'concrete', anim: 'vibrate', flag: F.CONC, dur: () => 22, amt: () => 0, stand: (k) => k, crew: 2 },
   plugCure: { label: '開口混凝土養護', cat: 'cure', anim: '', flag: F.CURED, dur: one, amt: () => 0, stand: (k) => k, crew: 0 },
   plugStrip: { label: '開口拆模', cat: 'worker', trade: 'carpenter', returns: 'formwork', anim: 'pry', flag: F.STRIP, dur: () => 8, amt: () => 0.3, stand: (k) => k - 1, crew: 2 },
 };
@@ -188,6 +189,21 @@ export class Building {
 
   /** Bay of the internal-climbing opening, if any (set by generateElements). */
   plugBay: [number, number] | null = null;
+  /** True if `e` is a floor slab bay that holds an internal-climbing opening. */
+  hasOpening(e: Elem): boolean {
+    return !!this.plugBay && e.t === 'slab' && e.lv >= 1 && e.ix === this.plugBay[0] && e.iz === this.plugBay[1];
+  }
+  /** The plug element filling the internal-climbing opening on slab level `lv`, if any. */
+  plugAt(lv: number): Elem | undefined {
+    if (!this.plugBay || lv < 1) return undefined;
+    return this.elems.find((e) => e.t === 'plug' && e.lv === lv);
+  }
+  /** Unclosed internal-climbing slab opening on level `lv` (for guardrails, worker clearance and fit-out). */
+  openHoleAt(lv: number): { cx: number; cz: number; half: number } | null {
+    const pl = this.plugAt(lv);
+    if (!pl || (pl.st & F.CONC)) return null;
+    return { cx: pl.x, cz: pl.z, half: OPENING.half };
+  }
   /** Tower-crane features of this building (ties with their anchor beams and slit facade panels; set by buildStatic). */
   crane: CraneOpts = {};
   generateElements(o: CraneOpts = {}) {
@@ -374,15 +390,20 @@ export class Building {
     const patches: number[] = [];
     if (craneOut >= 0) for (const t of o.ties ?? []) if (t.facades.length) patches[t.lv] = mk('patch', t.lv, 0, t.facades, [craneOut, facades[t.lv - 1]]);
     const plugs: number[] = [];
-    if (o.plugBay && craneOut >= 0) {
+    if (o.plugBay) {
+      let maxClimbBase = 0;
+      for (let lv = CLIMB.storeys; lv + CLIMB.ahead - CLIMB.storeys <= top; lv += CLIMB.storeys) maxClimbBase = lv;
       for (let s = 1; s <= top; s++) {
         const items = sel((e) => e.t === 'plug' && e.lv === s);
         if (!items.length) continue;
-        const pf = mk('plugForm', s, 0, items, [craneOut]);
+        // Openings below the crane's final base frame clear as the crane climbs up; upper ones wait for dismantling (P4).
+        const pfDeps = [...stripByLevel[s], ...(craneOut >= 0 && s >= maxClimbBase ? [craneOut] : [])];
+        const pf = mk('plugForm', s, 0, items, pfDeps);
         const pr = mk('plugRebar', s, 0, items, [pf]);
         const pp = mk('plugPour', s, 0, items, [pr]);
         const pc = mk('plugCure', s, 0, items, [pp]);
-        plugs.push(mk('plugStrip', s, 0, items, [pc]));
+        const ps = mk('plugStrip', s, 0, items, [pc]);
+        if (craneOut >= 0 || s < maxClimbBase) plugs.push(ps);
       }
     }
     // scaffolding is dismantled strictly top-down once the storey above is down and this storey's facade is closed;

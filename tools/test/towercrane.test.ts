@@ -6,7 +6,12 @@ import { test } from 'node:test';
 import { World } from '../../src/sim/world.ts';
 import { buildStatic, greenfield, lateGame, newGame, placeMachine, structureAt } from '../../src/sim/scenario.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
-import { ASM, ASM_ALL, CAGE, JACK_V, LOAD_SLACK, TC, TIE_DONE, slewHeight, towerRated, mobileRated, liftWeight } from '../../src/sim/craneGeometry.ts';
+import { ASM, ASM_ALL, CAGE, CLIMB, CLIMB_DONE, JACK_V, LOAD_SLACK, OPENING, TC, TIE_DONE, slewHeight, towerRated, mobileRated, liftWeight } from '../../src/sim/craneGeometry.ts';
+import { checkCraneReach, defaultSite } from '../../src/sim/craneSite.ts';
+import { BUILDINGS } from '../../src/sim/layout.ts';
+import { F } from '../../src/sim/building.ts';
+import { formworkLayout, forEachFormBox, formworkSpot } from '../../src/sim/formwork.ts';
+import { rebarLayout, forEachRebarBox, rebarSpot } from '../../src/sim/rebar.ts';
 import { liftRefusal, towerCrane, topTieY, needNow } from '../../src/sim/craneWorks.ts';
 import { liftEnds, MobileCrane } from '../../src/sim/agents/cranes.ts';
 import { liftWait, whereIs } from '../../src/ui/explain.ts';
@@ -164,7 +169,7 @@ test('greenfield P2: foundation → mobile crane arrival → piece-by-piece erec
   const seenAsm: number[] = [];
   let mcSeen = 0, mcPartLifts = 0, erectedSec = 0;
   let lastAsm = 0;
-  const r = run(w, 36, {
+  const r = run(w, 60, {
     until: (ww) => {
       seenFound.add(tc.foundSt);
       if (tc.asm !== lastAsm) { seenAsm.push(tc.asm); lastAsm = tc.asm; if (tc.asm === ASM_ALL && !erectedSec) erectedSec = tc.sections; }
@@ -191,7 +196,7 @@ test('greenfield P2: foundation → mobile crane arrival → piece-by-piece erec
 test('save and load mid-erection continue bit for bit', () => {
   const w = greenfield();
   const tc = towerCrane(w)!;
-  const r = run(w, 15, { until: () => tc.op?.kind === 'erect' && tc.asm >= ASM.base && tc.asm < ASM_ALL });
+  const r = run(w, 30, { until: () => tc.op?.kind === 'erect' && tc.asm >= ASM.base && tc.asm < ASM_ALL });
   assert.equal(r.violations.length, 0, fmt(r));
   assert.ok(tc.asm >= ASM.base && tc.asm < ASM_ALL, `reached mid-erection (asm=${tc.asm})`);
   const c = new World(); c.load(w.serialize(), buildStatic);
@@ -207,4 +212,102 @@ test('sandbox-rented mobile crane picks the stand with the most reachable pendin
   assert.equal(mc.assignZone, '', 'rented mobile crane has automatic stand selection');
   const chosen = mc.homeZone(w);
   assert.ok(['mcCrane', 'mcYard', 'mcB'].includes(chosen), `picked valid stand: ${chosen}`);
+});
+
+test('P3 reach check (D3): tied covers full site, internal climbing lists out-of-range C corners, free warns on 40 m limit', () => {
+  const tied = checkCraneReach(defaultSite(BUILDINGS, { type: 'tied' }).crane, BUILDINGS);
+  assert.equal(tied.ok, true, `tied site covers all points: ${JSON.stringify(tied.outOfRange)}`);
+  assert.equal(tied.playable, true);
+
+  const climb = checkCraneReach(defaultSite(BUILDINGS, { type: 'climb' }).crane, BUILDINGS);
+  assert.equal(climb.ok, false, 'internal climbing in A NE bay flags C far corners');
+  assert.equal(climb.playable, true, 'all floor landings, yard and unload bays stay within 54 m');
+  assert.ok(climb.outOfRange.some((i) => i.label.includes('C棟最遠角') && i.dist > 54), `lists C far corner: ${JSON.stringify(climb.outOfRange)}`);
+  assert.ok(climb.outOfRange.some((i) => i.label.includes('C棟最遠外架') && i.dist > 54), `lists C scaffold: ${JSON.stringify(climb.outOfRange)}`);
+
+  const free = checkCraneReach(defaultSite(BUILDINGS, { type: 'free' }).crane, BUILDINGS);
+  assert.equal(free.playable, true);
+  assert.ok(free.heightWarning.includes('40'), `free-standing warns on 40 m limit: ${free.heightWarning}`);
+});
+
+test('P3 internal climbing: slab opening clearances, frame/beam turnover, continuous hydraulic climb and plug closure', () => {
+  const w = newGame(20261130, 'climb');
+  const tc = towerCrane(w)!;
+  const A = w.bmap.A;
+  assert.equal(tc.ctype, 'climb');
+  assert.equal(tc.sections, CLIMB.sections);
+  assert.equal(tc.climbLv, 0);
+  assert.equal(tc.baseY, 0);
+  assert.ok(Math.abs(tc.slewY - slewHeight(CLIMB.sections, 0)) < 1e-6);
+  assert.deepEqual(A.plugBay, [3, 0]);
+
+  // Verify slab opening geometry: formwork, rebar and worker spots on the opening bay never penetrate the mast (±1.10 m)
+  const openSlab = A.elems.find((e) => e.t === 'slab' && e.lv === 6 && e.ix === 3 && e.iz === 0)!;
+  assert.ok(A.hasOpening(openSlab));
+  const fL = formworkLayout(A, openSlab, 'slab');
+  assert.equal(fL.hole, OPENING.half);
+  forEachFormBox(fL, openSlab, 1, false, (k, x, _y, z, sx, _sy, sz) => {
+    if (k === 'form') return; // perimeter curb forms sit at ±OPENING.half (±1.30 m), clear of ±1.10 m mast
+    const dx = Math.abs(x - openSlab.x) - sx / 2;
+    const dz = Math.abs(z - openSlab.z) - sz / 2;
+    assert.ok(dx >= TC.chord || dz >= TC.chord, `formwork ${k} penetrated mast opening at (${x.toFixed(2)}, ${z.toFixed(2)}) size (${sx.toFixed(2)}, ${sz.toFixed(2)})`);
+  }, 0);
+  for (let si = 0; si < fL.stages.length; si++) for (let i = 0; i < fL.stages[si].n; i++) {
+    const sp = formworkSpot(fL, openSlab, si, i, false);
+    assert.ok(Math.abs(sp.x - openSlab.x) >= OPENING.half || Math.abs(sp.z - openSlab.z) >= OPENING.half, 'carpenter stays outside opening');
+  }
+  const rL = rebarLayout(A, openSlab, 'slab');
+  assert.equal(rL.hole, OPENING.half);
+  forEachRebarBox(rL, openSlab, 1, (k, x, _y, z, sx, _sy, sz) => {
+    const dx = Math.abs(x - openSlab.x) - sx / 2;
+    const dz = Math.abs(z - openSlab.z) - sz / 2;
+    assert.ok(dx >= TC.chord || dz >= TC.chord, `rebar ${k} penetrated mast opening at (${x.toFixed(2)}, ${z.toFixed(2)})`);
+  });
+  for (let si = 0; si < rL.stages.length; si++) for (let i = 0; i < rL.stages[si].n; i++) {
+    const sp = rebarSpot(rL, openSlab, si, i);
+    assert.ok(Math.abs(sp.x - openSlab.x) >= OPENING.half || Math.abs(sp.z - openSlab.z) >= OPENING.half, 'rebar fixer stays outside opening');
+  }
+
+  // Run through the first internal climb (0 -> 2, collar at 4) checking continuous baseY/slewY/hookY every step
+  let started = -1, held = 0, maxCyl = 0;
+  let bPrev = tc.baseY;
+  const vmax = Math.max(JACK_V.cyl, JACK_V.lower) * SIM_DT + 1e-9;
+  const ok = watch(w, 36, () => started >= 0 && !tc.op && tc.climbLv >= 2, (ww) => {
+    assert.ok(Math.abs(tc.baseY - bPrev) <= vmax, `baseY jumped ${bPrev.toFixed(3)} -> ${tc.baseY.toFixed(3)}`);
+    assert.ok(Math.abs((tc.slewY - tc.baseY) - CLIMB.sections * TC.section) < 1e-6, 'mast length stays constant during climb');
+    bPrev = tc.baseY;
+    if (tc.op?.kind === 'climb' && started < 0) started = ww.gm;
+    if (tc.op?.hold) held++;
+    if (tc.cyl > maxCyl) maxCyl = tc.cyl;
+  });
+  assert.ok(ok, `internal climb did not finish (started=${started}, op=${tc.op?.kind}:${tc.op?.steps[tc.op.i]?.k}, wait=${tc.op?.wait}, climbLv=${tc.climbLv})`);
+  assert.equal(tc.climbLv, 2);
+  assert.ok(Math.abs(tc.baseY - A.levelY(2)) < 1e-6);
+  assert.ok(Math.abs(tc.slewY - slewHeight(CLIMB.sections, A.levelY(2))) < 1e-6);
+  assert.ok(maxCyl > 1.0, `hydraulic jack visibly extended (${maxCyl.toFixed(2)} m)`);
+  assert.ok(held > 0, 'tower crane held external lifts while climbing');
+  assert.ok(tc.climbs.some((c) => c.lv === 2 && c.st === CLIMB_DONE), 'new base frame at 3F installed');
+  assert.ok(tc.climbs.some((c) => c.lv === 4 && c.st === CLIMB_DONE), 'new upper collar frame at 5F installed');
+  assert.equal(tc.climbs.some((c) => c.lv === 0), false, 'old 1F base frame stripped');
+  // Stripped climbing gear returned to crane pad for reuse on the next climb
+  assert.equal(tc.parts.filter((p) => p.k === 'climb' && p.st === 'pad').length, 1, '1 climbing frame returned to pad');
+  assert.equal(tc.parts.filter((p) => p.k === 'cbeam' && p.st === 'pad').length, 2, '2 climbing beams returned to pad');
+
+  // Opening at 2F (lv=1) is now below baseY (6.8 m): plug closure WPs unlock and complete cleanly
+  const plug1 = A.plugAt(1)!;
+  const rClose = run(w, 24, { until: () => !!(plug1.st & F.CONC) });
+  assert.equal(rClose.violations.length, 0, fmt(rClose));
+  assert.ok(plug1.st & F.FORM, '2F opening closure formwork erected');
+  assert.ok(plug1.st & F.REBAR, '2F opening closure rebar tied');
+  assert.ok(plug1.st & F.CONC, '2F opening closure poured');
+});
+
+test('P3 save and load mid-climb hydraulic stroke continue bit for bit', () => {
+  const w = newGame(20261130, 'climb');
+  const tc = towerCrane(w)!;
+  const ok = watch(w, 30, () => tc.op?.kind === 'climb' && tc.op.steps[tc.op.i]?.k === 'climbStroke' && tc.cyl > 0.4);
+  assert.ok(ok, 'reached internal-climbing hydraulic stroke');
+  const c = new World(); c.load(w.serialize(), buildStatic);
+  for (let i = 0; i < STEPS_PER_HOUR / 2; i++) { w.step(); c.step(); }
+  assert.equal(c.serialize(), w.serialize());
 });

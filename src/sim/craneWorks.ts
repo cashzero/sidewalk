@@ -14,11 +14,11 @@ import { bRect, zoneById } from './layout.ts';
 import { CRANE_FEE, CURE_RAFT, LOT, LUNCH_START_MIN, WORK_END_MIN, WIND_JACK_LIMIT, type Trade } from './config.ts';
 import { SURF } from './terrain.ts';
 import {
-  TC, CAGE, CLIMB, HUNG_BOTTOM, HANDOVER_BOTTOM, JACK_V, LADDER, LADDER_V, COLLAR, PART, BED_CAP, PAD_DUNNAGE,
+  TC, CAGE, CLIMB, CLIMB_BIT, CLIMB_DONE, OPENING, HUNG_BOTTOM, HANDOVER_BOTTOM, JACK_V, LADDER, LADDER_V, COLLAR, PART, BED_CAP, CRANE_PAD, PAD_DUNNAGE,
   type PartKind, type P3, rot, unrot, slewHeight, sectionsFor, tieGeom, partDrop, padSlot, bedPartSlot, isUpright,
   liftWeight, towerRated, LOAD_SLACK, partCode, TIE, TIE_DONE, ASM, ASM_ALL,
 } from './craneGeometry.ts';
-import { buildingNeed, finalNeed, floorNeed, padRect } from './craneSite.ts';
+import { buildingNeed, climbLevels, finalNeed, floorNeed, maxClimbBaseLv, padRect } from './craneSite.ts';
 import { angleDiff, approach, wrapAngle } from '../core/math.ts';
 
 // ------------------------------------------------------------------ state types
@@ -37,7 +37,9 @@ export interface PartRec {
 export interface BedPart { id: number; k: PartKind; bed: number; len: number }
 /** A tie: slab level of the host's edge beam, installed parts (TIE bits). */
 export interface TieRec { lv: number; st: number }
-export { TIE, TIE_DONE };
+/** One internal-climbing support level: slab level, installed parts (CLIMB_BIT bits). */
+export interface ClimbRec { lv: number; st: number }
+export { TIE, TIE_DONE, CLIMB_BIT, CLIMB_DONE };
 
 export type OpKind = 'jack' | 'tie' | 'erect' | 'climb' | 'lower' | 'untie' | 'dismantle';
 export const OP_LABEL: Record<OpKind, string> = {
@@ -116,6 +118,7 @@ export function finalSections(w: World, tc: TowerCrane) { return sectionsFor(fin
  * enough to cover two more storeys after it, 3–5 sections at a time, never past the final height or the tie limit.
  */
 export function jackTarget(w: World, tc: TowerCrane): { n: number; need: number; blocked: string } {
+  if (tc.ctype === 'climb') return { n: 0, need: nextNeed(w, 1), blocked: '' };
   // after initial 4-section erection, self-jack immediately to working height (7 sections / 20.8 m, §5.1.5) so the jib clears pumps
   const need = Math.max(nextNeed(w, 1), slewHeight(7, tc.baseY));
   if (need <= tc.slewY + 1e-6) return { n: 0, need, blocked: '' };
@@ -124,6 +127,25 @@ export function jackTarget(w: World, tc: TowerCrane): { n: number; need: number;
   n = Math.min(n, tc.sections + TC.jackMax, fin, lim);
   if (n < min) return { n: 0, need, blocked: lim < min ? 'needTie' : 'final' };
   return { n, need, blocked: '' };
+}
+/**
+ * Next internal-climbing step (P3, §5.4): when the next cast slab would need more height than the crane has,
+ * climb `CLIMB.storeys` floors once the new upper collar-frame slab (`topLv`) is cast and cured.
+ */
+export function climbTarget(w: World, tc: TowerCrane): { nextLv: number; topLv: number; need: number; blocked: string; needLv: number } {
+  const need = nextNeed(w, 1);
+  if (tc.ctype !== 'climb') return { nextLv: -1, topLv: -1, need, blocked: '', needLv: -1 };
+  const host = w.site.crane.host ? w.bmap[w.site.crane.host] : undefined;
+  if (!host) return { nextLv: -1, topLv: -1, need, blocked: 'final', needLv: -1 };
+  if (need <= tc.slewY + 1e-6) return { nextLv: -1, topLv: -1, need, blocked: '', needLv: -1 };
+  const maxBase = maxClimbBaseLv(host);
+  const nextLv = tc.climbLv + CLIMB.storeys;
+  if (nextLv > maxBase) return { nextLv: -1, topLv: -1, need, blocked: 'final', needLv: -1 };
+  const topLv = Math.min(host.top, nextLv + CLIMB.storeys);
+  // both the new base slab and the upper collar slab must be cast and cured to tie-strength before taking crane loads
+  if (slabAge(w, host, nextLv) < TC.tieCure) return { nextLv: -1, topLv, need, blocked: 'needSlab', needLv: nextLv };
+  if (slabAge(w, host, topLv) < TC.tieCure) return { nextLv: -1, topLv, need, blocked: 'needSlab', needLv: topLv };
+  return { nextLv, topLv, need, blocked: '', needLv: -1 };
 }
 
 // ------------------------------------------------------------------ lifts: refusal and part ends
@@ -264,11 +286,21 @@ export function partPicked(w: World, t: Task) {
     }
   }
   p.st = 'hook'; p.truck = 0;
+  // removing a climbing frame / beam from an old lower floor: detach its installed bit right as the hook picks it up
+  if (t.d.rmBit && t.d.rmLv !== undefined) {
+    const rec = tc.climbs.find((c) => c.lv === t.d.rmLv);
+    if (rec) rec.st &= ~(t.d.rmBit as number);
+  }
 }
 /** A part set down (lift released it): on the pad, unless an operation takes it over. */
 export function partDropped(w: World, t: Task) {
   const tc = towerCrane(w); if (!tc) return;
   const p = partById(tc, t.d.part); if (!p) return;
+  // dismantled climbing gear returned to the crane pad stays there for reuse on the next climb (P3 §5.4)
+  if (t.d.toPad) {
+    p.st = 'pad'; p.op = 0; p.x = t.d.to.x; p.y = t.d.to.y; p.z = t.d.to.z; p.yaw = t.d.to.yaw ?? 0;
+    return;
+  }
   // an operation's part has been taken over (installed in the tie, on the introduction trolley...): no longer a part
   if (t.d.op) { tc.parts = tc.parts.filter((q) => q !== p); return; }
   p.st = 'pad'; p.x = t.d.to.x; p.y = t.d.to.y; p.z = t.d.to.z; p.yaw = t.d.to.yaw ?? 0;
@@ -309,8 +341,14 @@ function order(w: World, op: CraneOp, role: number, go: Station, act = 'idle') {
 function arrived(w: World, op: CraneOp, role: number) { const t = crewTaskOf(w, op.crew[role]); return !!t && t.d.at === 1; }
 function act(w: World, op: CraneOp, role: number, a: string) { const t = crewTaskOf(w, op.crew[role]); if (t) t.d.act = a; }
 
-/** Ground spot near the crane foot where the crew waits (role-staggered). */
-function waitSpot(tc: TowerCrane, role: number) { return L2W(tc, -1.3 + role * 1.3, LADDER.waitZ); }
+/** Ground spot where the crew waits (role-staggered; beside the crane pad for internal-climbing cranes inside a building). */
+function waitSpot(w: World, tc: TowerCrane, role: number) {
+  if (tc.ctype === 'climb') {
+    const pad = w.site.crane.pad ?? { x: 0, z: 6, yaw: 0 };
+    return { x: pad.x - 1.3 + role * 1.3, z: pad.z + CRANE_PAD.d / 2 + 0.8 };
+  }
+  return L2W(tc, -1.3 + role * 1.3, LADDER.waitZ);
+}
 /** Ground level in mast terms (the foundation top is 0). */
 const GROUND = -TC.base;
 /** Where an erector stands to sling a part on the pad: beside it, clear of the other parts. */
@@ -449,6 +487,64 @@ function startErect(w: World, tc: TowerCrane) {
   return op;
 }
 
+/**
+ * Internal climbing (P3, §5.4): fit climbing beams + climbing frame on the upper floor (reusing gear already on the
+ * crane pad from the previous climb, or ordering the first turnover set), hydraulically climb the whole mast up
+ * `CLIMB.storeys` floors in continuous strokes, lock onto the new base frame, then strip the old lowest frame & beams
+ * and hoist them back to the pad for the next climb.
+ */
+function startClimb(w: World, tc: TowerCrane, host: Building, nextLv: number, topLv: number) {
+  const curLv = tc.climbLv;
+  const fitLevels: number[] = [];
+  if (!tc.climbs.some((c) => c.lv === nextLv && c.st === CLIMB_DONE)) fitLevels.push(nextLv);
+  if (!tc.climbs.some((c) => c.lv === topLv && c.st === CLIMB_DONE)) fitLevels.push(topLv);
+  const needFrames = fitLevels.length, needBeams = fitLevels.length * 2;
+  const reuseFrames = tc.parts.filter((p) => p.k === 'climb' && p.st === 'pad' && p.op === 0).slice(0, needFrames);
+  const reuseBeams = tc.parts.filter((p) => p.k === 'cbeam' && p.st === 'pad' && p.op === 0).slice(0, needBeams);
+  const missing: PartKind[] = [
+    ...Array(Math.max(0, needBeams - reuseBeams.length)).fill('cbeam'),
+    ...Array(Math.max(0, needFrames - reuseFrames.length)).fill('climb'),
+  ];
+  const steps: OpStep[] = [];
+  if (missing.length) steps.push({ k: 'order', parts: missing, lead: 25 });
+  steps.push({ k: 'crew' });
+  for (const lv of fitLevels) {
+    steps.push(
+      { k: 'chk' }, { k: 'hold' }, { k: 'climbCrew', lv },
+      { k: 'liftClimb', part: 'cbeam0', lv }, { k: 'pull' }, { k: 'installClimb', lv, bit: CLIMB_BIT.beamA },
+      { k: 'liftClimb', part: 'cbeam1', lv }, { k: 'pull' }, { k: 'installClimb', lv, bit: CLIMB_BIT.beamB },
+      { k: 'liftClimb', part: 'climb', lv }, { k: 'pull' }, { k: 'installClimb', lv, bit: CLIMB_BIT.frame },
+      { k: 'climbBolt', lv },
+    );
+  }
+  const delta = host.levelY(nextLv) - tc.baseY;
+  const nStrokes = Math.max(1, Math.ceil(delta / CLIMB.stroke - 1e-6));
+  steps.push({ k: 'chk' }, { k: 'hold' }, { k: 'climbCrew', lv: nextLv }, { k: 'climbBalance' });
+  for (let i = 0; i < nStrokes; i++) {
+    const stepH = Math.min(CLIMB.stroke, delta - i * CLIMB.stroke);
+    steps.push({ k: 'climbStroke', stepH, ix: i + 1, tot: nStrokes }, { k: 'climbRetract' });
+  }
+  steps.push({ k: 'climbLock', lv: nextLv });
+  // strip and recover the old lowest support set back to the crane pad so the next climb reuses it
+  if (tc.climbs.some((c) => c.lv === curLv && c.st !== 0)) {
+    steps.push(
+      { k: 'chk' }, { k: 'hold' }, { k: 'climbCrew', lv: curLv },
+      { k: 'unboltClimb', lv: curLv },
+      { k: 'removeClimb', part: 'climb', lv: curLv, bit: CLIMB_BIT.frame },
+      { k: 'removeClimb', part: 'cbeam0', lv: curLv, bit: CLIMB_BIT.beamA },
+      { k: 'removeClimb', part: 'cbeam1', lv: curLv, bit: CLIMB_BIT.beamB },
+      { k: 'clearClimbRec', lv: curLv },
+    );
+  }
+  steps.push({ k: 'down' }, { k: 'unhold' }, { k: 'leave' }, { k: 'end' });
+  const op = newOp(tc, w, 'climb', steps, { n: nStrokes, lv: nextLv, b: host.id });
+  for (const p of [...reuseFrames, ...reuseBeams]) p.op = op.id;
+  for (const lv of fitLevels) if (!tc.climbs.some((c) => c.lv === lv)) tc.climbs.push({ lv, st: 0 });
+  w.inv.pay(w.gm, CRANE_FEE.climb + (missing.length ? CRANE_FEE.climbGear : 0), 'crane', `塔吊內爬（${w.construction.levelName(host, curLv)} → ${w.construction.levelName(host, nextLv)}）`);
+  w.log(`塔吊安排內爬：${host.def.name} ${w.construction.levelName(host, curLv)} → ${w.construction.levelName(host, nextLv)}（回轉面 ${slewHeight(tc.sections, host.levelY(nextLv)).toFixed(1)} m）`, 'order', { e: tc.id, b: host.id });
+  return op;
+}
+
 // ------------------------------------------------------------------ planner (2 Hz)
 export function craneWP(w: World, b: Building, kind: WP['kind'], lv: number): WP | undefined {
   for (const id of b.wps) { const wp = w.wps[id]; if (wp.kind === kind && wp.lv === lv) return wp; }
@@ -486,6 +582,12 @@ export function updateCraneWorks(w: World) {
       startTie(w, tc, host, lv);
       return;
     }
+  }
+  if (c.type === 'climb') {
+    const ct = climbTarget(w, tc);
+    tc.block = ct.blocked;
+    if (host && ct.nextLv >= 0) startClimb(w, tc, host, ct.nextLv, ct.topLv);
+    return;
   }
   const j = jackTarget(w, tc);
   tc.block = j.blocked;
@@ -659,7 +761,7 @@ function stepOp(w: World, tc: TowerCrane, op: CraneOp, s: OpStep, dt: number): {
       act(w, op, ROLE.A, 'pry'); act(w, op, ROLE.B, 'pry');
       const d = L.d.pullTo as number;
       tc.pull = approach(tc.pull, d, 0.12 * dt);
-      op.wait = 'tie';
+      op.wait = op.kind === 'climb' ? 'climb' : 'tie';
       return R(Math.abs(tc.pull - d) < 1e-9);
     }
     case 'install': return install(w, tc, op);
@@ -716,6 +818,81 @@ function stepOp(w: World, tc: TowerCrane, op: CraneOp, s: OpStep, dt: number): {
       op.mc = 0;
       return R(true);
     }
+    // ---------------------------------------------------------------- P3: internal climbing
+    case 'climbCrew': return climbCrewStep(w, tc, op, s.lv as number);
+    case 'liftClimb': return liftClimbPart(w, tc, op, s);
+    case 'installClimb': return installClimbStep(w, tc, op, s);
+    case 'climbBolt': {
+      const host = w.bmap[op.b], lv = s.lv as number;
+      const [spA, spB] = climbFloorSpots(host, tc, lv);
+      order(w, op, ROLE.A, spA, 'drill'); order(w, op, ROLE.B, spB, 'drill');
+      order(w, op, ROLE.G, { s: 'wait' }, 'idle');
+      op.wait = 'climb';
+      if (!arrived(w, op, ROLE.A) || !arrived(w, op, ROLE.B)) return R(false);
+      s.tt = (s.tt ?? 0) + dt * w.workFactor();
+      if (s.tt < 18) return R(false);
+      const rec = tc.climbs.find((c) => c.lv === lv);
+      if (rec) rec.st |= CLIMB_BIT.bolted;
+      act(w, op, ROLE.A, 'idle'); act(w, op, ROLE.B, 'idle');
+      return R(true);
+    }
+    case 'climbBalance': {
+      if (tc.taskId) return R(false);
+      tc.rMin = TC.trolleyMin;
+      const p = L2W(tc, 0, 12);
+      const ok = tc.drive(dt, p.x, tc.slewY - TC.hookTop - 1.0, p.z, false);
+      op.wait = 'climb';
+      return R(ok, true);
+    }
+    case 'climbStroke': {
+      s.p = s.p ?? 0;
+      const goal = (s.stepH as number) ?? CLIMB.stroke;
+      act(w, op, ROLE.A, 'pry'); act(w, op, ROLE.B, 'signal');
+      const d = Math.min(goal - s.p, JACK_V.cyl * dt);
+      s.p += d; tc.cyl += d; tc.baseY += d; tc.slewY += d; tc.hookY += d;
+      op.wait = 'climb';
+      return R(s.p >= goal - 1e-9);
+    }
+    case 'climbRetract': {
+      act(w, op, ROLE.A, 'pry'); act(w, op, ROLE.B, 'idle');
+      tc.cyl = approach(tc.cyl, 0, JACK_V.retract * dt);
+      op.wait = 'climb';
+      return R(tc.cyl === 0);
+    }
+    case 'climbLock': {
+      const host = w.bmap[op.b], lv = s.lv as number;
+      act(w, op, ROLE.A, 'drill'); act(w, op, ROLE.B, 'drill');
+      s.tt = (s.tt ?? 0) + dt * w.workFactor();
+      op.wait = 'climb';
+      if (s.tt < 14) return R(false);
+      tc.climbLv = lv;
+      tc.baseY = host.levelY(lv);
+      tc.slewY = slewHeight(tc.sections, tc.baseY);
+      tc.cyl = 0;
+      op.done++;
+      act(w, op, ROLE.A, 'idle'); act(w, op, ROLE.B, 'idle');
+      return R(true);
+    }
+    case 'unboltClimb': {
+      const host = w.bmap[op.b], lv = s.lv as number;
+      const [spA, spB] = climbFloorSpots(host, tc, lv);
+      order(w, op, ROLE.A, spA, 'drill'); order(w, op, ROLE.B, spB, 'drill');
+      order(w, op, ROLE.G, { s: 'wait' }, 'idle');
+      op.wait = 'climb';
+      if (!arrived(w, op, ROLE.A) || !arrived(w, op, ROLE.B)) return R(false);
+      s.tt = (s.tt ?? 0) + dt * w.workFactor();
+      if (s.tt < 12) return R(false);
+      const rec = tc.climbs.find((c) => c.lv === lv);
+      if (rec) rec.st &= ~CLIMB_BIT.bolted;
+      act(w, op, ROLE.A, 'idle'); act(w, op, ROLE.B, 'idle');
+      return R(true);
+    }
+    case 'removeClimb': return removeClimbPart(w, tc, op, s);
+    case 'clearClimbRec': {
+      const lv = s.lv as number;
+      tc.climbs = tc.climbs.filter((c) => c.lv !== lv);
+      return R(true);
+    }
     default:
       return R(true);
   }
@@ -742,6 +919,8 @@ function windRewind(w: World, tc: TowerCrane, op: CraneOp): boolean {
   if (op.steps[j].k !== 'chk') return false;
   if (L) {
     const mine = lifter && lifter.taskId === L.id;
+    // discard temporary air-spawned climbing part if wind aborted before pick-up
+    if (L.d.toPad && L.d.part) tc.parts = tc.parts.filter((q) => !(q.id === L.d.part && q.st === 'air'));
     w.tasks.cancel(w, L);
     if (mine && lifter) { lifter.lift = { phase: '', t: 0 }; lifter.slingT = 0; lifter.slingPart = ''; lifter.slingLen = 0; }
   }
@@ -1099,6 +1278,113 @@ function erectBoltStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep, dt: num
   return R(!L);
 }
 
+// ------------------------------------------------------------------ P3: internal climbing helpers
+/** Two staggered floor spots outside the opening guardrails on level `lv` of the host building. */
+function climbFloorSpots(host: Building, tc: TowerCrane, lv: number): [Station, Station] {
+  const r = bRect(host.def);
+  const off = OPENING.half + OPENING.rail + 0.35; // 2.09 m from mast axis (outside guardrail, inside 3 m bay half-width)
+  const xA = Math.max(r.x0 + 0.45, tc.x - off);
+  const xB = Math.min(r.x1 - 0.45, tc.x + off);
+  const z = Math.min(r.z1 - 0.45, Math.max(r.z0 + 0.45, tc.z));
+  return [
+    { s: 'b', b: host.id, lv, x: xA, z, yaw: Math.PI / 2 },
+    { s: 'b', b: host.id, lv, x: xB, z, yaw: -Math.PI / 2 },
+  ];
+}
+/** Clear exterior hoisting point north of the host building's climbing bay (r = 6.4 m from mast, clear of scaffold). */
+function climbEdgePoint(host: Building, tc: TowerCrane, lv: number, k: PartKind): { x: number; y: number; z: number; yaw: number } {
+  const r = bRect(host.def);
+  const yOff = k === 'climb' ? CLIMB.beamH + 0.006 : 0.006;
+  return { x: tc.x, y: host.levelY(lv) + yOff, z: r.z0 - 3.4, yaw: k === 'cbeam' ? Math.PI / 2 : 0 };
+}
+function climbCrewStep(w: World, tc: TowerCrane, op: CraneOp, lv: number): { done: boolean; drove: boolean } {
+  if (windRewind(w, tc, op)) return R(false);
+  const host = w.bmap[op.b];
+  const [spA, spB] = climbFloorSpots(host, tc, lv);
+  order(w, op, ROLE.A, spA, 'idle');
+  order(w, op, ROLE.B, spB, 'idle');
+  order(w, op, ROLE.G, { s: 'wait' }, 'idle');
+  op.wait = 'crewMove';
+  return R(arrived(w, op, ROLE.A) && arrived(w, op, ROLE.B));
+}
+function liftClimbPart(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: boolean; drove: boolean } {
+  op.wait = 'climb';
+  if (windRewind(w, tc, op)) return R(false);
+  if (op.ph === 0) {
+    const k: PartKind = s.part === 'climb' ? 'climb' : 'cbeam';
+    const p = tc.parts.find((q) => q.op === op.id && q.k === k && q.st === 'pad')
+      ?? tc.parts.find((q) => q.k === k && q.st === 'pad');
+    if (!p) return R(true);
+    p.op = op.id;
+    const host = w.bmap[op.b], lv = s.lv as number;
+    const edge = climbEdgePoint(host, tc, lv, k);
+    const t = w.tasks.add(w, {
+      type: 'lift', prio: 30, kinds: ['towerCrane'], fixed: tc.id, x: p.x, z: p.z, zone: '', b: op.b,
+      label: `吊內爬件 ${PART[k].label}（${w.construction.levelName(host, lv)}）`,
+      d: {
+        op: op.id, part: p.id, pk: k,
+        from: { type: 'point', x: p.x, y: p.y, z: p.z, yaw: p.yaw },
+        to: { type: 'point', ...edge },
+        hold: 1, rig: ROLE.G, mat: '', units: 1, pullTo: 2.0, pullYaw: 0,
+      },
+    });
+    op.lift = t.id; op.ph = 1;
+    const rs = rigSpot(w, tc, p);
+    order(w, op, ROLE.G, { s: 'g', x: rs.x, z: rs.z, yaw: rs.yaw }, 'idle');
+  }
+  const L = opLift(w, op);
+  if (L && tc.taskId === L.id && tc.lift.phase === 'held') { tc.pullYaw = L.d.pullYaw; return R(true); }
+  return R(!L);
+}
+function installClimbStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: boolean; drove: boolean } {
+  op.wait = 'climb';
+  const L = opLift(w, op);
+  if (op.ph === 0) {
+    if (L) {
+      act(w, op, ROLE.A, 'drill'); act(w, op, ROLE.B, 'drill');
+      if (op.t < 4) return R(false);
+      const lv = s.lv as number;
+      let rec = tc.climbs.find((c) => c.lv === lv);
+      if (!rec) { rec = { lv, st: 0 }; tc.climbs.push(rec); }
+      rec.st |= s.bit as number;
+      tc.loadPart = '';
+      L.d.rel = 1;
+    }
+    order(w, op, ROLE.G, { s: 'wait' }, 'idle');
+    op.ph = 1;
+  }
+  act(w, op, ROLE.A, 'idle'); act(w, op, ROLE.B, 'idle');
+  return R(!L);
+}
+function removeClimbPart(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: boolean; drove: boolean } {
+  op.wait = 'climb';
+  if (windRewind(w, tc, op)) return R(false);
+  const lv = s.lv as number, bit = s.bit as number;
+  if (op.ph === 0) {
+    const rec = tc.climbs.find((c) => c.lv === lv);
+    if (!rec || !(rec.st & bit)) return R(true);
+    const k: PartKind = s.part === 'climb' ? 'climb' : 'cbeam';
+    const host = w.bmap[op.b];
+    const edge = climbEdgePoint(host, tc, lv, k);
+    const p = newPart(tc, k, op.id, 0, 0);
+    p.st = 'air'; p.x = edge.x; p.y = edge.y; p.z = edge.z; p.yaw = edge.yaw;
+    const to = padPose(w, k, p.slot);
+    const t = w.tasks.add(w, {
+      type: 'lift', prio: 30, kinds: ['towerCrane'], fixed: tc.id, x: edge.x, z: edge.z, zone: '', b: op.b,
+      label: `拆運內爬件 ${PART[k].label}（${w.construction.levelName(host, lv)} → 堆置墊）`,
+      d: {
+        op: op.id, part: p.id, pk: k, toPad: 1, rmLv: lv, rmBit: bit,
+        from: { type: 'point', ...edge },
+        to: { type: 'point', ...to },
+        rig: ROLE.A, mat: '', units: 1,
+      },
+    });
+    op.lift = t.id; op.ph = 1;
+  }
+  const L = opLift(w, op);
+  return R(!L);
+}
+
 function endOp(w: World, tc: TowerCrane, op: CraneOp): boolean {
   if (op.kind === 'jack') {
     w.log(`塔吊頂升完成：${tc.sections} 節，回轉面 ${tc.slewY.toFixed(1)} m`, 'milestone', { e: tc.id });
@@ -1109,6 +1395,9 @@ function endOp(w: World, tc: TowerCrane, op: CraneOp): boolean {
     w.log(`塔吊附著完成：${host.def.name} ${w.construction.levelName(host, op.lv)}樓板邊梁`, 'milestone', { e: tc.id, b: host.id });
   } else if (op.kind === 'erect') {
     w.log(`塔吊組立完成：${tc.sections} 節，回轉面 ${tc.slewY.toFixed(1)} m，開始接手場內吊運並自升至工作高度`, 'milestone', { e: tc.id });
+  } else if (op.kind === 'climb') {
+    const host = w.bmap[op.b];
+    w.log(`塔吊內爬完成：底座升至 ${host.def.name} ${w.construction.levelName(host, tc.climbLv)}，回轉面 ${tc.slewY.toFixed(1)} m`, 'milestone', { e: tc.id, b: host.id });
   }
   for (const id of op.crew) { const wk = w.ent(id) as Worker | undefined; if (wk && !wk.removed) { wk.dismissed = true; if (!wk.onSite) wk.removed = true; } }
   return true;
@@ -1259,7 +1548,7 @@ export function crewTask(w: World, wk: Worker, t: Task, dt: number) {
       wk.goTo(w, { mode: 'b', b: go.b, level: go.lv, x: go.x, z: go.z });
       return;
     case 'g': case 'wait': {
-      const p = go.s === 'g' ? go : { ...waitSpot(tc, (t.d.role as number) ?? 0), yaw: tc.jackDir + Math.PI };
+      const p = go.s === 'g' ? go : { ...waitSpot(w, tc, (t.d.role as number) ?? 0), yaw: tc.jackDir + Math.PI };
       if (wk.mode !== 'b' && Math.hypot(wk.x - p.x, wk.z - p.z) < 0.05) {
         wk.yaw = p.yaw; wk.anim = t.d.act || 'idle'; wk.speed = 0; t.d.at = 1; return;
       }
@@ -1288,6 +1577,26 @@ export function settleCrane(w: World, tc: TowerCrane) {
   }
   tc.foundSt = 5; tc.foundP = 1; tc.foundCureEnd = 0; tc.asm = ASM_ALL;
   const host = c.host ? w.bmap[c.host] : undefined;
+  if (host && c.type === 'climb') {
+    tc.sections = CLIMB.sections;
+    const need = needNow(w), stTop = host.structureTop();
+    const lvs = climbLevels(host);
+    let baseLv = 0;
+    for (const lv of lvs) {
+      if (lv > Math.max(0, stTop - CLIMB.storeys)) break;
+      baseLv = lv;
+      if (slewHeight(CLIMB.sections, host.levelY(lv)) >= need - 1e-6) break;
+    }
+    tc.climbLv = baseLv;
+    tc.baseY = host.levelY(baseLv);
+    tc.slewY = slewHeight(CLIMB.sections, tc.baseY);
+    tc.climbs = [{ lv: baseLv, st: CLIMB_DONE }];
+    if (baseLv + CLIMB.storeys <= stTop) tc.climbs.push({ lv: baseLv + CLIMB.storeys, st: CLIMB_DONE });
+    tc.hookY = Math.min(tc.hookY, tc.slewY - TC.hookTop - 2);
+    tc.syncJ();
+    tc.snapshot();
+    return;
+  }
   if (host && c.type === 'tied') {
     for (const lv of c.ties) {
       if (lv > host.structureTop() - 1) continue;
@@ -1310,7 +1619,8 @@ export function settleCrane(w: World, tc: TowerCrane) {
 export function opStatus(tc: TowerCrane): string {
   const op = tc.op; if (!op) return '';
   const s = op.steps[op.i];
-  const sec = op.kind === 'jack' ? `（第 ${Math.min(op.n, op.done + 1)}/${op.n} 節）` : '';
+  const sec = op.kind === 'jack' ? `（第 ${Math.min(op.n, op.done + 1)}/${op.n} 節）`
+    : op.kind === 'climb' && s?.k === 'climbStroke' ? `（衝程 ${s.ix}/${s.tot}）` : '';
   const what: Record<string, string> = {
     order: '等候零件運到', crew: '等候安裝隊進場', chk: '休息中（作業暫停）', hold: '等候目前吊運完成', up: '安裝隊爬上塔身',
     down: '安裝隊下塔', leave: '安裝隊離場', end: '收尾', liftSec: '吊標準節上引進軌道', handover: '標準節掛上引進小車',
@@ -1320,13 +1630,19 @@ export function opStatus(tc: TowerCrane): string {
     fDig: '塔吊基礎開挖', fPc: '塔吊基礎 PC 墊層', fRebar: '塔吊基礎鋼筋籠與預埋支腳', fPour: '塔吊基礎混凝土澆置', fCure: '塔吊基礎養護中',
     mcIn: '等候移動式吊車就位', slewTo: '迴轉對位', pinJib: '地面插銷組裝吊臂段',
     erectPart: `吊裝${PART[s?.part as PartKind]?.label ?? '組立件'}`, erectBolt: '高空鎖固組立件', mcOut: '移動式吊車收機離場',
+    climbCrew: '安裝隊前往爬升樓層', liftClimb: '吊裝爬升框／爬升梁', installClimb: '定位安裝爬升框／爬升梁',
+    climbBolt: '楔緊爬升框與固定銷軸', climbBalance: '迴轉鎖定與平衡對位', climbStroke: '液壓缸頂升塔身',
+    climbRetract: '油缸收回換步', climbLock: '新樓層承重鎖固', unboltClimb: '拆下層爬升框螺栓',
+    removeClimb: '拆運下層爬升框／梁回堆置墊周轉', clearClimbRec: '下層開口淨空完成',
   };
   return `${OP_LABEL[op.kind]}${sec}：${what[s?.k ?? ''] ?? s?.k ?? ''}`;
 }
 /** Wait reason labels used by the UI (kept here next to the rules that produce them). */
 export const CRANE_WAIT: Record<string, string> = {
   craneOp: '塔吊作業中停吊', craneLow: '塔吊高度不足（等候頂升）', craneDown: '塔吊未組立', overload: '超出額定起重量',
-  needTie: '需先安裝附著才能再頂升', parts: '等候塔吊零件運到', crew: '等候塔吊安裝隊', break: '安裝隊休息中', craneBusy: '等候目前吊運完成',
-  crewMove: '安裝隊移動中', jack: '頂升中', tie: '附著安裝中', found: '塔吊基礎施工中', erectMc: '等候移動式吊車進場就位', erect: '塔吊組立吊裝中',
+  needTie: '需先安裝附著才能再頂升', needSlab: '需等上層樓板澆置並養護達標才能內爬',
+  parts: '等候塔吊零件運到', crew: '等候塔吊安裝隊', break: '安裝隊休息中', craneBusy: '等候目前吊運完成',
+  crewMove: '安裝隊移動中', jack: '頂升中', tie: '附著安裝中', climb: '內爬作業中',
+  found: '塔吊基礎施工中', erectMc: '等候移動式吊車進場就位', erect: '塔吊組立吊裝中',
 };
 export { CLIMB };

@@ -11,6 +11,7 @@ import { bRect } from './layout.ts';
 import { hash2 } from '../core/rng.ts';
 import { clamp } from '../core/math.ts';
 import { RUNG, RUNG_MAX, REACH, rungFor } from './rebar.ts';
+import { OPENING } from './craneGeometry.ts';
 
 export type FormKind = 'raft' | 'col' | 'wall' | 'beam' | 'slab';
 export type FormStageKind = 'panel' | 'waler' | 'clamp' | 'brace' | 'prop' | 'soffit' | 'side' | 'bearer' | 'joist' | 'deck';
@@ -53,8 +54,8 @@ export interface FormLayout {
   tiers: number; colFaces: number[];
   /** Wall panel columns, slab prop/deck grids. */
   nCol: number; pnx: number; pnz: number; dnx: number; dnz: number;
-  /** Slab clear bay inside beam side forms. */
-  clearW: number; clearD: number;
+  /** Slab clear bay inside beam side forms; half-size of internal-climbing opening (0 = solid slab). */
+  clearW: number; clearD: number; hole: number;
   /** Building outline for clamping carpenter spots inside. */
   rx0: number; rz0: number; rx1: number; rz1: number;
   /** Raft perimeter outer edges. */
@@ -77,6 +78,7 @@ export function formworkKindFor(wpKind: string, e: Elem): FormKind | null {
   if ((wpKind === 'colForm' || wpKind === 'colStrip') && e.t === 'wall') return 'wall';
   if ((wpKind === 'slabForm' || wpKind === 'slabStrip') && e.t === 'beam') return 'beam';
   if ((wpKind === 'slabForm' || wpKind === 'slabStrip') && e.t === 'slab') return 'slab';
+  if ((wpKind === 'plugForm' || wpKind === 'plugStrip') && e.t === 'plug') return 'slab';
   return null;
 }
 
@@ -92,7 +94,7 @@ export function formworkLayout(b: Building, e: Elem, kind: FormKind): FormLayout
   const L: FormLayout = {
     kind, id: e.id, x: e.x, z: e.z, w: e.w, d: e.d, y0: 0, stand: 0, h: 0, colSize: b.colSize,
     len: 0, span: 0, ax: 1, az: 0, nx2: 0, nz2: 1, tiers: 1, colFaces: [0, 1, 2, 3],
-    nCol: 0, pnx: 0, pnz: 0, dnx: 0, dnz: 0, clearW: 0, clearD: 0,
+    nCol: 0, pnx: 0, pnz: 0, dnx: 0, dnz: 0, clearW: 0, clearD: 0, hole: 0,
     rx0: r.x0, rz0: r.z0, rx1: r.x1, rz1: r.z1, edges: [], braceDirs: [], stages: [], stripOrder: [], total: 0,
   };
   const st = (k: FormStageKind, n: number, cols = 1) => { if (n > 0) L.stages.push({ k, n, cols, cost: COST[k] }); };
@@ -161,13 +163,15 @@ export function formworkLayout(b: Building, e: Elem, kind: FormKind): FormLayout
   } else {
     L.y0 = L.stand = b.levelY(e.lv - 1);
     L.h = b.levelY(e.lv) - L.y0;
-    L.clearW = Math.max(0.6, e.w - 0.50);
-    L.clearD = Math.max(0.6, e.d - 0.50);
+    const isPlug = e.t === 'plug';
+    L.clearW = isPlug ? Math.max(0.6, e.w - 0.04) : Math.max(0.6, e.w - 0.50);
+    L.clearD = isPlug ? Math.max(0.6, e.d - 0.04) : Math.max(0.6, e.d - 0.50);
+    L.hole = !isPlug && b.hasOpening(e) ? OPENING.half : 0;
     L.pnx = count(L.clearW, 2.0, 2);
     L.pnz = count(L.clearD, 2.0, 2);
     L.dnx = count(L.clearW, 1.4, 2);
     L.dnz = count(L.clearD, 2.0, 2);
-    const nJoist = count(L.clearW, 0.95, 4);
+    const nJoist = count(L.clearW, 0.95, isPlug ? 2 : 4);
     st('prop', L.pnx * L.pnz, L.pnx);
     st('bearer', L.pnz);
     st('joist', nJoist);
@@ -317,7 +321,8 @@ export function formworkSpot(L: FormLayout, e: Elem, si: number, i: number, stri
   }
 
   // slab: lower floor under the bay, margin 1.15 m off beam lines so clear of beam carpenters (0.65 m)
-  const m = 1.15;
+  const isPlug = e.t === 'plug';
+  const m = isPlug ? 0.35 : 1.15;
   let lx = 0, lz = 0, yaw = 0;
   if (st.k === 'prop') {
     const { r, c } = gridRC(L.pnx, i);
@@ -334,12 +339,15 @@ export function formworkSpot(L: FormLayout, e: Elem, si: number, i: number, stri
     lx = at(L.clearW, L.dnx, c); lz = at(L.clearD, L.dnz, r);
     yaw = r % 2 ? -Math.PI / 2 : Math.PI / 2;
   }
-  void e;
-  return {
-    x: L.x + clamp(lx, -L.w / 2 + m, L.w / 2 - m),
-    z: L.z + clamp(lz, -L.d / 2 + m, L.d / 2 - m),
-    yaw, y: L.stand, rung: 0, anim: act(st.k !== 'prop'),
-  };
+  lx = clamp(lx, -L.w / 2 + m, L.w / 2 - m);
+  lz = clamp(lz, -L.d / 2 + m, L.d / 2 - m);
+  // keep carpenters outside an internal-climbing mast opening on the floor below
+  if (L.hole > 0 && Math.abs(lx) < L.hole + 0.55 && Math.abs(lz) < L.hole + 0.55) {
+    const out = L.hole + 0.65;
+    if (Math.abs(lx) >= Math.abs(lz)) lx = (lx >= 0 ? 1 : -1) * Math.min(L.w / 2 - 0.5, out);
+    else lz = (lz >= 0 ? 1 : -1) * Math.min(L.d / 2 - 0.5, out);
+  }
+  return { x: L.x + lx, z: L.z + lz, yaw, y: L.stand, rung: 0, anim: act(st.k !== 'prop') };
 }
 
 /** Seconds the carpenter spends walking, climbing and setting/folding a step ladder during this item. */
@@ -535,21 +543,74 @@ export function forEachFormBox(L: FormLayout, e: Elem, wk: number, strip: boolea
         }
       } else {
         // slab: vertical layers stacked with >= 2.5 mm clearances so zero faces are ever coplanar
-        const bot = L.h - 0.20;
+        const bot = L.h - 0.20, H = L.hole;
         if (st.k === 'prop') {
           const ph = bot - 0.165 - 0.005;
           if (ph > 0.3) {
             const { r, c } = gridRC(L.pnx, i);
-            put('prop', at(L.clearW - 0.6, L.pnx, c), 0.005, at(L.clearD - 0.6, L.pnz, r), 1, ph, 1);
+            const px = at(L.clearW - 0.6, L.pnx, c), pz = at(L.clearD - 0.6, L.pnz, r);
+            if (!(H > 0 && Math.abs(px) < H + 0.16 && Math.abs(pz) < H + 0.16)) {
+              put('prop', px, 0.005, pz, 1, ph, 1);
+            }
           }
         } else if (st.k === 'bearer') {
-          put('waler', 0, bot - 0.135, at(L.clearD - 0.6, L.pnz, i), L.clearW - 0.04, 0.055, 0.055);
+          const bz = at(L.clearD - 0.6, L.pnz, i);
+          const half = (L.clearW - 0.04) / 2;
+          if (H > 0 && Math.abs(bz) < H + 0.12) {
+            const cut = H + 0.08;
+            if (half - cut > 0.15) {
+              const seg = half - cut;
+              put('waler', -(cut + seg / 2), bot - 0.135, bz, seg, 0.055, 0.055);
+              put('waler', cut + seg / 2, bot - 0.135, bz, seg, 0.055, 0.055);
+            }
+          } else {
+            put('waler', 0, bot - 0.135, bz, L.clearW - 0.04, 0.055, 0.055);
+          }
         } else if (st.k === 'joist') {
-          if (lod < 2) put('waler', at(L.clearW - 0.3, st.n, i), bot - 0.075, 0, 0.045, 0.055, L.clearD - 0.04);
+          if (lod < 2) {
+            const jx = at(L.clearW - 0.3, st.n, i);
+            const half = (L.clearD - 0.04) / 2;
+            if (H > 0 && Math.abs(jx) < H + 0.12) {
+              const cut = H + 0.08;
+              if (half - cut > 0.15) {
+                const seg = half - cut;
+                put('waler', jx, bot - 0.075, -(cut + seg / 2), 0.045, 0.055, seg);
+                put('waler', jx, bot - 0.075, cut + seg / 2, 0.045, 0.055, seg);
+              }
+            } else {
+              put('waler', jx, bot - 0.075, 0, 0.045, 0.055, L.clearD - 0.04);
+            }
+          }
         } else {
           const { r, c } = gridRC(L.dnx, i);
           const sw = L.clearW / L.dnx - 0.008, sd = L.clearD / L.dnz - 0.008;
-          put('deck', at(L.clearW, L.dnx, c), bot - 0.025, at(L.clearD, L.dnz, r), sw, 0.036, sd);
+          const dx = at(L.clearW, L.dnx, c), dz = at(L.clearD, L.dnz, r);
+          if (H > 0) {
+            // clip plywood sheet against the [-H, H]^2 slab opening (zero penetration into the mast)
+            const x0 = dx - sw / 2, x1 = dx + sw / 2, z0 = dz - sd / 2, z1 = dz + sd / 2;
+            if (x1 <= -H || x0 >= H || z1 <= -H || z0 >= H) {
+              put('deck', dx, bot - 0.025, dz, sw, 0.036, sd);
+            } else {
+              // up to 4 non-overlapping strips outside [-H, H]^2
+              if (z0 < -H - 0.05) put('deck', dx, bot - 0.025, (z0 - H) / 2, sw, 0.036, -H - z0);
+              if (z1 > H + 0.05) put('deck', dx, bot - 0.025, (H + z1) / 2, sw, 0.036, z1 - H);
+              const mz0 = Math.max(z0, -H + 0.003), mz1 = Math.min(z1, H - 0.003);
+              if (mz1 - mz0 > 0.05) {
+                if (x0 < -H - 0.05) put('deck', (x0 - H) / 2, bot - 0.025, (mz0 + mz1) / 2, -H - x0, 0.036, mz1 - mz0);
+                if (x1 > H + 0.05) put('deck', (H + x1) / 2, bot - 0.025, (mz0 + mz1) / 2, x1 - H, 0.036, mz1 - mz0);
+              }
+            }
+            // emit perimeter timber curb forms around the opening once the last deck sheet is laid
+            if (i === st.n - 1) {
+              const ch = 0.195, cy = L.h - ch / 2 - 0.002, t = 0.04, o = H - t / 2 - 0.003;
+              put('form', 0, cy, -o, 2 * (H - 0.003), ch, t);
+              put('form', 0, cy, o, 2 * (H - 0.003), ch, t);
+              put('form', -o, cy, 0, t, ch, 2 * (H - t - 0.006));
+              put('form', o, cy, 0, t, ch, 2 * (H - t - 0.006));
+            }
+          } else {
+            put('deck', dx, bot - 0.025, dz, sw, 0.036, sd);
+          }
         }
       }
     }

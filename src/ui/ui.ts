@@ -9,7 +9,7 @@ import {
 } from '../sim/config.ts';
 import { TASK_STATE_LABEL } from '../sim/tasks.ts';
 import { F, type Building } from '../sim/building.ts';
-import { tileOf, zoneById, PAD_SIZE } from '../sim/layout.ts';
+import { BUILDINGS, tileOf, zoneById, PAD_SIZE } from '../sim/layout.ts';
 import { SCENARIOS, scenarioById } from '../sim/scenario.ts';
 import { costDay } from '../sim/inventory.ts';
 import type { Entity } from '../sim/entity.ts';
@@ -17,8 +17,9 @@ import type { Worker } from '../sim/agents/worker.ts';
 import type { Vehicle } from '../sim/vehicle.ts';
 import type { Hoist } from '../sim/agents/hoist.ts';
 import { type MobileCrane, type TowerCrane } from '../sim/agents/cranes.ts';
-import { CRANE_TYPE_LABEL, PART, liftWeight, mobileRated, towerRated, type PartKind } from '../sim/craneGeometry.ts';
-import { CRANE_WAIT, TIE_DONE, jackTarget, needNow, nextNeed, opStatus } from '../sim/craneWorks.ts';
+import { CRANE_TYPE_LABEL, PART, liftWeight, mobileRated, towerRated, type CraneType, type PartKind } from '../sim/craneGeometry.ts';
+import { checkCraneReach, defaultSite } from '../sim/craneSite.ts';
+import { CLIMB_DONE, CRANE_WAIT, TIE_DONE, climbTarget, jackTarget, needNow, nextNeed, opStatus } from '../sim/craneWorks.ts';
 import { GRID_MODES, CELL, LEG, MARK_COLOR, legendFor, pathOf, zoneAt, type GridMode, type LegKind, type MarkKind as PathMarkKind } from '../render/navOverlay.ts';
 import { MARK_KIND } from '../render/statusMarkers.ts';
 import { VIEWS, type ViewId } from '../render/camera.ts';
@@ -72,7 +73,7 @@ const PAGES: { id: Page; label: string; title: string; play?: boolean }[] = [
 const PHASES: [string, (k: string) => boolean, string][] = [
   ['整地開挖', (k) => k === 'prep' || k === 'retainingPile' || k === 'excavate' || k === 'pitCompact' || k === 'pitCompactHand' || k === 'backfill' || k === 'lagging', '#c99467'],
   ['基礎', (k) => k === 'piling' || k === 'pileChip' || k.startsWith('raft') || k.startsWith('blinding') || k === 'gbeamRebar', '#8f8b85'],
-  ['結構', (k) => k.startsWith('col') || k.startsWith('slab') || k.startsWith('beam'), '#f2b11d'],
+  ['結構', (k) => k.startsWith('col') || k.startsWith('slab') || k.startsWith('beam') || k.startsWith('plug') || k === 'tieAnchor' || k === 'craneTie', '#f2b11d'],
   ['外牆', (k) => k === 'facade' || k === 'scaffold', '#38d6ff'],
   ['機電裝修', (k) => k === 'mep' || k === 'finish' || k === 'roof', '#57c27a'],
   ['收尾', (k) => k === 'scaffoldDown' || k === 'cleanup', '#b48cf0'],
@@ -84,7 +85,7 @@ const isRentable = (k: string) => (RENTABLE as readonly string[]).includes(k);
 
 export interface AppCtl {
   speed: number; paused: boolean; setSpeed(s: number): void; togglePause(): void;
-  save(): void; load(): void; reset(scenario: string): void;
+  save(): void; load(): void; reset(scenario: string, craneType?: CraneType): void;
 }
 
 export class UI {
@@ -109,6 +110,7 @@ export class UI {
   evFilter = '';
   rosterTrade = '';
   costRange: 'all' | 'today' = 'all';
+  private newCraneType: CraneType = 'tied';
   history = new History();
   private w: World; private r: SceneRenderer; private app: AppCtl;
   private label: HTMLElement; private tip: HTMLElement;
@@ -123,6 +125,7 @@ export class UI {
   constructor(root: HTMLElement, w: World, r: SceneRenderer, app: AppCtl, tv = false) {
     this.root = root; this.w = w; this.r = r; this.app = app;
     this.tv = tv;
+    this.newCraneType = w.site.crane.type;
     root.classList.remove('hidden', 'exploring');
     this.autoplayCaptions();
     root.innerHTML = `
@@ -446,7 +449,14 @@ export class UI {
       case 'padmat': this.padMat = v as Material; break;
       case 'save': this.app.save(); break;
       case 'load': this.app.load(); break;
-      case 'newSite': if (confirm(tr('以「{0}」開始新工地？目前進度將遺失（未存檔部分）。', display(scenarioById(v).name)))) this.app.reset(v); return;
+      case 'craneType': this.newCraneType = v as CraneType; break;
+      case 'newSite': {
+        const rep = checkCraneReach(defaultSite(BUILDINGS, { type: this.newCraneType }).crane, BUILDINGS);
+        if (!rep.playable) { this.toast(tr('所選塔吊位置無法覆蓋必要吊點')); return; }
+        const ctLabel = display(CRANE_TYPE_LABEL[this.newCraneType]);
+        if (confirm(tr('以「{0}」（{1}塔吊）開始新工地？目前進度將遺失（未存檔部分）。', display(scenarioById(v).name), ctLabel))) this.app.reset(v, this.newCraneType);
+        return;
+      }
       case 'evf': this.evFilter = v; break;
       case 'costr': this.costRange = v as UI['costRange']; break;
       case 'rosterTrade': this.rosterTrade = v; break;
@@ -748,7 +758,13 @@ export class UI {
       const fLabels = ['未開挖', '開挖中', 'PC 墊層', '鋼筋與預埋支腳', '澆置與養護'];
       h += this.row(tr('塔吊基礎'), `${esc(tr(fLabels[tc.foundSt] ?? '施工中'))} <span class="mono">${Math.round((tc.foundP ?? 0) * 100)}%</span>`);
     }
-    h += this.row(tr('塔身'), `<span class="mono">${tc.sections}</span> ${tr('節 · 回轉面')} <span class="mono">${tc.slewY.toFixed(1)}</span> m`);
+    if (tc.ctype === 'climb') {
+      const host = w.bmap[w.site.crane.host];
+      const baseLabel = host ? display(w.construction.levelName(host, tc.climbLv)) : `${tc.climbLv + 1}F`;
+      h += this.row(tr('塔身'), `<span class="mono">${tc.sections}</span> ${tr('節 · 底座')} ${esc(baseLabel)} · <span class="mono">${tc.slewY.toFixed(1)}</span> m`);
+    } else {
+      h += this.row(tr('塔身'), `<span class="mono">${tc.sections}</span> ${tr('節 · 回轉面')} <span class="mono">${tc.slewY.toFixed(1)}</span> m`);
+    }
     const need = needNow(w), next = nextNeed(w, 1);
     h += this.row(tr('需求高度'), `${tr('目前')} <span class="mono">${need.toFixed(1)}</span> ${tr('m · 下一層澆置後')} <span class="mono">${next.toFixed(1)}</span> m`);
     if (tc.ctype === 'tied') {
@@ -757,19 +773,34 @@ export class UI {
       const names = host ? done.map((t) => tr('{0}樓板', display(w.construction.levelName(host, t.lv)))).join('、') : '';
       const plan = w.site.crane.ties.length;
       h += this.row(tr('附著'), `<span class="mono">${done.length}</span>${tr('／{0} 道{1}', plan, names ? `（${esc(names)}）` : '')}`);
+    } else if (tc.ctype === 'climb') {
+      const host = w.bmap[w.site.crane.host];
+      const done = tc.climbs.filter((c) => c.st === CLIMB_DONE).sort((a, b) => a.lv - b.lv);
+      const names = host ? done.map((c) => tr('{0}樓板', display(w.construction.levelName(host, c.lv)))).join('、') : '';
+      h += this.row(tr('爬升框'), `<span class="mono">${done.length}</span> ${tr('道')}${names ? `（${esc(names)}）` : ''}`);
     }
     if (tc.op) {
       const op = tc.op;
       h += this.row(tr('塔吊作業'), `${tr('{0} · 已進行', esc(display(opStatus(tc))))} <span class="mono">${dur(w.gm - op.t0)}</span>`);
-      if (display(CRANE_WAIT[op.wait]) && !['jack', 'tie'].includes(op.wait)) h += this.row(tr('作業等候'), esc(display(CRANE_WAIT[op.wait])));
+      if (display(CRANE_WAIT[op.wait]) && !['jack', 'tie', 'climb'].includes(op.wait)) h += this.row(tr('作業等候'), esc(display(CRANE_WAIT[op.wait])));
       if (op.hold) h += this.row(tr('停吊'), `<span class="badge bad">${tr('停吊中')}</span> ${tr('排隊')} <span class="mono">${lifts.length}</span> ${tr('吊等候')}`);
     } else if (tc.operational()) {
-      const j = jackTarget(w, tc);
-      const nextJack = j.n > tc.sections ? tr('即將頂升到 {0} 節', j.n)
-        : j.blocked === 'needTie' ? tr('需要更高，但要先裝下一道附著')
-        : j.blocked === 'final' ? tr('已達最終高度')
-        : tr('下一層樓板若需超過 {0} m 時頂升', tc.slewY.toFixed(1));
-      h += this.row(tr('下一次頂升'), esc(nextJack));
+      if (tc.ctype === 'climb') {
+        const host = w.bmap[w.site.crane.host];
+        const ct = climbTarget(w, tc);
+        const nextClimb = ct.nextLv >= 0 && host ? tr('即將內爬至 {0}樓板', display(w.construction.levelName(host, ct.nextLv)))
+          : ct.blocked === 'needSlab' && host ? tr('需等 {0}樓板澆置並養護達標', display(w.construction.levelName(host, ct.needLv)))
+          : ct.blocked === 'final' ? tr('已達最終爬升高度')
+          : tr('下一層樓板若需超過 {0} m 時內爬', tc.slewY.toFixed(1));
+        h += this.row(tr('下一次內爬'), esc(nextClimb));
+      } else {
+        const j = jackTarget(w, tc);
+        const nextJack = j.n > tc.sections ? tr('即將頂升到 {0} 節', j.n)
+          : j.blocked === 'needTie' ? tr('需要更高，但要先裝下一道附著')
+          : j.blocked === 'final' ? tr('已達最終高度')
+          : tr('下一層樓板若需超過 {0} m 時頂升', tc.slewY.toFixed(1));
+        h += this.row(tr('下一次頂升'), esc(nextJack));
+      }
     }
     const part = tc.loadPart ? display(PART[tc.loadPart].label) : '';
     if (tc.loadMat || part) {
@@ -783,7 +814,7 @@ export class UI {
     const notes: string[] = [];
     if (low) notes.push(tr('{0} 吊等候頂升', low));
     if (over) notes.push(tr('{0} 吊超出額定起重量', over));
-    h += this.row(tr('排隊吊運'), `<span class="mono">${lifts.length}</span> ${tr('吊{0}', notes.length ? `（${notes.join('、')}）` : '')}`) + this.row(tr('風速'), `<span class="mono">${w.weather.wind.toFixed(1)}</span> ${tr('m/s（≥ {0} 停吊，≥ {1} 停止頂升與附著）', WIND_CRANE_LIMIT, WIND_JACK_LIMIT)}`);
+    h += this.row(tr('排隊吊運'), `<span class="mono">${lifts.length}</span> ${tr('吊{0}', notes.length ? `（${notes.join('、')}）` : '')}`) + this.row(tr('風速'), `<span class="mono">${w.weather.wind.toFixed(1)}</span> ${tr('m/s（≥ {0} 停吊，≥ {1} 停止頂升／內爬）', WIND_CRANE_LIMIT, WIND_JACK_LIMIT)}`);
     return h;
   }
 
@@ -1036,7 +1067,28 @@ export class UI {
   private savePage(): string {
     let has = false; try { has = !!localStorage.getItem('cstr-save'); } catch { /* storage blocked */ }
     let h = `<div class="sec"><h4>${tr('本機存檔')}</h4><div class="btns"><button class="btn pri" data-act="save">${tr('存檔')}</button><button class="btn" data-act="load" ${has ? '' : 'disabled'}>${tr('讀取存檔')}</button></div></div>`;
-    h += `<div class="sec"><h4>${tr('開始新工地')}</h4>${SCENARIOS.map((s) => `<div class="pl"><span class="nm">${esc(display(s.name))}<small>${esc(display(s.desc))}</small></span><button class="btn sm" data-act="newSite" data-v="${s.id}">${tr('開工')}</button></div>`).join('')}</div>`;
+    const types: [CraneType, string][] = [['tied', tr('外附著式')], ['climb', tr('內爬式')], ['free', tr('獨立式')]];
+    const sitePreview = defaultSite(BUILDINGS, { type: this.newCraneType });
+    const rep = checkCraneReach(sitePreview.crane, BUILDINGS);
+    const typeDesc: Record<CraneType, string> = {
+      tied: tr('立於 A 棟東側外（−9, 6），隨結構自動頂升加節並於 8F 樓板邊梁附著。'),
+      climb: tr('立於 A 棟東北開間預留開口（−17, −5），以 11 節固定塔身每 2 層油壓內爬，下方開口騰空後逐層封口。'),
+      free: tr('獨立基礎立於（−9, 6），不裝附著，最高頂升至獨立上限 40 m（13 節）。'),
+    };
+    let reachHtml = '';
+    if (rep.ok) {
+      reachHtml = `<div class="wl"><span class="badge ok">${tr('全場吊點皆在可及範圍內（4–54 m）')}</span></div>`;
+    } else {
+      if (rep.outOfRange.length) {
+        reachHtml += `<div class="wl"><span class="badge ${rep.playable ? 'warn' : 'bad'}">${tr('超出單台塔吊範圍的吊點（不自動增設第二台）')}</span></div>`;
+        reachHtml += rep.outOfRange.map((i) => `<div class="dep">• ${esc(display(i.label))}：<span class="mono">${i.dist.toFixed(1)} m</span>（${i.dist > i.max ? tr('超出 {0} m', i.max) : tr('小於最小半徑 {0} m', i.min)}）</div>`).join('');
+      }
+      if (rep.heightWarning) {
+        reachHtml += `<div class="wl"><span class="badge warn">${tr('高度上限提醒')}</span></div><div class="dep">${esc(display(rep.heightWarning))}</div>`;
+      }
+    }
+    h += `<div class="sec"><h4>${tr('塔吊型式（新工地）')}</h4><div class="seg">${types.map(([k, l]) => `<button data-act="craneType" data-v="${k}" class="${this.newCraneType === k ? 'on' : ''}">${l}</button>`).join('')}</div><div class="tip" style="margin-top:6px">${typeDesc[this.newCraneType]}</div>${reachHtml}</div>`;
+    h += `<div class="sec"><h4>${tr('開始新工地')}</h4>${SCENARIOS.map((s) => `<div class="pl"><span class="nm">${esc(display(s.name))}<small>${esc(display(s.desc))}</small></span><button class="btn sm" data-act="newSite" data-v="${s.id}" ${rep.playable ? '' : 'disabled'}>${tr('開工')}</button></div>`).join('')}</div>`;
     return h;
   }
 

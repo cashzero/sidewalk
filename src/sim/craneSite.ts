@@ -2,7 +2,7 @@
 // required slewing heights, the crane pad, internal-climbing openings (docs/TOWER_CRANE.md §3, §6).
 // The site config is plain data saved with the world (World.site) and read by buildStatic before entities load.
 import type { BuildingDef } from './layout.ts';
-import { bRect } from './layout.ts';
+import { BUILDINGS, YARD_RECT, bRect, zoneById } from './layout.ts';
 import { type CraneType, TC, CLIMB, slewHeight, sectionsFor, tieGeom, tieFace } from './craneGeometry.ts';
 import type { Building, CraneOpts } from './building.ts';
 import { HOIST } from './hoistGeometry.ts';
@@ -165,6 +165,82 @@ export function climbLevels(b: Building): number[] {
   const out: number[] = [0];
   for (let lv = CLIMB.storeys; lv + CLIMB.ahead - CLIMB.storeys <= b.top; lv += CLIMB.storeys) out.push(lv);
   return out;
+}
+/** Highest base-frame slab level an internal-climbing crane reaches on host `b` (openings below it close during play). */
+export function maxClimbBaseLv(b: Building): number {
+  const lvs = climbLevels(b);
+  return lvs[lvs.length - 1] ?? 0;
+}
+
+export interface ReachIssue {
+  label: string;
+  dist: number;
+  min: number;
+  max: number;
+  /** True when a required staging / yard / unloading point cannot be reached at all. */
+  critical: boolean;
+}
+export interface ReachReport {
+  /** True when every critical and perimeter lift point is within reach. */
+  ok: boolean;
+  /** True when all critical lift points (floor landings, yard, unload bays, crane pad) are within reach. */
+  playable: boolean;
+  outOfRange: ReachIssue[];
+  /** Present when a free-standing crane cannot reach the site's final required slewing height. */
+  heightWarning: string;
+}
+
+/**
+ * Check whether one tower crane at `site` covers every lift point on the site (docs/TOWER_CRANE.md D1, D3, §6.4).
+ * Lists every out-of-range point with its distance so the new-site UI can show it clearly without adding a second crane.
+ */
+export function checkCraneReach(site: CraneSite, defs: BuildingDef[] = BUILDINGS): ReachReport {
+  const rMin = TC.trolleyMin, rMax = TC.jib - 1;
+  const out: ReachIssue[] = [];
+  const check = (label: string, x: number, z: number, critical: boolean) => {
+    const dist = Math.hypot(x - site.x, z - site.z);
+    if (dist < rMin || dist > rMax) out.push({ label, dist, min: rMin, max: rMax, critical });
+  };
+  // Material yard farthest corner
+  const yardCorners: [number, number][] = [
+    [YARD_RECT.x0, YARD_RECT.z0], [YARD_RECT.x1, YARD_RECT.z0],
+    [YARD_RECT.x0, YARD_RECT.z1], [YARD_RECT.x1, YARD_RECT.z1],
+  ];
+  let fy = yardCorners[0], fyd = -1;
+  for (const [x, z] of yardCorners) { const d = Math.hypot(x - site.x, z - site.z); if (d > fyd) { fyd = d; fy = [x, z]; } }
+  check('材料場最遠角', fy[0], fy[1], true);
+  // Truck unloading bays
+  for (const [id, label] of [['unload', '卸貨車位 1'], ['unload2', '卸貨車位 2']] as const) {
+    const z = zoneById.get(id)?.pose;
+    if (z) check(label, z.x, z.z, true);
+  }
+  if (site.pad) check('塔吊材料堆置墊', site.pad.x, site.pad.z, true);
+  // Every building: staging landing (critical), farthest structural corner, and farthest exterior scaffold corner
+  for (const d of defs) {
+    check(`${d.id}棟吊料口`, d.staging.x, d.staging.z, true);
+    const r = bRect(d);
+    const corners: [number, number][] = [[r.x0, r.z0], [r.x1, r.z0], [r.x0, r.z1], [r.x1, r.z1]];
+    let fc = corners[0], fcd = -1;
+    for (const [x, z] of corners) { const dd = Math.hypot(x - site.x, z - site.z); if (dd > fcd) { fcd = dd; fc = [x, z]; } }
+    check(`${d.id}棟最遠角`, fc[0], fc[1], false);
+    const scCorners: [number, number][] = [[r.x0 - 1.6, r.z0 - 1.6], [r.x1 + 1.6, r.z0 - 1.6], [r.x0 - 1.6, r.z1 + 1.6], [r.x1 + 1.6, r.z1 + 1.6]];
+    let fs = scCorners[0], fsd = -1;
+    for (const [x, z] of scCorners) { const dd = Math.hypot(x - site.x, z - site.z); if (dd > fsd) { fsd = dd; fs = [x, z]; } }
+    check(`${d.id}棟最遠外架`, fs[0], fs[1], false);
+  }
+  let heightWarning = '';
+  if (site.type === 'free') {
+    const need = finalNeed(defs);
+    if (need > TC.freeMax + 1e-6) {
+      heightWarning = `最高建物最終需求高度 ${need.toFixed(1)} m，超過獨立式上限 ${TC.freeMax.toFixed(0)} m（高樓層吊運將受限）`;
+    }
+  }
+  return {
+    ok: out.length === 0 && !heightWarning,
+    playable: out.every((i) => !i.critical),
+    outOfRange: out,
+    heightWarning,
+  };
 }
 
 /** Navigation blockers of the crane: its foundation block (everyone) and the crane pad (vehicles keep off it). */

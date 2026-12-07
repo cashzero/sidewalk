@@ -4,7 +4,7 @@ import type { Task } from '../tasks.ts';
 import { Vehicle } from '../vehicle.ts';
 import { TOWER_CRANE, PAD_SIZE, zoneById } from '../layout.ts';
 import { TC, CAGE, HANDOVER_BOTTOM, LOAD_SLACK, ASM, ASM_ALL, slewHeight, partCode, mobileRated, liftWeight, type CraneType, type PartKind } from '../craneGeometry.ts';
-import { liftRefusal, partById, partLiftEnds, runOp, towerCrane, type CraneOp, type PartRec, type TieRec } from '../craneWorks.ts';
+import { liftRefusal, partById, partLiftEnds, runOp, towerCrane, type ClimbRec, type CraneOp, type PartRec, type TieRec } from '../craneWorks.ts';
 import { angleDiff, approach, clamp, wrapAngle } from '../../core/math.ts';
 import { MATERIALS, type Material, WIND_CRANE_LIMIT, TS } from '../config.ts';
 import { BED, CRANE_HOOK, STAGE_SLOTS, UNIT_GEOM, bedUnit, craneLoadDrop, padUnit, stageUnit, topOfLastStack } from '../cargo.ts';
@@ -127,6 +127,9 @@ export class TowerCrane extends Entity {
   rMin: number = TC.trolleyMin;
   /** Ties in place (slab level of the host edge beam, installed parts as TIE bits). */
   ties: TieRec[] = [];
+  /** Internal climbing (P3): slab level of the base climbing frame, and installed climbing frames / beams. */
+  climbLv = 0;
+  climbs: ClimbRec[] = [];
   /** Erection state (ASM bits): what of the crane stands; 0 before erection begins, ASM_ALL when it works. */
   asm: number = ASM_ALL;
   /** Foundation build stage (0 none, 1 dug, 2 PC, 3 rebar + anchors, 4 poured, 5 cured) and progress within the stage (0..1). */
@@ -152,7 +155,7 @@ export class TowerCrane extends Entity {
   restoreLegacy() {
     this.ctype = 'free'; this.baseY = TC.base; this.sections = 20; this.slewY = slewHeight(20); this.asm = ASM_ALL;
     this.foundSt = 5; this.foundP = 1; this.foundCureEnd = 0;
-    this.ties = []; this.parts = []; this.op = null; this.jackDir = 0; this.cyl = 0; this.insK = 0; this.loadPart = ''; this.slingPart = '';
+    this.ties = []; this.climbLv = 0; this.climbs = []; this.parts = []; this.op = null; this.jackDir = 0; this.cyl = 0; this.insK = 0; this.loadPart = ''; this.slingPart = '';
     delete (this as { height?: number }).height;     // old saves stored a fixed overall height
     this.syncJ(); this.snapshot();
   }

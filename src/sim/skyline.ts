@@ -5,7 +5,7 @@ import type { World } from './world.ts';
 import { type Building, type Elem, F } from './building.ts';
 import { scaffoldElemTop } from './scaffold.ts';
 import type { TowerCrane } from './agents/cranes.ts';
-import { TC, CAGE, TIE, ASM, rodDistance, tieGeom, unrot } from './craneGeometry.ts';
+import { TC, CAGE, TIE, ASM, OPENING, rodDistance, tieGeom, unrot } from './craneGeometry.ts';
 
 const PAD = 2;           // index margin around the footprint (scaffold sits ~1 m outside)
 const NONE = -Infinity;
@@ -18,7 +18,7 @@ function footprint(b: Building, e: Elem): [number, number, number, number] | nul
   const box = (cx: number, cz: number, w: number, d: number): [number, number, number, number] => [cx - w / 2, cz - d / 2, cx + w / 2, cz + d / 2];
   switch (e.t) {
     case 'col': return box(e.x, e.z, e.w + 0.15, e.d + 0.15);
-    case 'slab': case 'raft': case 'beam': return box(e.x, e.z, e.w, e.d);
+    case 'slab': case 'raft': case 'beam': case 'plug': return box(e.x, e.z, e.w, e.d);
     case 'wall': return e.ax <= 1 ? box(e.x, e.z, e.w, 0.3) : box(e.x, e.z, 0.3, e.w);
     case 'scaf': case 'facade': {
       // perimeter strips; scaffold stands 0.35..1.55 m outside the edge (center 0.95 m, depth 1.2 m)
@@ -40,7 +40,7 @@ export function elemTop(b: Building, e: Elem): number {
   const started = e.st !== 0 || e.wk > 0.02;
   switch (e.t) {
     case 'col': case 'wall': return started ? b.levelY(e.lv) + (e.t === 'col' && e.st & F.CONC ? 0.9 : 0.2) : NONE;
-    case 'slab': case 'beam': case 'raft': return started ? b.levelY(e.lv) : NONE;
+    case 'slab': case 'beam': case 'raft': case 'plug': return started ? b.levelY(e.lv) : NONE;
     case 'scaf':
       return scaffoldElemTop(b, e);
     case 'facade': return e.st & F.DONE || e.wk >= 0.5 ? b.levelY(e.lv) : NONE;
@@ -80,7 +80,7 @@ export function craneTop(w: World, x: number, z: number, tc = standingCrane(w)):
   if (!tc) return NONE;
   let top = NONE;
   const m = Math.max(Math.abs(x - tc.x), Math.abs(z - tc.z));
-  const mastR = (tc.asm & ASM.cage) ? CAGE.deckOut + 0.25 : TC.chord + 0.25;
+  const mastR = tc.ctype !== 'climb' && (tc.asm & ASM.cage) ? CAGE.deckOut + 0.25 : TC.chord + 0.25;
   const mastH = (tc.asm & ASM.slew) ? tc.slewY + 3.2 : tc.slewY;
   if (tc.sections > 0 && m < mastR) top = mastH;
   else if (tc.ctype !== 'climb' && (tc.asm || tc.foundSt >= 4) && m < TC.foot + 0.1) top = tc.baseY;
@@ -198,7 +198,11 @@ export function pipeObstructed(w: World, x: number, y: number, z: number, radius
         : e.t === 'beam' ? top - 0.65 : b.levelY(e.lv - 1);
       if (bottom > y + radius) continue;
       const f = footprint(b, e);
-      if (f && x + radius >= f[0] && x - radius <= f[2] && z + radius >= f[1] && z - radius <= f[3]) return true;
+      if (f && x + radius >= f[0] && x - radius <= f[2] && z + radius >= f[1] && z - radius <= f[3]) {
+        // an internal-climbing opening is a real hole in the slab until its plug is cast
+        if (e.t === 'slab' && b.hasOpening(e) && Math.abs(x - e.x) < OPENING.half - radius && Math.abs(z - e.z) < OPENING.half - radius) continue;
+        return true;
+      }
     }
   }
   return false;

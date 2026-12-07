@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import type { TowerCrane } from '../../sim/agents/cranes.ts';
 import type { World } from '../../sim/world.ts';
-import { CAGE, TC, COLLAR, PART, PAD_DUNNAGE, padSlot, tieGeom, isUpright, rot, type PartKind } from '../../sim/craneGeometry.ts';
+import { CAGE, CLIMB, CLIMB_BIT, TC, COLLAR, PART, PAD_DUNNAGE, padSlot, tieGeom, isUpright, rot, type PartKind } from '../../sim/craneGeometry.ts';
 import { TIE, ASM } from '../../sim/craneGeometry.ts';
 import { mat, merge, ScreenRope } from '../kit.ts';
 import { lj } from './vehicles.ts';
@@ -214,10 +214,30 @@ export function craneRig(w: World | undefined, mark: (o: THREE.Object3D) => void
   const hung = partObject('mast'); hung.name = 'hung_section'; cage.add(hung);
   // foundation ladder (hidden at far LOD2 and until the foundation is cured)
   const footLadder = meshOf(_footLadderGeo, M.steel); footLadder.name = 'foundation_ladder'; frame.add(footLadder);
-  // ties and pad parts are rebuilt into merged per-material meshes when their state changes
+  // ties, internal-climbing supports and pad parts are rebuilt into merged per-material meshes when their state changes
   const ties = new THREE.Group(); ties.name = 'ties'; group.add(ties);
+  const climbs = new THREE.Group(); climbs.name = 'climbing_frames'; group.add(climbs);
+  // internal-climbing hydraulic jack assembly inside the mast foot (x = ±0.62, z = -0.35: clear of ±0.94 chords,
+  // +0.704 internal ladder, ±1.17 climbing beams and ±1.16 climbing frame)
+  const climbJack = new THREE.Group(); climbJack.name = 'climb_jack'; frame.add(climbJack);
+  const cjBeam = meshOf(B(1.76, 0.22, 0.24, 0, 0.20, -0.35), M.paint);
+  const cjBarrels = meshOf(merge([
+    new THREE.CylinderGeometry(0.08, 0.08, 1.8, 10).translate(-0.62, 1.22, -0.35),
+    new THREE.CylinderGeometry(0.08, 0.08, 1.8, 10).translate(0.62, 1.22, -0.35),
+  ]), M.steel);
+  const cjRods = meshOf(merge([
+    new THREE.CylinderGeometry(0.045, 0.045, 1, 8).translate(-0.62, -0.5, -0.35),
+    new THREE.CylinderGeometry(0.045, 0.045, 1, 8).translate(0.62, -0.5, -0.35),
+  ]), M.galv);
+  cjRods.position.y = 0.20;
+  const cjShoes = meshOf(merge([
+    B(0.28, 0.09, 0.32, -0.62, -0.045, -0.35),
+    B(0.28, 0.09, 0.32, 0.62, -0.045, -0.35),
+  ]), M.steel);
+  climbJack.add(cjBeam, cjBarrels, cjRods, cjShoes);
+  climbJack.traverse(mark);
   const pad = new THREE.Group(); pad.name = 'pad_parts'; group.add(pad);
-  const tieSig: Sig = { key: '' }, padSig: Sig = { key: '' }, foundSig: Sig = { key: '' };
+  const tieSig: Sig = { key: '' }, climbSig: Sig = { key: '' }, padSig: Sig = { key: '' }, foundSig: Sig = { key: '' };
   const va = new THREE.Vector3(), vb = new THREE.Vector3();
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), yAxis = new THREE.Vector3(0, 1, 0);
   let curLod: 0 | 1 | 2 = 0;
@@ -250,6 +270,20 @@ export function craneRig(w: World | undefined, mark: (o: THREE.Object3D) => void
       }
     }
     rebuildMerged(ties, buckets, mark);
+  };
+
+  const buildClimbs = (e: TowerCrane) => {
+    const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    const host = w?.bmap[w.site.crane.host];
+    if (host && e.ctype === 'climb') for (const rec of e.climbs) {
+      const lvY = host.levelY(rec.lv);
+      // climbing beams sit 6 mm above the slab top at z = ±CLIMB.beamOff (clear of ±1.10 mast chords)
+      if (rec.st & CLIMB_BIT.beamA) pushPieces(buckets, 'cbeam', 0, 0, lvY + 0.006, -CLIMB.beamOff, Math.PI / 2);
+      if (rec.st & CLIMB_BIT.beamB) pushPieces(buckets, 'cbeam', 0, 0, lvY + 0.006, CLIMB.beamOff, Math.PI / 2);
+      // climbing frame rests 8 mm above the beams' top face
+      if (rec.st & CLIMB_BIT.frame) pushPieces(buckets, 'climb', 0, 0, lvY + CLIMB.beamH + 0.008, 0, 0);
+    }
+    rebuildMerged(climbs, buckets, mark);
   };
 
   const buildPad = (e: TowerCrane) => {
@@ -301,10 +335,20 @@ export function craneRig(w: World | undefined, mark: (o: THREE.Object3D) => void
       }
       cage.position.y = S;
       const cyl = Math.max(0, lj(e, 11, a));
-      rod.visible = cyl > 0.001;
+      rod.visible = !climb && cyl > 0.001;
       if (rod.visible) rod.scale.y = cyl + 0.02;
-      shoe.visible = lod < 2 || cyl > 0.001;
+      shoe.visible = !climb && (lod < 2 || cyl > 0.001);
       shoe.position.set(0, -CAGE.cylTop - CAGE.cylLen - cyl - 0.05, CAGE.cylZ - 0.04);
+      // internal-climbing hydraulic jack assembly follows the mast base as it climbs continuously
+      const base = e.j[18] !== undefined ? lj(e, 18, a) : e.baseY;
+      climbJack.visible = climb && !!(e.asm & ASM.base);
+      if (climbJack.visible) {
+        climbJack.position.y = base + 0.008;
+        cjRods.visible = cyl > 0.005;
+        if (cjRods.visible) cjRods.scale.y = cyl + 0.04;
+        cjShoes.visible = cyl > 0.005 || lod < 2;
+        cjShoes.position.y = 0.22 - cyl;
+      }
       const insK = Math.round(e.j[14] ?? 0), insR = lj(e, 12, a), insD = lj(e, 13, a);
       hung.visible = cage.visible && insK > 0;
       const zt = insK > 0 ? insR : CAGE.park;
@@ -325,6 +369,8 @@ export function craneRig(w: World | undefined, mark: (o: THREE.Object3D) => void
       }
       const tk = e.ties.map((t) => `${t.lv}:${t.st}`).join(',') + `@${e.x},${e.z}`;
       if (tk !== tieSig.key) { tieSig.key = tk; buildTies(e); }
+      const ck = e.climbs.map((c) => `${c.lv}:${c.st}`).join(',') + `@${e.ctype}:${e.x},${e.z}`;
+      if (ck !== climbSig.key) { climbSig.key = ck; buildClimbs(e); }
       const pk = e.parts.filter((p) => p.st === 'pad').map((p) => `${p.id}:${p.slot}:${p.x.toFixed(2)},${p.z.toFixed(2)}`).join(',');
       if (pk !== padSig.key) { padSig.key = pk; buildPad(e); }
     },

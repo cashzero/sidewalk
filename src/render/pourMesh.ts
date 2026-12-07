@@ -111,9 +111,15 @@ function updateSlot(slot: PourSlot, spec: PourSpec, fill: number) {
   }
 
   let ic = 0;
-  // 2. Emit top surface triangles only for painted quads (unpainted cells show rebar & formwork unobstructed)
+  // 2. Emit top surface triangles only for painted quads (unpainted cells and internal-climbing openings stay clear)
+  const hole = spec.hole;
   for (let iz = 0; iz < nz; iz++) {
+    const qz = -hd + ((iz + 0.5) / nz) * hd * 2;
     for (let ix = 0; ix < nx; ix++) {
+      if (hole > 0) {
+        const qx = -hw + ((ix + 0.5) / nx) * hw * 2;
+        if (Math.abs(qx) < hole && Math.abs(qz) < hole) continue;
+      }
       const a = iz * stride + ix;
       const b = a + 1;
       const c = a + stride;

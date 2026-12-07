@@ -9,7 +9,7 @@ import { hash2 } from '../core/rng.ts';
 import { rebarLayout, forEachRebarBox, HOOP_REL, STIRRUP, type RebarKind } from '../sim/rebar.ts';
 import { formworkLayout, forEachFormBox, FORM_CLAMP_REL, type FormKind, type FormLod } from '../sim/formwork.ts';
 import { forEachScaffoldPiece, SCAF } from '../sim/scaffold.ts';
-import { PLATE, tieGeom, type TieGeom } from '../sim/craneGeometry.ts';
+import { OPENING, PLATE, tieGeom, type TieGeom } from '../sim/craneGeometry.ts';
 import { PILE_RIG } from '../sim/pileRigGeometry.ts';
 import { ActivePourView } from './pourMesh.ts';
 
@@ -314,7 +314,7 @@ export class BuildingView {
       if (color) im.setColorAt(0, new THREE.Color(1, 1, 1));
       this.m[name] = im; this.group.add(im);
     };
-    mk('conc', G.unit, BM.conc, nC * 2 + nB + nS + 40, true, true); // columns may also show a starter kicker
+    mk('conc', G.unit, BM.conc, nC * 2 + nB + nS + cnt('plug') * 5 + 40, true, true); // columns may also show a starter kicker
     // rebar bars are 3-7 cm thick, below one shadow-map texel: their shadows break up into dots that twinkle as the
     // sun moves, so they cast none (AO still darkens around them)
     mk('starter', G.starter, BM.rebar, nC, false);
@@ -343,9 +343,10 @@ export class BuildingView {
     mk('facWall', fs.wall, BM.facWall, nFacCap); mk('facGlass', fs.glass, BM.facGlass, nFacCap, false); mk('facFrame', fs.frame, BM.facFrame, nFacCap);
     mk('blind', G.unit, BM.blinding, nS + cnt('gbeam'));
     // tower-crane ties (docs/TOWER_CRANE.md §5.3): anchor plates with their pin lugs, the strips that close the facade
-    // holes once the crane has gone
+    // holes once the crane has gone; internal-climbing opening safety guardrails (P3)
     mk('anchor', G.unit, BM.clamp, Math.max(1, nTie * 5), false);
     mk('facPatch', G.unit, BM.facWall, Math.max(1, nTie * 4));
+    mk('openRail', G.unit, BM.scafToe, Math.max(1, cnt('plug') * 16), false);
     mk('part', G.unit, BM.partition, nFit * 2);
     mk('light', G.unit, BM.light, nFit, false);
     mk('duct', G.unit, BM.duct, nFit);
@@ -474,7 +475,7 @@ export class BuildingView {
       return ss.length > 0 && ss.every((s2) => (s2.st & F.CONC) && s2.fill >= 1);
     };
     for (const e of E) {
-      if (e.lv !== -99 && !visibleLv(e.t === 'slab' || e.t === 'beam' || e.t === 'raft' || e.t === 'gbeam' || e.t === 'pile' ? e.lv : e.lv - 1)) continue;
+      if (e.lv !== -99 && !visibleLv(e.t === 'slab' || e.t === 'beam' || e.t === 'raft' || e.t === 'gbeam' || e.t === 'pile' || e.t === 'plug' ? e.lv : e.lv - 1)) continue;
       switch (e.t) {
         case 'pile': {
           const top = L(e.lv);
@@ -629,7 +630,53 @@ export class BuildingView {
           if ((e.st & F.REBAR || (e.st & F.FORM && e.wk > 0 && !(e.st & F.CONC))) && !(e.st & F.CONC && e.fill >= 1)) {
             drawRebar(e, 'slab', e.st & F.REBAR ? 1 : e.wk);
           }
-          if ((e.st & F.CONC) || e.fill >= 1) put('conc', e.x, top - 0.1, e.z, e.w, 0.2, e.d, 0, concCol(e));
+          if ((e.st & F.CONC) || e.fill >= 1) {
+            if (b.hasOpening(e)) {
+              // four non-overlapping strips around the 2.6 x 2.6 m internal-climbing opening (zero z-fighting)
+              const H = OPENING.half, c = concCol(e);
+              const dN = e.d / 2 - H, dS = e.d / 2 - H, wW = e.w / 2 - H, wE = e.w / 2 - H;
+              if (dN > 0.02) put('conc', e.x, top - 0.1, e.z - H - dN / 2, e.w, 0.2, dN, 0, c);
+              if (dS > 0.02) put('conc', e.x, top - 0.1, e.z + H + dS / 2, e.w, 0.2, dS, 0, c);
+              const midD = 2 * H - 0.004;
+              if (wW > 0.02) put('conc', e.x - H - wW / 2, top - 0.1, e.z, wW, 0.2, midD, 0, c);
+              if (wE > 0.02) put('conc', e.x + H + wE / 2, top - 0.1, e.z, wE, 0.2, midD, 0, c);
+              // safety guardrail around the opening until the closure plug is poured (stands at R = 1.74 m, clear of climbing beams)
+              const pl = b.plugAt(e.lv);
+              if (!pl || !(pl.st & F.CONC)) {
+                const R = H + OPENING.rail, rh = OPENING.railH, span = 2 * R - 0.06;
+                for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+                  put('openRail', e.x + sx * R, top + rh / 2 + 0.004, e.z + sz * R, 0.05, rh, 0.05);
+                }
+                for (const ry of [0.56, rh - 0.02]) {
+                  put('openRail', e.x, top + ry, e.z - R, span, 0.042, 0.042);
+                  put('openRail', e.x, top + ry, e.z + R, span, 0.042, 0.042);
+                  put('openRail', e.x - R, top + ry, e.z, 0.042, 0.042, span);
+                  put('openRail', e.x + R, top + ry, e.z, 0.042, 0.042, span);
+                }
+                put('openRail', e.x, top + 0.08, e.z - R, span, 0.14, 0.024);
+                put('openRail', e.x, top + 0.08, e.z + R, span, 0.14, 0.024);
+                put('openRail', e.x - R, top + 0.08, e.z, 0.024, 0.14, span);
+                put('openRail', e.x + R, top + 0.08, e.z, 0.024, 0.14, span);
+              }
+            } else {
+              put('conc', e.x, top - 0.1, e.z, e.w, 0.2, e.d, 0, concCol(e));
+            }
+          }
+          break;
+        }
+        case 'plug': {
+          const top = L(e.lv);
+          const formOn = !!(e.st & F.FORM) && !(e.st & F.STRIP);
+          const formStage = !(e.st & F.FORM) && e.wk > 0;
+          const stripping = formOn && !!(e.st & F.CURED) && e.wk > 0;
+          if (stripping) drawForm(e, 'slab', e.wk, true);
+          else if (formOn) drawForm(e, 'slab', 1, false);
+          else if (formStage) drawForm(e, 'slab', e.wk, false);
+          if ((e.st & F.REBAR || (e.st & F.FORM && e.wk > 0 && !(e.st & F.CONC))) && !(e.st & F.CONC && e.fill >= 1)) {
+            drawRebar(e, 'slab', e.st & F.REBAR ? 1 : e.wk);
+          }
+          // 2 mm inset on every edge so the closure concrete never shares a coplanar face with the surrounding slab strips
+          if ((e.st & F.CONC) || e.fill >= 1) put('conc', e.x, top - 0.1, e.z, e.w - 0.004, 0.2, e.d - 0.004, 0, concCol(e));
           break;
         }
         case 'scaf': {
@@ -684,6 +731,10 @@ export class BuildingView {
         }
         case 'fit': {
           const y0 = L(e.lv - 1), h = b.storeyH(e.lv);
+          // keep interior fit-out (ducts, lights, partitions) out of an unclosed internal-climbing opening bay
+          const isOpenBay = !!b.plugBay && e.ix === b.plugBay[0] && e.iz === b.plugBay[1]
+            && !!(b.openHoleAt(e.lv) || b.openHoleAt(e.lv - 1));
+          if (isOpenBay) break;
           if (e.st & F.MEP || e.wk > 0.3) {
             put('duct', e.x, y0 + h - 0.55, e.z, e.w * 0.85, 0.3, 0.4);
             put('light', e.x, y0 + h - 0.32, e.z, e.w * 0.5, 0.05, e.d * 0.3);

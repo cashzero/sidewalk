@@ -96,16 +96,63 @@ export function partPieces(k: PartKind, len = 0): Piece[] {
       break;
     }
     case 'climb': {
+      // internal-climbing steel ring frame: box beams around the mast (zero coplanar corners), inner guide rollers / wedges,
+      // corner gussets and top lifting lugs
       const o = CLIMB.frame, i = CLIMB.frameIn, H = CLIMB.frameH, bw = o - i;
-      out = [{ geo: merge([
-        B(bw, H, 2 * o, -(i + bw / 2), H / 2, 0), B(bw, H, 2 * o, i + bw / 2, H / 2, 0),
-        B(2 * i, H, bw, 0, H / 2, -(i + bw / 2)), B(2 * i, H, bw, 0, H / 2, i + bw / 2),
-      ]), m: M.paint }, { geo: merge([-1, 1].flatMap((s) => [B(0.2, 0.1, 0.5, s * (i + 0.12), H + 0.05, 0), B(0.5, 0.1, 0.2, 0, H + 0.05, s * (i + 0.12))])), m: M.steel }];
+      const paint = [
+        B(bw, H, 2 * o, -(i + bw / 2), H / 2, 0),
+        B(bw, H, 2 * o, i + bw / 2, H / 2, 0),
+        B(2 * i - 0.004, H, bw, 0, H / 2, -(i + bw / 2)),
+        B(2 * i - 0.004, H, bw, 0, H / 2, i + bw / 2),
+      ];
+      const steel: THREE.BufferGeometry[] = [];
+      for (const s of [-1, 1]) {
+        // top lifting ears & seating brackets
+        steel.push(B(0.18, 0.10, 0.44, s * (i + bw / 2), H + 0.052, 0));
+        steel.push(B(0.44, 0.10, 0.18, 0, H + 0.052, s * (i + bw / 2)));
+        // inward steel locking wedges gripping the mast chords (stopping at ±1.115 m, clear of ±1.10 chords)
+        for (const t of [-0.72, 0.72]) {
+          steel.push(B(0.045, H * 0.65, 0.22, s * (i - 0.024), H * 0.5, t));
+          steel.push(B(0.22, H * 0.65, 0.045, t, H * 0.5, s * (i - 0.024)));
+        }
+      }
+      // corner tie pins & stiffening plates
+      const galv = [-1, 1].flatMap((sx) => [-1, 1].map((sz) =>
+        new THREE.CylinderGeometry(0.042, 0.042, H + 0.10, 8).translate(sx * (i + bw * 0.5), H / 2, sz * (i + bw * 0.5)),
+      ));
+      out = [
+        { geo: merge(paint), m: M.paint },
+        { geo: merge(steel), m: M.steel },
+        { geo: merge(galv), m: M.galv },
+      ];
       break;
     }
     case 'cbeam': {
-      const H = d.h, W = d.wid, t = 0.025;
-      out = [{ geo: merge([B(W, t, L, 0, t / 2, 0), B(W, t, L, 0, H - t / 2, 0), B(0.03, H - 2 * t, L, 0, H / 2, 0)]), m: M.paint }];
+      // heavy I-beam spanning the slab opening: top/bottom flanges, central web, web stiffeners, end bearing plates & lifting lugs
+      const H = d.h, W = d.wid, t = 0.03, webT = 0.036;
+      const paint = [
+        B(W, t, L, 0, t / 2, 0),
+        B(W, t, L, 0, H - t / 2, 0),
+        B(webT, H - 2 * t - 0.004, L - 0.004, 0, H / 2, 0),
+      ];
+      // web stiffener ribs on both sides of the web (stop clear of flanges & web faces)
+      const stW = (W - webT) / 2 - 0.012, stH = H - 2 * t - 0.008;
+      for (const z of [-L * 0.44, -L * 0.22, 0, L * 0.22, L * 0.44]) {
+        for (const sx of [-1, 1]) {
+          paint.push(B(stW, stH, 0.022, sx * (webT / 2 + stW / 2 + 0.004), H / 2, z));
+        }
+      }
+      const steel = [
+        // end seating pads & lifting lugs
+        B(W + 0.04, 0.024, 0.36, 0, 0.012 + t, -L / 2 + 0.22),
+        B(W + 0.04, 0.024, 0.36, 0, 0.012 + t, L / 2 - 0.22),
+        B(0.06, 0.11, 0.16, 0, H + 0.056, -L * 0.3),
+        B(0.06, 0.11, 0.16, 0, H + 0.056, L * 0.3),
+      ];
+      out = [
+        { geo: merge(paint), m: M.paint },
+        { geo: merge(steel), m: M.steel },
+      ];
       break;
     }
     case 'ballast':

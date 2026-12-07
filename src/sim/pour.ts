@@ -2,9 +2,10 @@
 // Covers PC blinding, ground beams, raft foundations (2-layer), beams, and floor slabs.
 import { clamp } from '../core/math.ts';
 import type { Building, Elem } from './building.ts';
+import { OPENING } from './craneGeometry.ts';
 import { zoneById } from './layout.ts';
 
-export type PourElemKind = 'gbeam' | 'raft' | 'beam' | 'slab';
+export type PourElemKind = 'gbeam' | 'raft' | 'beam' | 'slab' | 'plug';
 
 export interface PourPoint {
   x: number;
@@ -21,6 +22,8 @@ export interface PourSpec {
   /** Finished concrete box footprint (matches BuildingView). */
   w: number;
   d: number;
+  /** Half-size of an internal-climbing opening left unpoured in the middle of the slab (0 = solid). */
+  hole: number;
   /** Finished concrete bottom Y, top Y, and total thickness. */
   y0: number;
   y1: number;
@@ -59,7 +62,7 @@ export interface PourCursor {
 }
 
 export function isPaintPourElem(t: string): t is PourElemKind {
-  return t === 'gbeam' || t === 'raft' || t === 'beam' || t === 'slab';
+  return t === 'gbeam' || t === 'raft' || t === 'beam' || t === 'slab' || t === 'plug';
 }
 
 export function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -159,6 +162,13 @@ export function pourSpec(b: Building, e: Elem, blinding: boolean): PourSpec | nu
       moundH = 0.038;
       break;
     }
+    case 'plug': {
+      w = e.w - 0.004; d = e.d - 0.004;
+      yMid = top - 0.1; h = 0.2;
+      stripTarget = 0.72;
+      moundH = 0.032;
+      break;
+    }
   }
 
   const y0 = yMid - h / 2, y1 = yMid + h / 2;
@@ -226,6 +236,7 @@ export function pourSpec(b: Building, e: Elem, blinding: boolean): PourSpec | nu
     bevel = Math.min(0.24, brushR * 0.36);
   }
 
+  const hole = e.t === 'slab' && !blinding && b.hasOpening(e) ? OPENING.half : 0;
   const { path, totalLen } = parameterize(raw);
   return {
     kind: e.t,
@@ -234,6 +245,7 @@ export function pourSpec(b: Building, e: Elem, blinding: boolean): PourSpec | nu
     cz: e.z,
     w,
     d,
+    hole,
     y0,
     y1,
     h,
@@ -287,11 +299,18 @@ export function pourCursor(b: Building, e: Elem, fill: number, blinding: boolean
     }
   }
   const pt = samplePath(spec.path, layerFill, reverse);
+  let px = pt.x, pz = pt.z;
+  // keep the pump hose nozzle clear of an internal-climbing mast opening
+  if (spec.hole > 0 && Math.abs(px) < spec.hole + 0.28 && Math.abs(pz) < spec.hole + 0.28) {
+    const out = spec.hole + 0.34;
+    if (Math.abs(px) >= Math.abs(pz)) px = (px >= 0 ? 1 : -1) * Math.min(spec.w * 0.48, out);
+    else pz = (pz >= 0 ? 1 : -1) * Math.min(spec.d * 0.48, out);
+  }
   const y = spec.layers === 2 ? (layer === 0 ? spec.y0 + spec.h * 0.5 : spec.y1) : spec.y1;
   return {
-    x: spec.cx + pt.x,
+    x: spec.cx + px,
     y,
-    z: spec.cz + pt.z,
+    z: spec.cz + pz,
     tx: pt.tx,
     tz: pt.tz,
     layer,

@@ -95,7 +95,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const { newGame } = await import('../../src/sim/scenario.ts');
   const { greenfield } = await import('./kit.ts');
   const hours = Number(process.argv[2] ?? 72), mode = process.argv[3] ?? 'new';
-  const w = mode === 'green' ? greenfield() : newGame();
+  const w = mode === 'green' ? greenfield() : mode === 'climb' ? newGame(20261130, 'climb') : newGame();
   const t0 = performance.now();
   const r = survey(w, hours);
   console.log(`${mode} ${hours} h in ${((performance.now() - t0) / 1000).toFixed(1)} s`);

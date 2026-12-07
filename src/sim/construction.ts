@@ -3,7 +3,7 @@
 import type { World } from './world.ts';
 import type { Task } from './tasks.ts';
 import { F, WPS, CURE_TIME, type WP, type Elem, type Building, type WPKind } from './building.ts';
-import { CURE_SLAB_STRIP, LOT, MATERIALS, TS, type Material } from './config.ts';
+import { CONCRETE_COST_M3, CRANE_FEE, CURE_SLAB_STRIP, LOT, MATERIALS, TS, type Material } from './config.ts';
 import { SURF, TW } from './terrain.ts';
 import type { Demand } from './logistics.ts';
 import type { Worker, Loc } from './agents/worker.ts';
@@ -17,7 +17,8 @@ import { formworkKindFor, formworkLayout, formworkCursor, formworkSpot, formwork
 import { isScaffoldWork, scaffoldLayout, scaffoldCursor, scaffoldSpot, scaffoldOverhead, scaffoldRetreatSpot, SCAF, SCAF_PLACE_F } from './scaffold.ts';
 import { LAG, laggingWorkSpot, laggingStackPickSpot } from './lagging.ts';
 import { STAGE_SLOTS, UNIT_GEOM } from './cargo.ts';
-import { crewTask as craneCrewTask } from './craneWorks.ts';
+import { crewTask as craneCrewTask, towerCrane } from './craneWorks.ts';
+import { OPENING } from './craneGeometry.ts';
 
 /** Fixers shuffle from piece to piece over the bars a little slower than they walk. */
 const MAT_WALK = 1.1;
@@ -27,13 +28,13 @@ const STEP_V = 0.8, CLIMB_V = 0.6, LADDER_T = 1.2;
 const KIND_PRIO: Partial<Record<WPKind, number>> = {
   scaffold: 4, pileChip: 3.6, pitCompactHand: 3.5, gbeamRebar: 3.2, colRebar: 3, colForm: 3, slabForm: 3, slabRebar: 3, raftRebar: 3, raftForm: 3, raftStrip: 3,
   colStrip: 3, slabStrip: 2.5, facade: 2, mep: 1.5, finish: 1.5, roof: 2, scaffoldDown: 1, cleanup: 1,
-  tieAnchor: 3.4, patch: 1.5, plugForm: 2.5, plugRebar: 2.5, plugStrip: 2,
+  tieAnchor: 3.4, patch: 1.5, plugForm: 2.5, plugRebar: 2.5, plugPour: 2.6, plugStrip: 2,
 };
 export const ITEM_FLAG: Partial<Record<WPKind, number>> = {
   pileChip: F.DONE, pitCompactHand: F.COMPACT, gbeamRebar: F.REBAR, raftRebar: F.REBAR, colRebar: F.REBAR, slabRebar: F.REBAR, raftForm: F.FORM, colForm: F.FORM, slabForm: F.FORM,
   raftStrip: F.STRIP, colStrip: F.STRIP, slabStrip: F.STRIP, scaffold: F.DONE, facade: F.DONE, mep: F.MEP, finish: F.DONE, roof: F.DONE,
   scaffoldDown: F.STRIP, cleanup: F.DONE,
-  tieAnchor: F.ANCHOR, patch: F.PATCH, plugForm: F.FORM, plugRebar: F.REBAR, plugStrip: F.STRIP,
+  tieAnchor: F.ANCHOR, patch: F.PATCH, plugForm: F.FORM, plugRebar: F.REBAR, plugPour: F.CONC, plugStrip: F.STRIP,
 };
 
 export class Construction {
@@ -104,7 +105,27 @@ export class Construction {
         p = e.ax === 0 ? { x: e.x + j(1) * 2, z: e.z - o } : e.ax === 1 ? { x: e.x + j(1) * 2, z: e.z + o } : e.ax === 2 ? { x: e.x - o, z: e.z + j(1) * 2 } : { x: e.x + o, z: e.z + j(1) * 2 };
         break;
       }
-      default: p = { x: e.x + j(4) * e.w * 0.5, z: e.z + j(5) * e.d * 0.5 };
+      case 'plug': {
+        // concrete finishers stand on the solid slab just outside the opening edge, vibrating concrete into the closure
+        const side = e.lv % 4;
+        const off = e.w / 2 + 0.48;
+        p = side === 0 ? { x: e.x - off, z: e.z } : side === 1 ? { x: e.x + off, z: e.z }
+          : side === 2 ? { x: e.x, z: e.z - off } : { x: e.x, z: e.z + off };
+        break;
+      }
+      default: {
+        p = { x: e.x + j(4) * e.w * 0.5, z: e.z + j(5) * e.d * 0.5 };
+        // keep interior crews (MEP / fit-out) clear of an unclosed internal-climbing slab opening
+        const hole = b.openHoleAt(e.lv) ?? b.openHoleAt(e.lv - 1);
+        if (hole) {
+          const lim = hole.half + OPENING.rail + 0.30;
+          const dx = p.x - hole.cx, dz = p.z - hole.cz;
+          if (Math.abs(dx) < lim && Math.abs(dz) < lim) {
+            if (Math.abs(dx) >= Math.abs(dz)) p.x = hole.cx + (dx >= 0 ? lim : -lim);
+            else p.z = hole.cz + (dz >= 0 ? lim : -lim);
+          }
+        }
+      }
     }
     return { ...p, yaw: Math.atan2(e.x - p.x, e.z - p.z) };
   }
@@ -220,6 +241,14 @@ export class Construction {
     const spec = WPS[wp.kind];
     if (wp.state === 'ready') { wp.state = 'active'; wp.t0 = w.gm; }
     if (wp.kind === 'slabStrip' && w.gm < wp.minT) { wp.block = 'curing'; return; }
+    if (wp.kind === 'plugForm') {
+      // closure forms wait until the internal-climbing mast & climbing gear have fully climbed clear of this floor
+      const tc = towerCrane(w);
+      if (tc && tc.ctype === 'climb' && tc.asm !== 0 && (tc.baseY <= b.levelY(wp.lv) + 0.4 || tc.climbs.some((c) => c.lv === wp.lv))) {
+        wp.block = 'crane';
+        return;
+      }
+    }
     if (wp.kind === 'scaffoldDown' && w.logistics.hasWaitingScafBundle(b.id, wp.lv)) { wp.block = 'crane'; return; }
     this.demandFor(w, b, wp, demands, 1);
     let active = 0;
@@ -304,17 +333,33 @@ export class Construction {
     const b = w.bmap[wp.b];
     const e = b.elems[elId];
     e.st |= ITEM_FLAG[wp.kind] ?? 0;
+    if (wp.kind === 'plugPour') {
+      e.fill = 1; e.pourT = w.gm;
+      w.inv.pay(w.gm, e.vol * CONCRETE_COST_M3 + CRANE_FEE.closure, 'crane', `樓板開口封口（${this.levelName(b, wp.lv)}）`);
+    }
     e.wk = 0;
     wp.claim[k] = -1; wp.done++;
     b.version++;
     if (wp.kind === 'scaffoldDown' && e.lv >= 2) {
       const half = Math.ceil(wp.items.length / 2);
       if (wp.done === half || wp.done === wp.items.length) {
-        // Avoid spawning a crane pickup right next to Building A's east hoist mast if another stripped bay is available
+        // Avoid spawning a crane pickup right next to Building A's east hoist mast or out of the tower crane's reach
         let pick = e;
-        if (b.def.access.kind === 'hoist' && e.ax === 3) {
-          const alt = wp.items.find((id, idx) => wp.claim[idx] === -1 && b.elems[id].ax !== 3);
+        const tc = towerCrane(w);
+        const bad = (cand: Elem) => (b.def.access.kind === 'hoist' && cand.ax === 3)
+          || (tc && !tc.reach({ x: cand.x, z: cand.z }));
+        if (bad(pick)) {
+          const alt = wp.items.find((id, idx) => wp.claim[idx] === -1 && !bad(b.elems[id]));
           if (alt !== undefined) pick = b.elems[alt];
+          else if (tc) {
+            const doneIds = wp.items.filter((_, idx) => wp.claim[idx] === -1);
+            if (doneIds.length) {
+              pick = b.elems[doneIds.reduce((best, id) => {
+                const A = b.elems[best], C = b.elems[id];
+                return Math.hypot(C.x - tc.x, C.z - tc.z) < Math.hypot(A.x - tc.x, A.z - tc.z) ? id : best;
+              }, doneIds[0])];
+            }
+          }
         }
         w.logistics.spawnScafBundle(w, b, pick);
       }
@@ -468,6 +513,7 @@ function elemTask(w: World, wk: Worker, t: Task, dt: number) {
       wk.anim = d.anim; wk.yaw = d.wyaw;
       const p = wk.workProgress(dt, d.dur, w);
       e.wk = p;
+      if (e.t === 'plug' && d.anim === 'vibrate') e.fill = p;
       if (((w.tick + wk.id) & 15) === 0) b.version++;
       if (p >= 1) { wk.phase = 'complete'; wk.workT = 0; t.state = 'completing'; }
       break;

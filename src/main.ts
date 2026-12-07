@@ -1,5 +1,6 @@
 import { loadLanguage, t as tr } from './i18n/index.ts';
 import { buildStatic, scenarioById } from './sim/scenario.ts';
+import type { CraneType } from './sim/craneGeometry.ts';
 import { World } from './sim/world.ts';
 import { SIM_DT } from './sim/config.ts';
 import { SceneRenderer } from './render/renderer.ts';
@@ -37,7 +38,7 @@ const app: AppCtl = {
     start(w);
     ui.toast(tr('已讀取存檔'));
   },
-  reset(id) { start(scenarioById(id).make(Math.floor(Math.random() * 1e9))); },
+  reset(id, craneType) { start(scenarioById(id).make(Math.floor(Math.random() * 1e9), craneType)); },
 };
 
 function start(w: World) {
@@ -55,7 +56,9 @@ function start(w: World) {
 }
 
 try {
-  start(scenarioById(params.get('scenario') ?? 'active').make(20261130));
+  const ctParam = params.get('crane');
+  const craneType: CraneType | undefined = ctParam === 'free' || ctParam === 'tied' || ctParam === 'climb' ? ctParam : undefined;
+  start(scenarioById(params.get('scenario') ?? 'active').make(20261130, craneType));
 } catch (error) {
   const loading = document.getElementById('loading')!;
   loading.innerHTML = `<div class="ld-title">${tr('無法顯示工地')}</div><p>${tr('需要支援 WebGL 2 的瀏覽器與圖形加速。請更新電視瀏覽器後重試。')}</p><button class="btn pri" id="retry">${tr('重新載入')}</button>`;

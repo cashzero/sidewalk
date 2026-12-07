@@ -136,16 +136,16 @@ export class Worker extends Entity {
         if (blk) {
           const prevP = this.pauseT;
           this.pauseT += dt; this.speed = 0; this.anim = 'idle';
-          // if we are standing on/beside a road or the vehicle is waiting for us, step off its way rather than freezing
-          // (trigger once after 0.2 s, then at most every 1.8 s so we never loop-reset without moving)
-          const wantEvade = (blk.blocker === this.id || nearRoad(w, this.x, this.z, 1.4))
+          // if we are standing on/beside a road in front of a moving vehicle, or the vehicle is waiting for us, step off
+          // its way rather than freezing (for a parked/unloading vehicle that is not waiting on us, re-route around it)
+          const stopped = Math.abs(blk.speed) < 0.3;
+          const wantEvade = (blk.blocker === this.id || (!stopped && nearRoad(w, this.x, this.z, 1.4)))
             && ((prevP < 0.2 && this.pauseT >= 0.2) || Math.floor(this.pauseT / 1.8) !== Math.floor(prevP / 1.8));
           if (wantEvade) {
             this.makeWay(w, blk);
             return false;
           }
           // blocked by a stopped vehicle (or waited long enough): re-route around vehicles rather than walking through
-          const stopped = Math.abs(blk.speed) < 0.3;
           if (st.k === 'g' && (stopped ? (prevP < 0.1 && this.pauseT >= 0.1 || Math.floor(this.pauseT / 1.5) !== Math.floor(prevP / 1.5)) : (this.pauseT >= 2.5 && Math.floor(this.pauseT / 2) !== Math.floor(prevP / 2)))) {
             const gx = st.pts[st.pts.length - 2], gz = st.pts[st.pts.length - 1];
             const path = w.nav.find(this.x, this.z, gx, gz, 0, 14000, w.traffic.workerMask(w, 0.7))

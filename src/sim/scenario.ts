@@ -17,6 +17,7 @@ import type { Vehicle } from './vehicle.ts';
 import { tileCx, tileCz } from './layout.ts';
 import { landingState } from './landing.ts';
 import { craneBlockers, craneOptsFor, defaultSite, type SiteConfig } from './craneSite.ts';
+import { OPENING, type CraneType } from './craneGeometry.ts';
 import { settleCrane } from './craneWorks.ts';
 
 const SURNAMES = '陳林黃張李王吳劉蔡楊許鄭謝郭洪曾邱廖賴周葉蘇莊呂江何蕭羅高潘簡朱鍾彭游詹胡施沈余盧梁趙顏柯翁魏孫戴'.split('');
@@ -54,11 +55,11 @@ export function completeWP(w: World, wp: WP, frac = 1, pourAgo = 2000) {
   const flag: Partial<Record<WPKind, number>> = {
     piling: F.CONC, pileChip: F.DONE, pitCompactHand: F.COMPACT, gbeamRebar: F.REBAR, raftRebar: F.REBAR, colRebar: F.REBAR, slabRebar: F.REBAR, raftForm: F.FORM, colForm: F.FORM, slabForm: F.FORM,
     raftStrip: F.STRIP, colStrip: F.STRIP, slabStrip: F.STRIP, scaffold: F.DONE, facade: F.DONE, mep: F.MEP, finish: F.DONE, roof: F.DONE, scaffoldDown: F.STRIP,
-    tieAnchor: F.ANCHOR, patch: F.PATCH, plugForm: F.FORM, plugRebar: F.REBAR, plugStrip: F.STRIP,
+    tieAnchor: F.ANCHOR, patch: F.PATCH, plugForm: F.FORM, plugRebar: F.REBAR, plugPour: F.CONC, plugStrip: F.STRIP,
   };
   for (let k = 0; k < n; k++) {
     const e = b.elems[wp.items[k]];
-    if (spec.cat === 'pour' || wp.kind === 'piling') {
+    if (spec.cat === 'pour' || wp.kind === 'piling' || wp.kind === 'plugPour') {
       if (wp.kind === 'blinding') { e.st |= F.BLIND; e.bFill = 1; e.bPourT = w.gm - pourAgo; }
       else { e.st |= F.CONC; e.fill = 1; e.pourT = w.gm - pourAgo; }
     } else if (spec.cat === 'cure') {
@@ -170,25 +171,26 @@ export function addWorker(w: World, trade: Trade, x: number, z: number): Worker 
 }
 
 /** Default start: tower A at its 6th storey, B's raft under way, C half dug, D being graded. */
-export function newGame(seed = 20261130): World { return progressedSite(seed, { aTop: 5, bDone: false, startDay: 124 }); }
+export function newGame(seed = 20261130, craneType: CraneType = 'tied'): World { return progressedSite(seed, { aTop: 5, bDone: false, startDay: 124, craneType }); }
 /** A's structure cast to slab `aTop` (tests: e.g. right before the tower crane's first tie). */
-export function structureAt(aTop: number, seed = 20261130): World { return progressedSite(seed, { aTop, bDone: false, startDay: 124 + (aTop - 5) * 9 }); }
+export function structureAt(aTop: number, seed = 20261130, craneType: CraneType = 'tied'): World { return progressedSite(seed, { aTop, bDone: false, startDay: 124 + (aTop - 5) * 9, craneType }); }
 /** Late structure: A topped out to its 10th floor with facade and fit-out climbing behind, B's frame done. */
-export function lateGame(seed = 20261130): World { return progressedSite(seed, { aTop: 10, bDone: true, startDay: 236 }); }
+export function lateGame(seed = 20261130, craneType: CraneType = 'tied'): World { return progressedSite(seed, { aTop: 10, bDone: true, startDay: 236, craneType }); }
 
-export interface ScenarioDef { id: string; name: string; desc: string; make: (seed: number) => World }
+export interface ScenarioDef { id: string; name: string; desc: string; make: (seed: number, craneType?: CraneType) => World }
 export const SCENARIOS: ScenarioDef[] = [
-  { id: 'active', name: 'Demo 場景：進行中工地', desc: 'A 棟結構第 6 層施工中、B 棟筏基鋼筋綁紮、C 棟地下室開挖約一半、D 棟基地整地。', make: (s) => newGame(s) },
-  { id: 'greenfield', name: '空地開工', desc: '四棟全部從零開始：開挖、整地、筏基到各層結構。機具與班組已進場。', make: (s) => greenfield({ seed: s }) },
-  { id: 'late', name: '主結構後期', desc: 'A 棟結構升到第 11 層，外牆、機電與裝修逐層跟進、外架待頂層完工後由上往下拆除；B 棟結構完成進入外牆；C、D 開挖整地中。', make: (s) => lateGame(s) },
+  { id: 'active', name: 'Demo 場景：進行中工地', desc: 'A 棟結構第 6 層施工中、B 棟筏基鋼筋綁紮、C 棟地下室開挖約一半、D 棟基地整地。', make: (s, ct) => newGame(s, ct) },
+  { id: 'greenfield', name: '空地開工', desc: '四棟全部從零開始：開挖、整地、筏基到各層結構。機具與班組已進場。', make: (s, ct) => greenfield({ seed: s, craneType: ct }) },
+  { id: 'late', name: '主結構後期', desc: 'A 棟結構升到第 11 層，外牆、機電與裝修逐層跟進、外架待頂層完工後由上往下拆除；B 棟結構完成進入外牆；C、D 開挖整地中。', make: (s, ct) => lateGame(s, ct) },
 ];
 export const scenarioById = (id: string) => SCENARIOS.find((s) => s.id === id) ?? SCENARIOS[0];
 
-interface ProgressOpts { aTop: number; bDone: boolean; startDay: number }
+interface ProgressOpts { aTop: number; bDone: boolean; startDay: number; craneType?: CraneType }
 /** A site where A's structure stands to slab `aTop` (finishing trades following a few floors below). */
 function progressedSite(seed: number, o: ProgressOpts): World {
   const top = o.aTop;
-  const w = baseSite(seed, { predig: { A: 1, B: 1, C: 0.56 } });
+  const craneType = o.craneType ?? 'tied';
+  const w = baseSite(seed, { predig: { A: 1, B: 1, C: 0.56 }, site: defaultSite(BUILDINGS, { type: craneType }) });
   w.startDay = o.startDay;
   // ---- inventory
   fillPads(w, 'rebar', 9); fillPads(w, 'formwork', 16); fillPads(w, 'facade', 7); fillPads(w, 'mep', 7); fillPads(w, 'blocks', 5);
@@ -217,6 +219,10 @@ function progressedSite(seed: number, o: ProgressOpts): World {
     else if (wp.kind === 'facade') { if (s <= top - 2) completeWP(w, wp, 1, 1500); else if (s === top - 1) completeWP(w, wp, 0.4); }
     else if (wp.kind === 'mep') { if (s <= top - 4) completeWP(w, wp, 1, 800); else if (s === top - 3) completeWP(w, wp, 0.35); }
     else if (wp.kind === 'finish') { if (s <= top - 5) completeWP(w, wp, 1, 600); else if (s === top - 4) completeWP(w, wp, 0.3); }
+    else if (['plugForm', 'plugRebar', 'plugPour', 'plugCure', 'plugStrip'].includes(wp.kind) && top >= 9 && s <= 3) {
+      // on late-stage internal-climbing starts, the lowest cleared openings (2F–4F) are already closed, leaving 5F–6F active
+      completeWP(w, wp, 1, 1200);
+    }
   }
   for (const wp of wpsOf(B)) {
     if (['excavate', 'pitCompactHand', 'blinding', 'blindingCure', 'gbeamRebar'].includes(wp.kind)) completeWP(w, wp, 1, 4000);
@@ -299,7 +305,16 @@ function progressedSite(seed: number, o: ProgressOpts): World {
   function inB(wk: Worker, b: Building, lv: number, k: number) {
     const r = bRect(b.def);
     wk.mode = 'b'; wk.bId = b.id; wk.level = lv;
-    wk.x = r.x0 + 2 + ((k * 5.3) % (r.x1 - r.x0 - 4)); wk.z = r.z0 + 2 + ((k * 3.7) % (r.z1 - r.z0 - 4));
+    let x = r.x0 + 2 + ((k * 5.3) % (r.x1 - r.x0 - 4));
+    let z = r.z0 + 2 + ((k * 3.7) % (r.z1 - r.z0 - 4));
+    const hole = b.openHoleAt(lv);
+    if (hole) {
+      const lim = hole.half + OPENING.rail + 0.4;
+      if (Math.abs(x - hole.cx) < lim && Math.abs(z - hole.cz) < lim) {
+        x = Math.max(r.x0 + 1.5, hole.cx - lim - 0.5);
+      }
+    }
+    wk.x = x; wk.z = z;
   }
   void n;
   // ---- start the column pour on A 6F zone 1 right away
@@ -314,13 +329,14 @@ function progressedSite(seed: number, o: ProgressOpts): World {
 // ------------------------------------------------------------------ empty-lot start (also the test kit's composable base)
 export interface Crew { rebar?: number; carpenter?: number; concrete?: number; laborer?: number; facade?: number; mep?: number }
 export interface Fleet { excavator?: number; dumpTruck?: number; loader?: number; bulldozer?: number; roller?: number; pileRig?: number; pump?: number; mobileCrane?: number; forklift?: number }
-export interface GreenOpts { seed?: number; crew?: Crew; fleet?: Fleet; stock?: number; roughD?: boolean }
+export interface GreenOpts { seed?: number; crew?: Crew; fleet?: Fleet; stock?: number; roughD?: boolean; craneType?: CraneType }
 export const FULL_CREW: Crew = { rebar: 7, carpenter: 7, concrete: 4, laborer: 10, facade: 4, mep: 3 };
 export const FULL_FLEET: Fleet = { excavator: 1, dumpTruck: 3, loader: 1, bulldozer: 1, roller: 1, pileRig: 1, pump: 1, mobileCrane: 0, forklift: 1 };
 
 /** Empty lot: no construction progress; crews and machines already on site and set up. */
 export function greenfield(o: GreenOpts = {}): World {
-  const w = baseSite(o.seed ?? 7, { roughD: o.roughD ?? true, site: defaultSite(BUILDINGS, { type: 'tied', erect: true }) });
+  const ctype = o.craneType ?? 'tied';
+  const w = baseSite(o.seed ?? 7, { roughD: o.roughD ?? true, site: defaultSite(BUILDINGS, { type: ctype, erect: ctype !== 'climb' }) });
   addInfrastructure(w);
   const stock = o.stock ?? 1;
   fillPads(w, 'rebar', 9 * stock); fillPads(w, 'formwork', 16 * stock); fillPads(w, 'facade', 7 * stock); fillPads(w, 'mep', 7 * stock); fillPads(w, 'blocks', 5 * stock);
