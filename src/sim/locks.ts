@@ -53,8 +53,10 @@ export function lockLabel(key: string, nameOf: (id: number) => string | undefine
   if (k === 'slot') return `裝載位（${nameOf(Number(v)) ?? v}）`;
   if (k === 'lane') return `單車通道 ${v}`;
   if (k === 'ramp') return `坡道 ${v}`;
-  if (k === 'gate') return key.endsWith(':turn') ? '大門轉彎（一次一台）' : '大門門禁';
+  if (k === 'gate') return key.endsWith(':turn') ? '大門轉彎' : '大門門禁';
   if (k === 'junc') return '場內路口（一次一台）';
+  if (k === 'cjunc') return '街道路口';
+  if (k === 'wide') return '寬機具專用路段';
   if (k === 'stand') return `${zoneById.get(v)?.label ?? v}（一站一台）`;
   return key;
 }

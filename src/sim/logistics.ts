@@ -657,8 +657,11 @@ export class Logistics {
     // (it comes back for that building's pours, and the loader works round it meanwhile)
     const clear = (id: string) => w.findWP(id.slice(4), 'backfill')?.state !== 'active';
     if (v.zoneId === 'pumpA' && clear('pumpA')) return true;
-    const safe = (id: string) => (id === 'pumpA' || !!w.earth.pits[id.slice(4)]?.done) && clear(id);
-    for (const p of ['pumpA', 'pumpD', 'pumpB', 'pumpC']) {
+    // pumpB stands right beside pit B's entrance strip: never idle a pump there until B's backfill is complete (T9)
+    const safe = (id: string) => (id === 'pumpA' || !!w.earth.pits[id.slice(4)]?.done)
+      && clear(id)
+      && (id !== 'pumpB' || w.findWP('B', 'backfill')?.state === 'done');
+    for (const p of ['pumpA', 'pumpD', 'pumpC', 'pumpB']) {
       if (!safe(p)) continue;
       if (v.zoneId === p) return true;
       const key = 'z:' + p, l = w.locks.get(key, 1);

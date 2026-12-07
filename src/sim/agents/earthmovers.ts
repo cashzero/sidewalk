@@ -312,8 +312,8 @@ export class DumpTruck extends Vehicle {
     this.j = [0, 0, 0, 0];
   }
   /** Its legs inside a pit or the stockpile area (Vehicle.innerLeg) go round the vehicles standing still there (a
-   *  truck waiting in the holding bay, the excavator at its new stand), if they can: Nav.find knows only the ground. */
-  protected override legAvoid(w: World): Uint8Array | undefined { return vehicleMask(w, this, true, 40); }
+   *  truck waiting in the holding bay, the excavator at its new stand) and the pit's own holding bay (T9), if they can. */
+  protected override legAvoid(w: World): Uint8Array | undefined { return combineMask(vehicleMask(w, this, true, 40), pitHoldMask(w, this)); }
   /** In a pit its way to the loading spot and from it onto the way out are planned as poses (docs/TRAFFIC.md, pose
    *  planning): it backs onto the spot beside the excavator, lined up with it, and leaves nose first. On the
    *  stockpile likewise onto the stand it tips at (toStockpile). */
@@ -745,13 +745,42 @@ function truckFits(w: World, v: { halfL: number; halfW: number; rearExtent(): nu
     return Math.hypot(x - ax - ux * t, z - az - uz * t) >= clr;
   });
 }
+/** Combine two optional Nav masks (logical OR). */
+function combineMask(a: Uint8Array | undefined, b: Uint8Array | undefined): Uint8Array | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const out = new Uint8Array(a.length);
+  for (let i = 0; i < out.length; i++) out[i] = a[i] | b[i];
+  return out;
+}
+/** Mask covering the current pit's holding bay when `v` is already inside the pit (> 7 m from the bay), so intra-zone
+ *  re-plans to a new loading spot never clip a truck waiting in or entering the holding bay (docs/TRAFFIC.md T9). */
+function pitHoldMask(w: World, v: Vehicle): Uint8Array | undefined {
+  if (!v.zoneId) return undefined;
+  const z = zoneById.get(v.zoneId);
+  if (!z?.inner) return undefined;
+  const caps: { ax: number; az: number; bx: number; bz: number; r: number }[] = [];
+  for (const en of z.entries) {
+    if (en.hold === undefined || en.hold <= 0) continue;
+    const hp = en.pts[en.hold], prev = en.pts[en.hold - 1];
+    if (Math.hypot(v.x - hp.x, v.z - hp.z) <= 7) continue;
+    const l = Math.hypot(hp.x - prev.x, hp.z - prev.z) || 1;
+    const fx = (hp.x - prev.x) / l, fz = (hp.z - prev.z) / l;
+    caps.push({ ax: hp.x - fx * 3.1, az: hp.z - fz * 3.1, bx: hp.x + fx * 3.1, bz: hp.z + fz * 3.1, r: 1.35 });
+  }
+  return caps.length ? w.nav.bodyMask(caps, v.halfW) : undefined;
+}
 /** How dump truck `v` plans its way in a pit (src/sim/posePlan.ts): at its turning radius, round the vehicles standing
- *  still nearby (none `ahead`: planned before its way is clear, Chunk.ahead), beside excavator `exc` (truckFits); no
- *  work areas (the pit's own is where it works). */
+ *  still nearby (none `ahead`: planned before its way is clear, Chunk.ahead) and the pit's holding bay (T9), beside
+ *  excavator `exc` (truckFits); no work areas (the pit's own is where it works). */
 function truckRig(w: World, v: Vehicle, exc: Vehicle | undefined, ahead: boolean): PoseRig {
-  if (!exc) return bodyRig(w, v, ahead);
+  const hold = ahead ? undefined : pitHoldMask(w, v);
+  if (!exc) {
+    const rig = bodyRig(w, v, ahead);
+    return hold ? { ...rig, veh: combineMask(rig.veh, hold) ?? rig.veh } : rig;
+  }
   const rig = bodyRig(w, v, ahead, undefined, exc.id), f = truckFits(w, v, exc);
-  return { ...rig, fits: (m, road) => f(m, road) };
+  return { ...rig, ...(hold ? { veh: combineMask(rig.veh, hold) ?? rig.veh } : {}), fits: (m, road) => f(m, road) };
 }
 /**
  * What a dump truck's way onto loading spot `s` beside excavator `exc` in `pit` costs (src/sim/maneuver.ts's costs),

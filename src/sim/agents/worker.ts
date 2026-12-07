@@ -18,6 +18,10 @@ type Step =
 
 const WALK = 1.35;
 const LABOR_WAIT = { x: -12.5, z: -24 };
+/** True if (x, z) is on a road tile or within `m` m of one (inside vehicle lateral overhang). */
+function nearRoad(w: World, x: number, z: number, m = 1.5): boolean {
+  return w.isRoadAt(x, z) || w.isRoadAt(x + m, z) || w.isRoadAt(x - m, z) || w.isRoadAt(x, z + m) || w.isRoadAt(x, z - m);
+}
 
 export class Worker extends Entity {
   trade: Trade = 'laborer';
@@ -47,6 +51,7 @@ export class Worker extends Entity {
   idleT = 0;
   skill = 1;
   pauseT = 0;
+  evadeT = 0;
   constructor() { super(); this.kind = 'worker'; this.halfL = 0.3; this.halfW = 0.3; }
 
   /** Dismissed: finishing up and walking off site for good. */
@@ -89,7 +94,8 @@ export class Worker extends Entity {
     if (dest.mode === 'g') { gx = dest.x; gz = dest.z; }
     else { const acc = w.bmap[dest.b].def.access; gx = acc.x; gz = acc.z; }
     if (Math.hypot(gx - cx, gz - cz) > 0.3) {
-      const path = w.nav.find(cx, cz, gx, gz, 0);
+      const av = w.traffic.workerMask(w);
+      const path = w.nav.find(cx, cz, gx, gz, 0, 14000, av) || w.nav.find(cx, cz, gx, gz, 0);
       if (!path) return false;
       const flat: number[] = [];
       for (const p of path) flat.push(p.x, p.z);
@@ -121,11 +127,40 @@ export class Worker extends Entity {
       if (d > 0.02) {
         const yaw = Math.atan2(dx, dz);
         this.yaw = yaw;
-        if (st.k === 'g' && w.traffic.pedestrianBlocked(this.x, this.z, yaw, this.id)) {
+        const ns = Math.min(d, sp * dt);
+        const nx = this.x + (dx / d) * ns, nz = this.z + (dz / d) * ns;
+        if (this.evadeT > 0) this.evadeT = Math.max(0, this.evadeT - dt);
+        const blk = st.k === 'g'
+          ? (this.evadeT > 0 ? w.traffic.inVehicle(nx, nz, 0.35) : w.traffic.pedestrianCheck(this.x, this.z, yaw, this.id))
+          : null;
+        if (blk) {
+          const prevP = this.pauseT;
           this.pauseT += dt; this.speed = 0; this.anim = 'idle';
-          if (this.pauseT < 6) return false;
+          // if we are standing on/beside a road or the vehicle is waiting for us, step off its way rather than freezing
+          // (trigger once after 0.2 s, then at most every 1.8 s so we never loop-reset without moving)
+          const wantEvade = (blk.blocker === this.id || nearRoad(w, this.x, this.z, 1.4))
+            && ((prevP < 0.2 && this.pauseT >= 0.2) || Math.floor(this.pauseT / 1.8) !== Math.floor(prevP / 1.8));
+          if (wantEvade) {
+            this.makeWay(w, blk);
+            return false;
+          }
+          // blocked by a stopped vehicle (or waited long enough): re-route around vehicles rather than walking through
+          const stopped = Math.abs(blk.speed) < 0.3;
+          if (st.k === 'g' && (stopped ? (prevP < 0.1 && this.pauseT >= 0.1 || Math.floor(this.pauseT / 1.5) !== Math.floor(prevP / 1.5)) : (this.pauseT >= 2.5 && Math.floor(this.pauseT / 2) !== Math.floor(prevP / 2)))) {
+            const gx = st.pts[st.pts.length - 2], gz = st.pts[st.pts.length - 1];
+            const path = w.nav.find(this.x, this.z, gx, gz, 0, 14000, w.traffic.workerMask(w, 0.7))
+              || w.nav.find(this.x, this.z, gx, gz, 0, 14000, w.traffic.workerMask(w, 0.35));
+            if (path && path.length) {
+              const flat: number[] = [];
+              for (const p of path) flat.push(p.x, p.z);
+              st.pts = flat; this.pi = 0;
+              return false;
+            }
+          }
+          // never step directly into a vehicle's body even after waiting
+          if (this.pauseT < 10 || w.traffic.inVehicle(nx, nz, 0.35)) return false;
         } else this.pauseT = 0;
-        const s = Math.min(d, sp * dt);
+        const s = ns;
         this.x += (dx / d) * s; this.z += (dz / d) * s;
         this.speed = sp;
         this.anim = this.carry ? 'carry' : 'walk';
@@ -251,7 +286,12 @@ export class Worker extends Entity {
           }
         }
         this.anim = 'idle'; this.speed = 0;
-        // never stand inside another person: on becoming idle (and every few seconds) step aside if someone is here
+        // step out of the path of an oncoming vehicle before it reaches us
+        if (this.mode === 'g') {
+          const oncoming = w.traffic.approachingVehicle(this.x, this.z);
+          if (oncoming) { this.makeWay(w, oncoming); break; }
+        }
+        // never stand inside another person or a parked vehicle: step aside if someone or a vehicle is here
         if (this.idleT < dt * 1.5 || this.idleT % 3 < dt) this.stepAside(w);
         this.idleT += dt;
         // standing in the material yard (forklift aisle) is cleared quickly; elsewhere crews linger a while first
@@ -312,6 +352,10 @@ export class Worker extends Entity {
   /** If another standing worker occupies this spot, take a step (0.8 m) away from them, staying on the same surface. */
   stepAside(w: World) {
     if (this.mode === 'c') return;
+    if (this.mode === 'g') {
+      const v = w.traffic.inVehicle(this.x, this.z, 0.45);
+      if (v) { this.makeWay(w, v); return; }
+    }
     const o = w.workers().find((q) => q !== this && q.onSite && !q.moving && q.mode === this.mode && q.bId === this.bId && q.level === this.level && Math.hypot(q.x - this.x, q.z - this.z) < 0.45);
     if (!o) return;
     const d0 = Math.hypot(this.x - o.x, this.z - o.z);
@@ -335,7 +379,13 @@ export class Worker extends Entity {
    *  way — to the side of the stretch of its way they stand by (the other side only from close to it), clear of all
    *  the way it still has to go (a planned turn bends back across where it is heading now) — keeping off the roads. */
   override makeWay(w: World, by: Entity) {
-    if (this.state !== 'idle' || this.moving || this.mode !== 'g' || !this.onSite) return;
+    if (this.mode !== 'g' || !this.onSite) return;
+    // idle standing workers always step aside; walking workers step aside when blocked by or holding up a vehicle
+    const walking = this.moving;
+    const holdingUp = (by as { blocker?: number }).blocker === this.id;
+    const onRd = nearRoad(w, this.x, this.z, 1.5);
+    if (walking && !holdingUp && this.pauseT <= 0.15 && !onRd) return;
+    if (this.state !== 'idle' && !walking) return;
     const md = (by as { moveDir?: number }).moveDir ?? 1;
     const way = (by as { wayAhead?: (look: number) => number[] }).wayAhead?.(40) ?? [by.x, by.z];
     // (how near (x, z) comes to its way, and the stretch of it nearest: where and which way it runs there)
@@ -359,18 +409,45 @@ export class Worker extends Entity {
     const lat = (this.x - ox) * fz - (this.z - oz) * fx, side = lat >= 0 ? 1 : -1;
     // (none clear of all of it: the one furthest from it, if further than here)
     let fb: { x: number; z: number; d: number } | null = null;
-    for (const sd of [side, -side]) for (const extra of [0, 0.6, 1.2, 2, 3]) {
-      const d = sd * (clear + extra) - lat;
-      if (sd !== side && Math.abs(d) > clear + 0.5) continue;   // (to the far side only from close to its line)
-      const x = this.x + fz * d, z = this.z - fx * d;
-      if (!w.nav.passable(x, z, 0) || w.isRoadAt(x, z)) continue;
+    for (const roadPad of [1.4, 0]) {
+      for (const sd of [side, -side]) for (const extra of [0, 0.6, 1.2, 2, 3, 4.5]) {
+        const d = sd * (clear + extra) - lat;
+        if (sd !== side && !onRd && Math.abs(d) > clear + 0.5) continue;   // (to the far side only from close to its line, or when trapped on a road)
+        const x = this.x + fz * d, z = this.z - fx * d;
+        const badRd = roadPad > 0 ? nearRoad(w, x, z, roadPad) : w.isRoadAt(x, z);
+        if (!w.nav.passable(x, z, 0) || badRd || w.traffic.inVehicle(x, z, 0.55)) continue;
+        const off = near(x, z).d;
+        if (off < keep) { if (off > n0.d + 0.3 && (!fb || off > fb.d)) fb = { x, z, d: off }; continue; }
+        this.stepOffTo(w, x, z, walking);
+        return;
+      }
+      if (fb) break;
+    }
+    // last resort when trapped on/beside a road or beside a parked bay: step diagonally clear
+    if (!fb && (onRd || holdingUp)) for (const r of [2.5, 4, 6]) for (let a = 0; a < 8; a++) {
+      const ang = (a / 8) * Math.PI * 2, x = this.x + Math.sin(ang) * r, z = this.z + Math.cos(ang) * r;
+      if (!w.nav.passable(x, z, 0) || nearRoad(w, x, z, 1.3) || w.traffic.inVehicle(x, z, 0.55)) continue;
       const off = near(x, z).d;
-      if (off < keep) { if (off > n0.d + 0.3 && (!fb || off > fb.d)) fb = { x, z, d: off }; continue; }
-      this.idleT = 0;
-      this.goTo(w, { mode: 'g', x, z });
+      if (!fb || off > fb.d) fb = { x, z, d: off };
+    }
+    if (fb) this.stepOffTo(w, fb.x, fb.z, walking);
+  }
+  /** Step aside to (x, z); if already walking toward a destination, prepend the sidestep and keep the rest of the trip. */
+  private stepOffTo(w: World, x: number, z: number, keepTrip: boolean) {
+    this.evadeT = Math.min(2.2, Math.hypot(x - this.x, z - this.z) / WALK + 0.3);
+    if (keepTrip && this.steps.length && this.steps[0].k === 'g') {
+      const cur = this.steps[0];
+      const gx = cur.pts[cur.pts.length - 2], gz = cur.pts[cur.pts.length - 1];
+      const tail = this.steps.slice(1);
+      const leg2 = w.nav.find(x, z, gx, gz, 0, 14000, w.traffic.workerMask(w)) ?? w.nav.find(x, z, gx, gz, 0) ?? [{ x: gx, z: gz }];
+      const pts: number[] = [x, z];
+      for (const p of leg2) pts.push(p.x, p.z);
+      this.steps = [{ k: 'g', pts }, ...tail];
+      this.pi = 0;
       return;
     }
-    if (fb) { this.idleT = 0; this.goTo(w, { mode: 'g', x: fb.x, z: fb.z }); }
+    this.idleT = 0;
+    this.goTo(w, { mode: 'g', x, z });
   }
   waitBase(w: World) { return w.isLunch() ? REST_POINT : this.trade === 'laborer' ? LABOR_WAIT : MUSTER_POINT; }
   waitSpot(w: World) {
@@ -386,7 +463,7 @@ export class Worker extends Entity {
     for (let r = 0; r <= 7; r++) for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
       if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
       const x = base.x + dx * step, z = base.z + dz * step;
-      if (!w.nav.passable(x, z, 0)) continue;
+      if (!w.nav.passable(x, z, 0) || nearRoad(w, x, z, 1.6) || w.traffic.inVehicle(x, z, 0.7)) continue;
       if (x > YARD_RECT.x0 - 1 && x < YARD_RECT.x1 + 1 && z > YARD_RECT.z0 - 1 && z < YARD_RECT.z1 + 1) continue;
       if (taken.some((o) => Math.hypot(o.spotX - x, o.spotZ - z) < step * 0.6)) continue;
       this.spotK = key; this.spotX = x; this.spotZ = z;

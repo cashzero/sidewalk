@@ -60,7 +60,7 @@ test('gate: trucks turn in off the street and out onto it at their turning radiu
         if (Math.abs(v.x - 22) < 6 && side.has(v.id) && side.get(v.id) !== s) passed.add(`${v.id}@${Math.floor(ww.gm)}`);
         side.set(v.id, s);
       }
-      if (turning > 1) crowded.push(`${turning} vehicles turning at the gate at once`);
+      if (turning > 2) crowded.push(`${turning} vehicles turning at the gate at once`);
       return false;
     },
   });
@@ -93,6 +93,33 @@ test('gate: a truck turning in off the far lane stays in its lane until near the
   assert.ok(!Number.isNaN(crossX), `truck crossed street centre line into the gate (ended at ${truck.x.toFixed(1)}, ${truck.z.toFixed(1)}, wait=${truck.wait})`);
   // (before tangentFirst it swung diagonally across the oncoming lane 6.9 m short of the gate axis)
   assert.ok(Math.abs(crossX - gx) <= 2.5, `crossed street centre at x=${crossX.toFixed(1)} (${(crossX - gx).toFixed(1)} m from gate axis x=${gx})`);
+});
+
+test('gate: non-crossing inbound (from west) and outbound (to east) right turns pass simultaneously without colliding (T26)', () => {
+  const w = newGame();
+  const g = GATE_TILES[0], key = `gate:${g.i},${g.j}:turn`;
+  for (const e of w.list) if (e.kind === 'car' || (e.kind !== 'dumpTruck' && Math.abs(e.x - 22) < 12 && e.z < -20)) e.x = 400;
+  for (const k of [`gate:${g.i},${g.j}`, key]) { const l = w.locks.m[k]; if (l) { l.holders = []; l.queue = []; } }
+  const vs = vehicles(w, ['dumpTruck']) as (Vehicle & { spawnAt(w: World, port: string): void; drive(w: World, dt: number): boolean })[];
+  const inW = vs[0], outE = vs[1];
+  inW.spawnAt(w, 'NW');
+  assert.ok(inW.plan(w, { zone: 'park1' }));
+  // bring inW close to the gate start so both arrive together
+  for (let i = 0; i < 20 * 18 && inW.x < 4; i++) inW.drive(w, 0.05);
+  Object.assign(outE, { x: 23.5, z: -26, yaw: Math.PI, speed: 0, active: true, arrived: true, rti: 31, rtj: 14, rdir: 3, zoneId: '' });
+  assert.ok(outE.plan(w, { port: 'EN' }));
+  let both = false, minGap = Infinity;
+  for (let i = 0; i < 20 * 35; i++) {
+    w.traffic.prepare(w);
+    inW.drive(w, 0.05);
+    outE.drive(w, 0.05);
+    if (inW.held.includes(key) && outE.held.includes(key)) both = true;
+    const d = Math.hypot(inW.x - outE.x, inW.z - outE.z);
+    if (inW.z > -56 && inW.z < -40 && outE.z > -56 && outE.z < -40) minGap = Math.min(minGap, d);
+    if (outE.offsite && inW.z > -38) break;
+  }
+  assert.ok(both, 'in-from-west and out-to-east right turns held gate:turn simultaneously');
+  assert.ok(minGap > inW.halfW + outE.halfW + 0.1, `vehicles stayed clear of each other (min centre dist ${minGap.toFixed(2)} m)`);
 });
 
 test('gate: a truck waiting on the street to turn in is not held back by the car queued behind it, only by one ahead of it or still coming on', () => {
@@ -241,4 +268,15 @@ test('mobile crane: backs onto stand B lined up, one crane to a stand — a seco
   assert.ok(Math.hypot(mc.x - pose.x, mc.z - pose.z) < 0.3 && Math.abs(Math.atan2(Math.sin(mc.yaw - pose.yaw), Math.cos(mc.yaw - pose.yaw))) < 5 / 57.3,
     `lined up on stand B: (${mc.x.toFixed(2)}, ${mc.z.toFixed(2)}, ${(mc.yaw * 57.3).toFixed(0)}°)`);
   assert.equal(tight, 0, 'it turned sharper than it steers on its way onto stand B');
+});
+
+test('area-zone exits merge onto site roads at the vehicle turning radius (T21)', () => {
+  const w = newGame();
+  const dt = vehicles(w, ['dumpTruck'])[0];
+  for (const [zone, port] of [['pitA', 'WN'], ['pitC', 'EN'], ['plotD', 'WN'], ['stockpile', 'WN']] as const) {
+    const before = w.stats.n('exitTurn');
+    dt.placeInZone(zone);
+    assert.ok(dt.plan(w, { port }), `${zone} -> ${port} planned`);
+    assert.ok(w.stats.n('exitTurn') > before, `${zone} -> ${port} planned an exit turn onto the site road`);
+  }
 });

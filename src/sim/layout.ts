@@ -44,7 +44,7 @@ export function initialRoads(): RoadSeed[] {
 /** Road tiles of the retired east gate (gate, city connector, site spur), still in saves made before
  *  the site was given a single gate: `World.load` removes them when it finds that gate. */
 export const RETIRED_EAST_GATE = { gate: [42, 23] as [number, number], tiles: [[43, 23], [42, 23], [41, 23], [40, 23], [39, 23]] as [number, number][] };
-export const laneOffsetFor = (kind: RoadKind) => (kind === 1 ? LANE_OFFSET_CITY : LANE_OFFSET_SITE);
+export const laneOffsetFor = (kind: RoadKind) => (kind === 1 ? LANE_OFFSET_CITY : kind === 3 ? 1.9 : LANE_OFFSET_SITE);
 
 /** Map-edge tiles where off-site vehicles appear/disappear. */
 export const EDGE_PORTS = [
@@ -244,8 +244,8 @@ export const ZONES: ZoneDef[] = [
   layBy('mixA', '混凝土車位 A', 'x', -18, -34.1, -1, -5.2, { hold: 'ahead', holdAt: 17, holdOff: 1 }),
   layBy('pumpB', '泵浦站 B', 'x', 38, -42, -1, 4.4),
   layBy('mixB', '混凝土車位 B', 'x', 38, -31.9, 1, -4.4, { hold: 'side' }),
-  layBy('pumpC', '泵浦站 C', 'z', 50, 14, 1, 4.4),
-  layBy('mixC', '混凝土車位 C', 'z', 50, 3.9, -1, -4.4, { hold: 'side' }),
+  layBy('pumpC', '泵浦站 C', 'z', 50, 14, 1, 5.0),
+  layBy('mixC', '混凝土車位 C', 'z', 50, 3.9, -1, -5.0, { hold: 'side' }),
   layBy('pumpD', '泵浦站 D', 'x', 38, 8, -1, 4.6),
   layBy('mixD', '混凝土車位 D', 'x', 38, 18.1, 1, -4.6, { hold: 'ahead', holdAt: 18 }),
   // (5 m off the road centre: at 4.6 m an excavator travelling along the road could not pass it;

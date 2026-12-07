@@ -339,15 +339,17 @@ export function greenfield(o: GreenOpts = {}): World {
     bulldozer: (k) => placeMachine(w, new Bulldozer(), `${MACHINE_LABEL.bulldozer} DZ-${k + 1}`, 'plotD', -10 + k * 5, 21, Math.PI / 2),
     roller: (k) => placeMachine(w, new Roller(), `${MACHINE_LABEL.roller} RR-${k + 1}`, 'plotD', 3 - k * 4, 33, -Math.PI / 2),
     pileRig: (k) => placeMachine(w, new PileRig(), `${MACHINE_LABEL.pileRig} PR-${k + 1}`, 'pitA', -43 - k * 5, 2, Math.PI / 2),
-    pump: (k) => { const p = placeMachine(w, new PumpTruck(), `${MACHINE_LABEL.pump} PT-${k + 1}`, ['pumpA', 'pumpB', 'pumpC'][k] ?? 'pumpA'); p.rti = 22; p.rtj = 16; p.rdir = 0; return p; },
+    pump: (k) => { const p = placeMachine(w, new PumpTruck(), `${MACHINE_LABEL.pump} PT-${k + 1}`, ['pumpA', 'pumpD', 'pumpC'][k] ?? 'pumpA'); p.rti = 22; p.rtj = 16; p.rdir = 0; return p; },
     mobileCrane: (k) => { const z = ['mcCrane', 'mcYard', 'mcB'][k] ?? 'mcCrane'; const mc = placeMachine(w, new MobileCrane(), `${MACHINE_LABEL.mobileCrane} MC-${k + 1}`, z); mc.home = z; mc.state = 'ready'; mc.out = 1; return mc; },
     forklift: (k) => placeMachine(w, new Forklift(), `${MACHINE_LABEL.forklift} FL-${k + 1}`, 'yard', 8 - k * 4, -30, 0),
   };
   for (const k of Object.keys(make) as (keyof Fleet)[]) for (let i = 0; i < (fl[k] ?? 0); i++) make[k](i);
+  w.traffic.prepare(w);
   const crew = { ...FULL_CREW, ...(o.crew ?? {}) };
-  let n = 0;
-  for (const [trade, count] of Object.entries(crew) as [Trade, number][]) for (let k = 0; k < count; k++, n++) {
-    const wk = addWorker(w, trade, 2 + (n % 8) * 1.4, -27 - Math.floor(n / 8) * 1.3);
+  for (const [trade, count] of Object.entries(crew) as [Trade, number][]) for (let k = 0; k < count; k++) {
+    const wk = addWorker(w, trade, 33, -38);
+    const p = wk.claimSpot(w, 'muster', { x: 33, z: -38 }, 1.2);
+    wk.x = p.x; wk.z = p.z;
     wk.updateY(w); wk.snapshot();
   }
   return w;

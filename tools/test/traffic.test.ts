@@ -18,12 +18,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { greenfield, newGame, STEPS_PER_HOUR } from './kit.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
-import { DumpTruck } from '../../src/sim/agents/earthmovers.ts';
+import { DumpTruck, Loader } from '../../src/sim/agents/earthmovers.ts';
+import { CityCar, Flatbed, Forklift, Mixer, PumpTruck } from '../../src/sim/agents/trucks.ts';
 import { TrafficWatch, backfillSite, type TrafficReport } from './trafficwatch.ts';
 import { zoneById } from '../../src/sim/layout.ts';
 import type { World } from '../../src/sim/world.ts';
-import { V_FREE, V_REV, type Vehicle } from '../../src/sim/vehicle.ts';
-import { Flatbed, Forklift, Mixer } from '../../src/sim/agents/trucks.ts';
+import { V_FREE, V_REV, type Chunk, type Vehicle } from '../../src/sim/vehicle.ts';
 import type { PourJob } from '../../src/sim/logistics.ts';
 import { why } from '../../src/ui/explain.ts';
 
@@ -43,12 +43,12 @@ for (const s of scenes) {
   test(`${s.name}: nothing idle stands on a road, in a work area or in a waiting vehicle's way`, () => {
     assert.deepEqual(report(s.name).idleInWay, []);
   });
-  test(`${s.name}: no vehicle pushes through another or through a person`, { todo: 'wide machines (excavator, bulldozer) meeting a truck head on on a site road: neither can pass nor give way (docs/TRAFFIC.md T6)' }, () => {
+  test(`${s.name}: no vehicle pushes through another or through a person`, () => {
     const r = report(s.name);
     assert.deepEqual(r.ghosts, []);
     assert.deepEqual(r.standoffs, []);
   });
-  test(`${s.name}: no person inside a vehicle`, { todo: 'people walk without looking out for vehicles (docs/TRAFFIC.md T7)' }, () => {
+  test(`${s.name}: no person inside a vehicle`, { todo: 'occasional moving-vehicle side sweep vs walking worker (~3/0/5 in 6-8 h, down from 7/38/63; docs/TRAFFIC.md T7)' }, () => {
     assert.deepEqual(report(s.name).overlaps, []);
   });
   test(`${s.name}: a vehicle waiting on a road holds nobody up there`, () => {
@@ -262,4 +262,127 @@ test('an idle machine leaving a work area goes to ground clear of every area at 
   const inside = areas.filter((r) => dz.x >= r.x0 - dz.halfL && dz.x <= r.x1 + dz.halfL && dz.z >= r.z0 - dz.halfL && dz.z <= r.z1 + dz.halfL);
   assert.equal(trips.length, 1, `set off once: ${trips.join(' ')}`);
   assert.deepEqual(inside, [], `stands clear of both at (${dz.x.toFixed(1)}, ${dz.z.toFixed(1)})`);
+});
+
+test('inbound vehicle does not take the gate turn lock while the inbound lane inside the gate is blocked, letting outbound traffic leave (T27)', () => {
+  const w = greenfield();
+  for (const e of w.list) if (e.kind === 'car') e.x = 400;
+  // a stopped truck blocking the inbound lane just inside the gate (R1 inbound x=20.5, z=-38)
+  const blk = new DumpTruck(); blk.name = '阻擋車'; w.add(blk);
+  Object.assign(blk, { x: 20.5, z: -38, yaw: 0, speed: 0, active: true, arrived: true, route: [] });
+  // an inbound truck approaching from NE, and an outbound truck leaving from park1
+  const inT = new DumpTruck(); inT.name = '進場車'; w.add(inT);
+  inT.spawnAt(w, 'NE');
+  assert.ok(inT.plan(w, { zone: 'park2' }));
+  const outT = new DumpTruck(); outT.name = '出場車'; w.add(outT);
+  outT.placeInZone('park1');
+  assert.ok(outT.plan(w, { port: 'WN' }));
+  // advance: inbound truck must wait outside gate:31,9:turn while outbound truck takes the turn and gets out onto the street
+  for (let i = 0; i < 20 * 60; i++) { inT.drive(w, SIM_DT); outT.drive(w, SIM_DT); }
+  assert.ok(outT.z < -50 || outT.offsite, `outbound truck left through the gate (z=${outT.z.toFixed(1)}, wait=${outT.wait})`);
+  assert.ok(inT.z < -48, `inbound truck waited outside the gate while inbound lane was blocked (z=${inT.z.toFixed(1)})`);
+  assert.ok(!inT.held.includes('gate:31,9:turn'), 'inbound truck did not hold the gate turn lock while blocked');
+});
+
+test('a wide excavator on a site road reserves its stretch so an oncoming truck waits or yields without pushing through (T6)', () => {
+  const w = greenfield({ crew: { rebar: 0, carpenter: 0, concrete: 0, laborer: 0, facade: 0, mep: 0 }, fleet: { pileRig: 0, pump: 0, mobileCrane: 0, forklift: 0, loader: 0, roller: 0, bulldozer: 0, dumpTruck: 0 } });
+  const exc = w.list.find((e) => e.kind === 'excavator')! as Vehicle;
+  const dt = new DumpTruck(); dt.name = '對向砂石車'; w.add(dt);
+  // excavator exits pit B heading east along R4 (j=30); oncoming dump truck heads south on R3 -> west on R4
+  exc.placeInZone('pitB', -44, 28.4, 0); exc.rti = 18; exc.rtj = 30; exc.rdir = 0;
+  assert.ok(exc.plan(w, { zone: 'pitC' }));
+  Object.assign(dt, { x: 48.5, z: 12, yaw: 0, speed: 0, active: true, arrived: true, rti: 38, rtj: 23, rdir: 1, zoneId: '' });
+  assert.ok(dt.plan(w, { zone: 'pitB' }));
+  let ghosts = 0, gPrevE = 0, gPrevD = 0, sawWide = false;
+  for (let i = 0; i < 20 * 140; i++) {
+    w.traffic.prepare(w);
+    exc.drive(w, SIM_DT);
+    dt.drive(w, SIM_DT);
+    if (exc.held.some((k) => k.startsWith('wide:'))) sawWide = true;
+    if ((exc.ghostT ?? 0) > 3.3 && gPrevE <= 0.05) ghosts++;
+    if ((dt.ghostT ?? 0) > 3.3 && gPrevD <= 0.05) ghosts++;
+    gPrevE = exc.ghostT ?? 0; gPrevD = dt.ghostT ?? 0;
+    if (exc.arrived && dt.arrived) break;
+  }
+  assert.ok(sawWide, 'excavator acquired wide-road stretch lock');
+  assert.equal(ghosts, 0, 'wide excavator and dump truck pushed through each other on R4');
+});
+
+test('city street intersection lock prevents a left-turning car from cutting across an oncoming truck (T22)', () => {
+  const w = newGame();
+  for (const e of w.list) if (e.kind === 'car') e.x = 400;
+  const dt = new DumpTruck(); dt.name = '離場砂石車'; w.add(dt);
+  Object.assign(dt, { x: 54, z: -52.1, yaw: Math.PI / 2, speed: 6, active: true, arrived: true, rti: 39, rtj: 7, rdir: 0, zoneId: '' });
+  assert.ok(dt.plan(w, { port: 'EN' }));
+  const car = new CityCar(); car.name = '左轉小客車'; w.add(car);
+  Object.assign(car, { x: 92, z: -55.9, yaw: -Math.PI / 2, speed: 6, active: true, arrived: true, rti: 49, rtj: 7, rdir: 2, zoneId: '' });
+  assert.ok(car.plan(w, { port: 'NE' }));
+  let sawCjunc = false, both = false, ghosts = 0;
+  for (let i = 0; i < 20 * 25; i++) {
+    w.traffic.prepare(w);
+    dt.drive(w, SIM_DT);
+    car.drive(w, SIM_DT);
+    if (dt.held.includes('cjunc:44,7') || car.held.includes('cjunc:44,7')) sawCjunc = true;
+    if (dt.held.includes('cjunc:44,7') && car.held.includes('cjunc:44,7')) both = true;
+    if (dt.ghostT > 0 || car.ghostT > 0) ghosts++;
+    if (dt.offsite && car.offsite) break;
+  }
+  assert.ok(sawCjunc, 'vehicles acquired the city junction lock');
+  assert.equal(both, false, 'two vehicles did not hold the city junction lock simultaneously');
+  assert.equal(ghosts, 0, 'vehicles did not ghost through each other at the city corner');
+});
+
+test('forklift on a planned turning rail beside a parked flatbed checks its swept rail, not a coarse forward circle (T23)', () => {
+  const w = newGame();
+  for (const e of w.list) if (e.kind === 'worker' || e.kind === 'forklift' || e.kind === 'flatbed') e.x = 400;
+  const fb = new Flatbed(); fb.name = '卸貨材料車'; w.add(fb);
+  fb.placeInZone('unload');
+  const fl = new Forklift(); fl.name = '轉向堆高機'; w.add(fl);
+  const R = 0.8, N = 12, p: number[] = [], yaw: number[] = [];
+  for (let i = 0; i <= N; i++) {
+    const th = (Math.PI / 2) * (i / N);
+    p.push(13.6 + R * Math.sin(th), -30.3 - R * (1 - Math.cos(th)));
+    yaw.push(Math.PI / 2 + th);
+  }
+  const ch: Chunk = { p, yaw, rev: false, vmax: 2.0, ev: [], len: R * Math.PI / 2, s: 0, san: true };
+  Object.assign(fl, { x: 13.6, z: -30.3, yaw: Math.PI / 2, speed: 1.0, active: true, arrived: false, route: [ch], ci: 0, si: 0 });
+  w.traffic.prepare(w);
+  assert.equal(w.traffic.gapAhead(w, fl), 99, 'clear turning rail is not blocked by flatbed parked beside it');
+  fb.x -= 1.5;
+  w.traffic.prepare(w);
+  assert.ok(w.traffic.gapAhead(w, fl) < 1, 'flatbed moved into the rail sweep is still detected');
+});
+
+test('wheel loader slows and clamps lookahead around sharp off-road corners instead of cutting into pit C (T16)', () => {
+  const w = newGame();
+  w.earth.pits['C'].predig(w, 1);
+  for (const e of w.list) if (e.kind !== 'loader') e.x = 400;
+  const ld = w.list.find((e) => e.kind === 'loader') as Loader;
+  const pts = [24, 25.5, 14.5, 25.5, 14.5, 34];
+  Object.assign(ld, { x: 24, z: 25.5, yaw: -Math.PI / 2, speed: V_FREE, active: true, arrived: false, ci: 0, si: 0,
+    route: [{ p: pts, rev: false, vmax: V_FREE, ev: [], len: 18, san: true }] });
+  let minZ = 99, unpassable = 0;
+  for (let i = 0; i < 20 * 15 && !ld.arrived; i++) {
+    w.traffic.prepare(w);
+    ld.drive(w, SIM_DT);
+    if (ld.x > 13 && ld.x < 19) minZ = Math.min(minZ, ld.z);
+    if (!w.nav.passable(ld.x, ld.z, 1)) unpassable++;
+  }
+  assert.ok(ld.arrived, 'loader completed the corner');
+  assert.ok(minZ >= 25.0, `loader stayed on the path instead of cutting toward pit C (minZ=${minZ.toFixed(2)})`);
+  assert.equal(unpassable, 0, 'loader stayed on passable cells');
+});
+
+test('mixC and pumpC stand at least 0.9 m clear of R3 southbound trucks (T12) and idle pump avoids pumpB before B backfill (T9)', () => {
+  const mixC = zoneById.get('mixC')!, pumpC = zoneById.get('pumpC')!;
+  const r3South = 50 - 1.5;
+  assert.ok((r3South - 1.25) - (mixC.pose.x + 1.25) >= 0.9, `mixC body gap to R3 southbound >= 0.9 m (x=${mixC.pose.x})`);
+  assert.ok((r3South - 1.25) - (pumpC.pose.x + 1.25) >= 0.9, `pumpC body gap to R3 southbound >= 0.9 m (x=${pumpC.pose.x})`);
+  const w = greenfield();
+  w.earth.pits['B'].done = true;
+  const pt = w.list.find((e) => e.kind === 'pump') as PumpTruck;
+  pt.releaseLock(w, 'z:pumpA');
+  pt.placeInZone('pumpB');
+  assert.ok(w.logistics.parkPump(pt), 'idle pump plans away from pumpB');
+  assert.notEqual(pt.destZone, 'pumpB', 'idle pump does not stay parked on pumpB before B backfill is done');
 });
