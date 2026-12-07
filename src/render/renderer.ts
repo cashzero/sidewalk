@@ -14,7 +14,7 @@ import type { Excavator } from '../sim/agents/earthmovers.ts';
 import { DOZER_RIPPER, vehicleGroundFrame } from '../sim/earthmoverGeometry.ts';
 import type { CityCar, PumpTruck } from '../sim/agents/trucks.ts';
 import type { Hoist } from '../sim/agents/hoist.ts';
-import { CameraRig } from './camera.ts';
+import { CameraRig, TOP_EL } from './camera.ts';
 import { AutoPlay, subjectAt } from './autoplay.ts';
 import { Environment } from './environment.ts';
 import { TerrainView } from './terrainView.ts';
@@ -407,8 +407,9 @@ export class SceneRenderer {
     const pxPerUnit = this.renderer.domElement.height / (2 * this.rig.zoom);
     this.effects.setScale(pxPerUnit);
     this.effects.update(adt, w.weather.rain, this.rig.target.x, this.rig.target.z);
-    this.tilt.enabled = this.tiltOn;
-    this.tilt.uniforms.amount.value = this.tiltOn ? 3.0 * THREE.MathUtils.clamp((this.rig.zoom - 8) / 40, 0.25, 1) : 0;
+    const tiltFade = THREE.MathUtils.clamp((TOP_EL - this.rig.el) / 0.18, 0, 1);
+    this.tilt.enabled = this.tiltOn && tiltFade > 0.01;
+    this.tilt.uniforms.amount.value = this.tilt.enabled ? 3.0 * tiltFade * THREE.MathUtils.clamp((this.rig.zoom - 8) / 40, 0.25, 1) : 0;
     this.outline.enabled = !!this.outline.selectedObjects.length;
     // shadows: every other frame while the view is still (most of the scene is static), every frame while moving
     const c = this.rig;

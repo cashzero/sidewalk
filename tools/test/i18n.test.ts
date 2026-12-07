@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { LANGUAGES, display, messages, preferredLanguage, setLanguage, t, type Language } from '../../src/i18n/index.ts';
+import { LANGUAGES, display, matchLanguage, messages, preferredLanguage, setLanguage, t, type Language } from '../../src/i18n/index.ts';
 
 test('every message has seven versions with the same arguments', () => {
   const keys = new Set<string>();
@@ -51,4 +51,25 @@ test('switching languages formats live messages and text from old saves', () => 
   } finally {
     setLanguage('zh-Hant');
   }
+});
+
+test('auto-detects browser languages with BCP-47 matching while respecting saved preference', () => {
+  assert.equal(matchLanguage('zh-TW'), 'zh-Hant');
+  assert.equal(matchLanguage('zh-HK'), 'zh-Hant');
+  assert.equal(matchLanguage('zh-Hant-TW'), 'zh-Hant');
+  assert.equal(matchLanguage('zh-CN'), 'zh-Hans');
+  assert.equal(matchLanguage('zh-SG'), 'zh-Hans');
+  assert.equal(matchLanguage('zh_Hans_CN'), 'zh-Hans');
+  assert.equal(matchLanguage('en-US'), 'en');
+  assert.equal(matchLanguage('es-419'), 'es');
+  assert.equal(matchLanguage('de-AT'), 'de');
+  assert.equal(matchLanguage('fr-CA'), 'fr');
+  assert.equal(matchLanguage('ja-JP'), 'ja');
+  assert.equal(matchLanguage('ko-KR'), null);
+
+  assert.equal(preferredLanguage(null, ['en-US', 'zh-TW']), 'en');
+  assert.equal(preferredLanguage(null, ['ko-KR', 'ja-JP', 'en-US']), 'ja');
+  assert.equal(preferredLanguage(null, ['ko-KR', 'pt-BR']), 'zh-Hant');
+  assert.equal(preferredLanguage('fr', ['en-US']), 'fr');
+  assert.equal(preferredLanguage('invalid', ['zh-CN']), 'zh-Hans');
 });

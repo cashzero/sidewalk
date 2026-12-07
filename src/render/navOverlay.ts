@@ -399,7 +399,8 @@ export class NavOverlay {
     if (this.grid) {
       this.gridT += dt; this.hT += dt;
       const key = `${this.grid}:${w.nav.version}:${w.roads.version}`;
-      if ((key !== this.gridKey && this.gridT > 0.25) || this.gridT > 2) { this.present.clear(); fillCells(w, this.grid, this.data, this.present); this.tex.needsUpdate = true; this.gridKey = key; this.gridT = 0; }
+      const modeChanged = !this.gridKey.startsWith(`${this.grid}:`);
+      if (modeChanged || (key !== this.gridKey && this.gridT > 0.25) || this.gridT > 2) { this.present.clear(); fillCells(w, this.grid, this.data, this.present); this.tex.needsUpdate = true; this.gridKey = key; this.gridT = 0; }
       if (this.hVer !== w.terrain.version && this.hT > 0.5) { this.heights(w); this.hVer = w.terrain.version; this.hT = 0; }
     }
     // zones

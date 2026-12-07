@@ -14,6 +14,8 @@ export const VIEWS = [
 export type ViewId = (typeof VIEWS)[number]['id'];
 /** The default elevation of the standard views. */
 export const VIEW_EL = (35 * Math.PI) / 180;
+/** Elevation for orthographic top-down plan view (just shy of π/2 to avoid lookAt gimbal lock). */
+export const TOP_EL = Math.PI / 2 - 0.002;
 /** An angle brought into (−π, π]. */
 const wrapPi = (a: number) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 
@@ -30,6 +32,7 @@ export class CameraRig {
   /** The camera was moved by hand (dragged or moved with the keys): autoplay stops. */
   onPan: (() => void) | null = null;
   private goalTarget = this.target.clone(); private goalZoom = this.zoom; private goalAz = this.az; private goalEl = this.el;
+  private savedAz: number = VIEWS[0].az; private savedEl = VIEW_EL;
   private keys = new Set<string>();
   aspect = 1;
   /** Suppresses 1-finger / primary-button panning (e.g. while painting roads); 2-finger pan/zoom still works. */
@@ -96,12 +99,12 @@ export class CameraRig {
               && Math.abs(dyA + dyB) > 1.8 * Math.abs(dxA + dxB) && dDist < 20 && dAngS < 0.18;
             if (sameVert) {
               multiMode = 'tilt';
-              this.goalEl = clamp(this.goalEl + (cur.midY - multiStart.midY) * 0.005, 0.25, 1.35);
+              this.goalEl = clamp(this.goalEl + (cur.midY - multiStart.midY) * 0.005, 0.25, TOP_EL);
             } else if (bothMoved && (dDist > 10 || dAngS > 0.10 || Math.abs(cur.midX - multiStart.midX) > 14)) {
               multiMode = 'transform';
             }
           } else if (multiMode === 'tilt') {
-            this.goalEl = clamp(this.goalEl + (cur.midY - multi.midY) * 0.005, 0.25, 1.35);
+            this.goalEl = clamp(this.goalEl + (cur.midY - multi.midY) * 0.005, 0.25, TOP_EL);
           }
           if (multiMode === 'transform') {
             if (multi.dist > 12 && cur.dist > 12) {
@@ -121,7 +124,7 @@ export class CameraRig {
       const slop = single.touch ? 10 : 4;
       if (!single.moved && Math.hypot(e.clientX - single.startX, e.clientY - single.startY) < slop) return;
       single.moved = true;
-      if (single.b === 2 || e.shiftKey) { this.goalAz -= dx * 0.006; this.goalEl = clamp(this.goalEl + dy * 0.004, 0.25, 1.35); }
+      if (single.b === 2 || e.shiftKey) { this.goalAz -= dx * 0.006; this.goalEl = clamp(this.goalEl + dy * 0.004, 0.25, TOP_EL); }
       else if (!this.lockSinglePan) this.panBy(dx, dy, el.clientHeight);
       single.x = e.clientX; single.y = e.clientY;
     }, sig);
@@ -165,8 +168,21 @@ export class CameraRig {
   /** Turn to azimuth `az` (the shorter way round) and elevation `el`. */
   turnTo(az: number, el: number) {
     this.goalAz += wrapPi(az - this.goalAz);
-    this.goalEl = clamp(el, 0.25, 1.35);
+    this.goalEl = clamp(el, 0.25, TOP_EL);
   }
+  /** Whether the camera is in (or moving to) orthographic top-down plan view. */
+  get topView(): boolean { return this.goalEl >= TOP_EL - 0.02; }
+  /** Switch to north-up top-down view, or return to the previous 3D view. */
+  setTopView(on: boolean) {
+    if (on) {
+      if (!this.topView) { this.savedAz = this.goalAz; this.savedEl = clamp(this.goalEl, 0.25, 1.35); }
+      this.turnTo(0, TOP_EL);
+    } else if (this.topView) {
+      this.turnTo(this.savedAz, this.savedEl);
+    }
+  }
+  /** Toggle top-down plan view on or off, returning the new state. */
+  toggleTopView(): boolean { this.setTopView(!this.topView); return this.topView; }
   /** The azimuth the camera is turned to (or turning to). */
   get heading() { return this.goalAz; }
   /** The elevation the camera is turned to (or turning to). */

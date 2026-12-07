@@ -98,7 +98,7 @@ export class TvNavigation {
     return { region: region.id, key: this.key(el), index: this.items(region).indexOf(el) };
   }
   private key(el: HTMLElement) {
-    return JSON.stringify([el.tagName, el.id, ...['act', 'v', 'page', 'speed', 'assign', 'mix', 'reorder', 'tvScroll'].map((k) => el.dataset[k])]);
+    return JSON.stringify([el.tagName, el.id, ...['act', 'v', 'page', 'speed', 'assign', 'gridMode', 'mix', 'reorder', 'tvScroll'].map((k) => el.dataset[k])]);
   }
   restore(mark: FocusMark | null) {
     this.prepare();

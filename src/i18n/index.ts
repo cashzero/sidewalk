@@ -27,8 +27,28 @@ const hasHan = /\p{Script=Han}/u;
 const escapes = /[.*+?^$()|[\]\\]/g;
 const buildingEvent = /^(\{0\} \{1\}（\{2\}F|塔吊(?:安排附著|附著完成)：)/;
 
-export function preferredLanguage(saved: string | null): Language {
-  return saved !== null && Object.hasOwn(LANGUAGES, saved) ? saved as Language : 'zh-Hant';
+/** Map a BCP-47 browser language tag (e.g. `en-US`, `zh-TW`, `zh-CN`, `ja-JP`) to a supported language, or null. */
+export function matchLanguage(tag: string | null | undefined): Language | null {
+  if (!tag) return null;
+  const parts = tag.trim().replace(/_/g, '-').toLowerCase().split('-').filter(Boolean);
+  if (!parts.length) return null;
+  const base = parts[0];
+  if (base === 'zh') {
+    if (parts.includes('hant')) return 'zh-Hant';
+    if (parts.some((p) => p === 'hans' || p === 'cn' || p === 'sg' || p === 'my')) return 'zh-Hans';
+    return 'zh-Hant';
+  }
+  if (base === 'en' || base === 'es' || base === 'de' || base === 'fr' || base === 'ja') return base;
+  return null;
+}
+
+export function preferredLanguage(saved: string | null, browserLanguages: readonly string[] = []): Language {
+  if (saved !== null && Object.hasOwn(LANGUAGES, saved)) return saved as Language;
+  for (const tag of browserLanguages) {
+    const matched = matchLanguage(tag);
+    if (matched) return matched;
+  }
+  return 'zh-Hant';
 }
 
 export function getLanguage() { return language; }
@@ -36,7 +56,12 @@ export function getLanguage() { return language; }
 export function setLanguage(next: Language) { language = next; }
 
 export function loadLanguage() {
-  try { setLanguage(preferredLanguage(localStorage.getItem(storageKey))); } catch { /* storage unavailable */ }
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(storageKey); } catch { /* storage unavailable */ }
+  const browser = typeof navigator !== 'undefined'
+    ? (navigator.languages?.length ? navigator.languages : navigator.language ? [navigator.language] : [])
+    : [];
+  setLanguage(preferredLanguage(saved, browser));
   document.documentElement.lang = language;
 }
 

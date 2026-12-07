@@ -138,9 +138,6 @@ kbd { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 9.5px; 
 #tabs .tg { font-size: 10px; color: var(--fg3); margin: 6px 0 2px; letter-spacing: 0.1em; }
 #tabs button { width: 46px; padding: 5px 0 4px; border: 0; border-radius: 6px; background: transparent; color: var(--fg2); cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 2px; font: inherit; font-size: 10.5px; }
 #tabs button span { max-width: 100%; overflow-wrap: anywhere; }
-.language-settings { display: grid; gap: 6px; }
-.language-settings select { width: 100%; min-width: 0; min-height: 32px; }
-.language-settings select:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 #tabs button:hover { background: rgba(255,255,255,0.07); color: var(--fg); }
 #tabs button.on { background: rgba(242,177,29,0.16); color: var(--acc); }
 #tabs svg { width: 18px; height: 18px; }
@@ -187,6 +184,9 @@ table.fls tr.fl.cur td { background: rgba(242,177,29,0.14); }
 .li { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--fg2); line-height: 1.6; }
 .lg + .lg { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .lg h5 { margin: 0 0 3px; font-size: 11px; color: var(--fg3); font-weight: 500; letter-spacing: 0.04em; }
+.lg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.lg-head h5 { margin: 0; }
+.lg-head select { font-size: 11.5px; padding: 2px 6px; }
 .lg .tip { margin-top: 3px; }
 .lg .opt { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; font-size: 11.5px; color: var(--fg2); cursor: pointer; }
 .tv .lg .opt { min-height: 44px; }
@@ -304,7 +304,7 @@ i.ln { width: 16px; height: 4px; border-radius: 2px; flex: none; display: inline
   html:not(.tv) .ib.sm { width: 34px; height: 34px; }
   html:not(.tv) #pop .pi { min-height: 40px; padding: 8px 11px; }
   html:not(.tv) .chk, html:not(.tv) .roster { min-height: 40px; padding-block: 7px; }
-  html:not(.tv) input[type=range] { min-height: 32px; }
+  html:not(.tv) input[type=range], html:not(.tv) select { min-height: 32px; }
 }
 
 /* TV browsers: 5% overscan margin, readable at a distance, focus before hover. */

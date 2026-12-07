@@ -20,7 +20,7 @@ import { type MobileCrane, type TowerCrane } from '../sim/agents/cranes.ts';
 import { CRANE_TYPE_LABEL, PART, liftWeight, mobileRated, towerRated, type CraneType, type PartKind } from '../sim/craneGeometry.ts';
 import { checkCraneReach, defaultSite } from '../sim/craneSite.ts';
 import { CLIMB_DONE, CRANE_WAIT, TIE_DONE, climbTarget, jackTarget, needNow, nextNeed, opStatus } from '../sim/craneWorks.ts';
-import { GRID_MODES, CELL, LEG, MARK_COLOR, legendFor, pathOf, zoneAt, type GridMode, type LegKind, type MarkKind as PathMarkKind } from '../render/navOverlay.ts';
+import { GRID_MODES, CELL, LEG, MARK_COLOR, legendFor, pathOf, zoneAt, type LegKind, type MarkKind as PathMarkKind } from '../render/navOverlay.ts';
 import { MARK_KIND } from '../render/statusMarkers.ts';
 import { VIEWS, type ViewId } from '../render/camera.ts';
 import { WAIT_LABEL, LIFECYCLE, LIFECYCLE_LABEL, RENTABLE, COST_LABEL, COST_COLOR, EVENT_KIND, esc, money, pct, hm, dur } from './labels.ts';
@@ -38,6 +38,7 @@ const ICON: Record<string, string> = {
   zones: '<rect x="4" y="6" width="10" height="12" rx="1" stroke-dasharray="2 2"/><path d="M14 12h7M18 9l3 3-3 3"/>',
   path: '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18h6a3 3 0 000-6h-2a3 3 0 010-6h6"/>',
   marks: '<circle cx="12" cy="10" r="6"/><path d="M12 16v5M12 7v3.5M12 13v.2"/>',
+  topview: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 7.5l3.2 8.5-3.2-2.2-3.2 2.2z"/>',
   progress: '<path d="M3 21h18M5 21V9l7-5 7 5v12M9 21v-6h6v6"/>',
   logistics: '<path d="M3 8l9-5 9 5-9 5z"/><path d="M3 8v8l9 5 9-5V8"/>',
   traffic: '<path d="M8 3L5 21M16 3l3 18M12 5v3M12 11v3M12 17v3"/>',
@@ -56,7 +57,7 @@ const ICON: Record<string, string> = {
 };
 const svg = (k: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
 
-type Page = 'progress' | 'logistics' | 'traffic' | 'fleet' | 'waiting' | 'cost' | 'events' | 'machines' | 'crew' | 'supply' | 'plan' | 'save' | 'language';
+type Page = 'progress' | 'logistics' | 'traffic' | 'fleet' | 'waiting' | 'cost' | 'events' | 'machines' | 'crew' | 'supply' | 'plan' | 'save';
 const PAGES: { id: Page; label: string; title: string; play?: boolean }[] = [
   { id: 'progress', label: '進度', title: '施工進度' }, { id: 'logistics', label: '物流', title: '材料與物流' },
   { id: 'traffic', label: '交通', title: '交通：鎖與排隊' }, { id: 'fleet', label: '人機', title: '人與機具' },
@@ -67,7 +68,6 @@ const PAGES: { id: Page; label: string; title: string; play?: boolean }[] = [
   { id: 'supply', label: '採購', title: '材料採購', play: true },
   { id: 'plan', label: '規劃', title: '場地與政策', play: true },
   { id: 'save', label: '存檔', title: '存檔與新工地', play: true },
-  { id: 'language', label: '語言', title: '語言' },
 ];
 /** Construction phases for the progress bars (work package kinds → phase, colour). */
 const PHASES: [string, (k: string) => boolean, string][] = [
@@ -104,7 +104,9 @@ export class UI {
   page: Page | '' = '';
   private lastPage: Page = 'progress';
   /** Open top-bar popover. */
-  pop: '' | 'camera' | 'floor' | 'grid' | 'display' = '';
+  pop: '' | 'camera' | 'floor' | 'display' | 'language' = '';
+  /** Last selected passability grid mode (1 wheeled, 2 tracked, 3 pedestrian) restored on toggle-on. */
+  private gridType: 1 | 2 | 3 = 1;
   collapsed = false;
   hidden = false;
   evFilter = '';
@@ -371,9 +373,9 @@ export class UI {
     r.cutLevel = nx > top ? 99 : nx;
     this.refresh();
   }
-  private cycleGrid() {
+  private toggleGrid() {
     const o = this.r.overlay;
-    o.grid = ((o.grid + 1) % GRID_MODES.length) as GridMode;
+    o.grid = o.grid ? 0 : this.gridType;
     this.toast(o.grid ? tr('可通行網格：{0}（G 切換）', display(GRID_MODES[o.grid].label)) : tr('關閉可通行網格'));
   }
 
@@ -398,10 +400,11 @@ export class UI {
     else if (k === 'f') { if (this.sel?.type === 'entity') this.follow(this.sel.id); }
     else if (k === '[' || k === ']') { const sp = [1, 4, 16, 32, 64]; const i = sp.indexOf(this.app.speed); this.app.setSpeed(sp[Math.max(0, Math.min(sp.length - 1, i + (k === ']' ? 1 : -1)))]); }
     else if (k === ',' || k === '.') this.cutStep(k === '.' ? 1 : -1);
-    else if (k === 'g') this.cycleGrid();
+    else if (k === 'g') this.toggleGrid();
     else if (k === 'z') { o.zones = !o.zones; this.toast(o.zones ? tr('顯示區域（Z）') : tr('隱藏區域')); }
     else if (k === 'p') { o.path = !o.path; this.toast(o.path ? tr('顯示選取對象的路徑（P）') : tr('隱藏路徑')); }
     else if (k === 'm') { this.r.markers.on = !this.r.markers.on; this.toast(this.r.markers.on ? tr('顯示等待標示（M）') : tr('隱藏等待標示')); }
+    else if (k === 't') { const on = this.r.rig.toggleTopView(); this.toast(on ? tr('俯視視角（T）') : tr('恢復立體視角')); }
     else if (k === 'r' && !e.ctrlKey && !e.metaKey) { this.r.rig.resetAngle(); this.toast(tr('視角回到東南方（R）')); }
     else return;
     this.refresh();
@@ -458,11 +461,25 @@ export class UI {
       case 'closePage': this.openPage(''); return;
       case 'pop': this.pop = this.pop === v ? '' : (v as UI['pop']); break;
       case 'cut': r.cutLevel = Number(v) === r.cutLevel && t.closest('#card') ? 99 : Number(v); if (t.closest('#pop')) this.pop = ''; break;
-      case 'grid': o.grid = Number(v) as GridMode; this.pop = ''; break;
+      case 'vgrid': o.grid = o.grid ? 0 : this.gridType; break;
       case 'vzones': o.zones = !o.zones; if (!o.zones) o.hoverZone = ''; break;
       case 'allroutes': o.allRoutes = !o.allRoutes; break;
       case 'vpath': o.path = !o.path; break;
       case 'vmarks': r.markers.on = !r.markers.on; break;
+      case 'topview': r.rig.toggleTopView(); break;
+      case 'lang': {
+        const next = preferredLanguage(v);
+        if (next !== getLanguage()) {
+          saveLanguage(next);
+          document.title = tr('看工地');
+          this.root.querySelector('[data-act="drawer"]')!.setAttribute('title', tr('工地資訊與調派（I）'));
+          this.root.querySelector('#progchip')!.setAttribute('title', tr('施工進度'));
+          this.root.querySelector('#unhide')!.textContent = this.tv || this.isCoarse() || this.isCompact() ? tr('顯示操作列') : tr('按 H 顯示介面');
+          this.root.querySelector('#toast')!.classList.remove('on');
+        }
+        this.pop = '';
+        break;
+      }
       // camera
       case 'followsel': if (this.sel?.type === 'entity') this.follow(this.sel.id); else this.toast(tr('先點選一台機具或一位工人')); this.pop = ''; break;
       case 'hookcam': this.followHook(); this.pop = ''; break;
@@ -519,21 +536,11 @@ export class UI {
   }
   private onChange(e: Event) {
     const t = e.target as HTMLInputElement | HTMLSelectElement;
-    if (t.id === 'language-select') {
-      const language = preferredLanguage(t.value);
-      if (language !== getLanguage()) {
-        saveLanguage(language);
-        document.title = tr('看工地');
-        this.root.querySelector('[data-act="drawer"]')!.setAttribute('title', tr('工地資訊與調派（I）'));
-        this.root.querySelector('#progchip')!.setAttribute('title', tr('施工進度'));
-        this.root.querySelector('#unhide')!.textContent = this.tv || this.isCoarse() || this.isCompact() ? tr('顯示操作列') : tr('按 H 顯示介面');
-        this.root.querySelector('#toast')!.classList.remove('on');
-        this.refresh();
-        this.root.querySelector<HTMLSelectElement>('#language-select')?.focus({ preventScroll: true });
-      }
-      return;
-    }
     if (t.dataset.assign && this.sel?.type === 'entity') { const ent = this.w.ent(this.sel.id); if (ent) { ent.assignZone = t.value; this.toast(t.value ? tr('指定到 {0} 棟作業', t.value) : tr('自動調度')); } }
+    if (t.dataset.gridMode) {
+      const m = Number(t.value);
+      if (m === 1 || m === 2 || m === 3) { this.gridType = m; this.r.overlay.grid = m; this.refresh(); }
+    }
     this.onInput(e);
   }
   private onInput(e: Event) {
@@ -598,7 +605,7 @@ export class UI {
       return;
     }
     if (this.isCompact()) {
-      const dispOn = r.cutLevel < 99 || !!o.grid || o.zones || o.path || r.markers.on || this.pop === 'display' || this.pop === 'floor' || this.pop === 'grid';
+      const dispOn = r.cutLevel < 99 || !!o.grid || o.zones || o.path || r.markers.on || r.rig.topView || this.pop === 'display' || this.pop === 'floor' || this.pop === 'language';
       this.put('viewbar', b('pop', 'camera', tr('鏡頭'), this.pop === 'camera', tr('鏡頭選項'), '', 'data-v="camera"')
         + b('pop', 'grid', tr('顯示'), dispOn, tr('樓層與圖層'), '', 'data-v="display"'));
       return;
@@ -607,10 +614,13 @@ export class UI {
       b('pop', 'camera', tr('鏡頭'), this.pop === 'camera', tr('鏡頭：跟隨、自動播放、縮時、四個角落的視角、周邊建物、畫面'), '', 'data-v="camera"'),
       '<span class="vsep"></span>',
       b('pop', 'floors', tr('樓層 {0}', cut), r.cutLevel < 99 || this.pop === 'floor', tr('樓層剖視：隱藏上方樓層（, . 或滾輪）'), ', .', 'data-v="floor" data-wheel="floor"'),
-      b('pop', 'grid', o.grid ? display(GRID_MODES[o.grid].label) : tr('可通行'), !!o.grid || this.pop === 'grid', tr('可通行網格：1 m 導航格依可否通行與原因上色（G）'), 'G', 'data-v="grid"'),
+      b('vgrid', 'grid', tr('可通行'), !!o.grid, tr('可通行網格：1 m 導航格依可否通行與原因上色（G）'), 'G'),
       b('vzones', 'zones', tr('區域'), o.zones, tr('區域：進出路徑、等候位、佔用；開啟後可點選區域（Z）'), 'Z'),
       b('vpath', 'path', tr('路徑'), o.path, tr('路徑：選取的車輛或工人接下來的路徑點與要取得、交還的鎖（P）'), 'P'),
       b('vmarks', 'marks', tr('標示'), r.markers.on, tr('標示：在等待中的機具與工人頭上標出等待原因（M）'), 'M'),
+      b('topview', 'topview', tr('俯視'), r.rig.topView, tr('俯視：垂直俯瞰工地平面圖（T）'), 'T'),
+      '<span class="vsep"></span>',
+      `<button class="ib ${this.pop === 'language' ? 'on' : ''}" data-act="pop" data-v="language" title="${tr('介面語言')} · ${LANGUAGES[getLanguage()]}">${svg('language')}</button>`,
     ].join(''));
   }
 
@@ -636,10 +646,18 @@ export class UI {
         <div class="psep"></div><div class="pi" data-act="hideall">${tr('隱藏全部介面')}<kbd>H</kbd></div>`;
       if (this.tv || this.isCoarse() || this.isCompact()) h = `<div class="pi row"><span>${tr('縮放')}</span><span class="seg"><button data-act="zoom" data-v="0.8">${tr('拉近')}</button><button data-act="zoom" data-v="1.25">${tr('拉遠')}</button></span></div><div class="pi row"><span>${tr('旋轉')}</span><span class="seg"><button data-act="turn" data-v="0.3926990817">${tr('向左')}</button><button data-act="turn" data-v="-0.3926990817">${tr('向右')}</button></span></div>` + h;
     } else if (this.pop === 'display') {
-      h = `<div class="pi" data-act="pop" data-v="floor">${tr('樓層剖視')}</div><div class="pi" data-act="pop" data-v="grid">${tr('可通行網格')}</div>`
+      h = `<div class="pi" data-act="pop" data-v="floor">${tr('樓層剖視')}</div>`
+        + `<div class="pi" data-act="vgrid">${tr('可通行網格')}<span class="switch ${o.grid ? 'on' : ''}"></span></div>`
         + `<div class="pi" data-act="vzones">${tr('區域')}<span class="switch ${o.zones ? 'on' : ''}"></span></div>`
         + `<div class="pi" data-act="vpath">${tr('路徑')}<span class="switch ${o.path ? 'on' : ''}"></span></div>`
-        + `<div class="pi" data-act="vmarks">${tr('等待標示')}<span class="switch ${r.markers.on ? 'on' : ''}"></span></div>`;
+        + `<div class="pi" data-act="vmarks">${tr('等待標示')}<span class="switch ${r.markers.on ? 'on' : ''}"></span></div>`
+        + `<div class="pi" data-act="topview">${tr('俯視')}<span class="switch ${r.rig.topView ? 'on' : ''}"></span></div>`
+        + `<div class="psep"></div><div class="pi" data-act="pop" data-v="language"><span>${tr('語言')}</span><small>${esc(LANGUAGES[getLanguage()])}</small></div>`;
+    } else if (this.pop === 'language') {
+      const cur = getLanguage();
+      h = Object.entries(LANGUAGES)
+        .map(([code, label]) => `<div class="pi ${cur === code ? 'cur' : ''}" data-act="lang" data-v="${code}" lang="${code}">${esc(label)}</div>`)
+        .join('');
     } else if (this.pop === 'floor') {
       const cur = r.cutLevel >= 99 ? 99 : r.cutLevel;
       const minCut = this.w.buildings.some((b) => b.base < 0) ? -1 : 0;
@@ -647,9 +665,6 @@ export class UI {
       h = `<div class="pi ${cur === 99 ? 'cur' : ''}" data-act="cut" data-v="99">${tr('全部樓層')}</div>` +
         levels.map((k) => `<div class="pi ${cur === k ? 'cur' : ''}" data-act="cut" data-v="${k}">${k < 0 ? tr('顯示到 B{0}', -k) : tr('顯示到 {0}F', k + 1)}</div>`).join('') +
         `<div class="ptip">${tr('滾輪停在「樓層」上或按 , . 逐層調整；建物卡片也可直接點樓層')}</div>`;
-    } else {
-      const desc = ['', tr('砂石車、預拌車、泵浦車等：道路格加離路 1 m 格'), tr('挖土機、推土機：可下坑、上緩坡'), tr('工人步行')];
-      h = GRID_MODES.map((m, i) => `<div class="pi ${o.grid === i ? 'cur' : ''}" data-act="grid" data-v="${i}"><span>${i ? display(m.label) : tr('關閉')}</span>${desc[i] ? `<small>${desc[i]}</small>` : ''}</div>`).join('');
     }
     this.put('pop', h);
     const anchor = this.root.querySelector<HTMLElement>(`#top [data-act="pop"][data-v="${this.pop}"]`)
@@ -682,8 +697,10 @@ export class UI {
     const dot = (c: string) => `<i class="dt" style="background:${c}"></i>`;
     const li = (m: string, t: string) => `<span class="li">${m}${t}</span>`;
     if (o.grid) {
-      const kinds = legendFor(o.grid).filter((k) => o.present.has(k));
-      parts.push(`<div class="lg"><h5>${tr('可通行網格 · {0}', display(GRID_MODES[o.grid].label))}</h5><div class="lis">${kinds.map((k) => li(sw(CELL[k].rgba), display(CELL[k].label))).join('')}</div></div>`);
+      const kinds = o.present.size ? legendFor(o.grid).filter((k) => o.present.has(k)) : legendFor(o.grid);
+      const desc = ['', tr('砂石車、預拌車、泵浦車等：道路格加離路 1 m 格'), tr('挖土機、推土機：可下坑、上緩坡'), tr('工人步行')];
+      const opts = ([1, 2, 3] as const).map((i) => `<option value="${i}" ${o.grid === i ? 'selected' : ''}>${esc(display(GRID_MODES[i].label))}</option>`).join('');
+      parts.push(`<div class="lg"><div class="lg-head"><h5>${tr('可通行網格')}</h5><select data-grid-mode="1" aria-label="${tr('可通行網格')}">${opts}</select></div><div class="tip">${desc[o.grid]}</div><div class="lis">${kinds.map((k) => li(sw(CELL[k].rgba), display(CELL[k].label))).join('')}</div></div>`);
     }
     if (o.zones) parts.push(`<div class="lg"><h5>${tr('區域')}</h5><div class="lis">${li(ln(0x34d399), tr('進場路徑'))}${li(ln(0xf472b6), tr('出場路徑'))}${li(dot('#facc15'), tr('等候位'))}${li(dot('#fff'), tr('交還通道處'))}${li(sw([248, 113, 113, 140]), tr('已佔用'))}</div>${o.allRoutes ? '' : `<div class="tip">${tr('指向或點選區域顯示它的進出路徑')}</div>`}${o.zoneTagsShown ? '' : `<div class="tip">${tr('拉近顯示區域名稱；點區域看佔用與排隊')}</div>`}<div class="opt" data-act="allroutes" role="switch" aria-checked="${o.allRoutes}">${tr('顯示全部路徑')}<span class="switch ${o.allRoutes ? 'on' : ''}"></span></div></div>`);
     if (o.path) {
@@ -951,8 +968,7 @@ export class UI {
     d.style.display = this.page ? 'flex' : 'none';
     if (!this.page) return;
     const tab = (p: typeof PAGES[0]) => `<button data-page="${p.id}" class="${this.page === p.id ? 'on' : ''}" title="${display(p.title)}">${svg(p.id)}<span>${display(p.label)}</span></button>`;
-    const language = PAGES.find((p) => p.id === 'language')!;
-    this.put('tabs', `${tab(language)}<div class="tg">${tr('看')}</div>${PAGES.filter((p) => !p.play && p !== language).map(tab).join('')}<div class="tg">${tr('玩')}</div>${PAGES.filter((p) => p.play).map(tab).join('')}`);
+    this.put('tabs', `<div class="tg">${tr('看')}</div>${PAGES.filter((p) => !p.play).map(tab).join('')}<div class="tg">${tr('玩')}</div>${PAGES.filter((p) => p.play).map(tab).join('')}`);
     const p = PAGES.find((x) => x.id === this.page)!;
     let body = '';
     switch (this.page) {
@@ -968,7 +984,6 @@ export class UI {
       case 'supply': body = this.supplyPage(); break;
       case 'plan': body = this.planPage(); break;
       case 'save': body = this.savePage(); break;
-      case 'language': body = this.languagePage(); break;
     }
     this.put('page', `<div class="ph"><h3>${display(p.title)}</h3><button class="ib sm" data-act="closePage" title="${tr('關閉（I）')}">${svg('close')}</button></div>${body}`);
   }
@@ -1163,12 +1178,6 @@ export class UI {
     h += `<div class="sec"><h4>${tr('塔吊型式（新工地）')}</h4><div class="seg">${types.map(([k, l]) => `<button data-act="craneType" data-v="${k}" class="${this.newCraneType === k ? 'on' : ''}">${l}</button>`).join('')}</div><div class="tip" style="margin-top:6px">${typeDesc[this.newCraneType]}</div>${reachHtml}</div>`;
     h += `<div class="sec"><h4>${tr('開始新工地')}</h4>${SCENARIOS.map((s) => `<div class="pl"><span class="nm">${esc(display(s.name))}<small>${esc(display(s.desc))}</small></span><button class="btn sm" data-act="newSite" data-v="${s.id}" ${rep.playable ? '' : 'disabled'}>${tr('開工')}</button></div>`).join('')}</div>`;
     return h;
-  }
-
-  private languagePage(): string {
-    const options = Object.entries(LANGUAGES).map(([tag, name]) =>
-      `<option value="${tag}" lang="${tag}"${getLanguage() === tag ? ' selected' : ''}>${name}</option>`).join('');
-    return `<div class="sec language-settings"><label for="language-select">${tr('介面語言')}</label><select id="language-select">${options}</select></div>`;
   }
 
   private toolbarHtml(): string {
