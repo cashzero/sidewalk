@@ -11,7 +11,7 @@ import { LOT, MATERIALS, SIM_DT } from '../../src/sim/config.ts';
 import { angleDiff } from '../../src/core/math.ts';
 import { EXCAVATOR, excavatorIk, excavatorTooth, excavatorToothLink } from '../../src/sim/earthmoverGeometry.ts';
 import { Flatbed, Forklift, Mixer } from '../../src/sim/agents/trucks.ts';
-import { TowerCrane, liftPoint } from '../../src/sim/agents/cranes.ts';
+import { MobileCrane, TowerCrane, liftPoint } from '../../src/sim/agents/cranes.ts';
 import { LANDING_HX, LANDING_HZ } from '../../src/sim/landing.ts';
 import { PAD_SIZE } from '../../src/sim/layout.ts';
 import { newGame } from '../../src/sim/scenario.ts';
@@ -265,6 +265,94 @@ test('floor staging slots stay non-overlapping inside landing bounds and crane a
   assert.ok(sawPickAligned, 'observed aligned crane pickup at exact stack coordinates');
   assert.ok(sawDropAligned, 'observed aligned crane dropoff at exact stack coordinates');
   assert.ok(sawReleaseRamp, 'observed slings unwrapping off cargo during release');
+});
+
+test('cranes hoist vertically without rotating near adjacent cargo, then align at travel height before lowering', () => {
+  const verifyCrane = (kind: 'tower' | 'mobile') => {
+    const w = newGame();
+    // Clear other cranes / pending tasks so our synthetic 90-degree lift runs directly
+    for (const t of w.tasks.list()) w.tasks.cancel(w, t);
+    let crane: TowerCrane | MobileCrane;
+    let fromX: number, fromZ: number, toX: number, toZ: number;
+    if (kind === 'tower') {
+      crane = w.list.find((e) => e.kind === 'towerCrane') as TowerCrane;
+      assert.ok(crane, 'tower crane exists');
+      crane.taskId = 0; crane.lift = { phase: '', t: 0 };
+      fromX = 11.6; fromZ = -38.8;
+      toX = 4.6; toZ = -38.8;
+    } else {
+      crane = new MobileCrane();
+      crane.name = '測試吊車';
+      crane.x = 18; crane.z = -31; crane.yaw = 0; crane.y = w.groundY(crane.x, crane.z);
+      crane.out = 1; crane.state = 'ready'; crane.zoneId = 'mcYard'; crane.home = 'mcYard';
+      crane.hookY = 8; crane.boom = 18; crane.luff = 0.7;
+      w.add(crane);
+      fromX = 11.6; fromZ = -38.8;
+      toX = 4.6; toZ = -38.8;
+    }
+    const padFrom = Object.values(w.inv.stores).find((s) => s.material === 'rebar' && Math.hypot(s.x - fromX, s.z - fromZ) < 1)!;
+    const padTo = Object.values(w.inv.stores).find((s) => s.material === 'rebar' && Math.hypot(s.x - toX, s.z - toZ) < 1)!;
+    assert.ok(padFrom && padTo);
+    // Give padFrom a multi-stack load (9 units = stack 0 full 8 + stack 1 layer 0) and rotate padFrom 90° vs padTo
+    padFrom.stock.rebar = 9;
+    padFrom.yaw = Math.PI / 2;
+    padTo.stock.rebar = 1;
+    padTo.inbound.rebar = 1;
+    padTo.yaw = 0;
+
+    const fromYaw = padFrom.yaw;
+    const toYaw = padTo.yaw;
+    const pickPose = liftPoint(w, { type: 'store', id: padFrom.id }, 'rebar', 1, 'pick')!;
+    const drop = craneLoadDrop('rebar', 1, CRANE_HOOK[kind].eyeY, CRANE_HOOK[kind].minDrop);
+    const task = w.tasks.add(w, {
+      type: 'lift', prio: 99, kinds: [kind === 'tower' ? 'towerCrane' : 'mobileCrane'], fixed: crane.id,
+      x: pickPose.x, z: pickPose.z, zone: 'yard', b: '', label: 'yaw-clearance-test',
+      d: { mat: 'rebar', units: 1, from: { type: 'store', id: padFrom.id }, to: { type: 'store', id: padTo.id } },
+    });
+    // Force immediate rigger readiness so the test focuses on the lift trajectory
+    w.logistics.riggerReady = () => true;
+    task.agent = crane.id;
+    crane.taskId = task.id;
+    crane.onAssign(w, task);
+
+    let sawHoist = false, sawToDrop = false, sawLowerDrop = false, sawRelease = false;
+    let hoistExitHeight = 0;
+    let maxHoistYawErr = 0;
+    let maxHoistHorizDrift = 0;
+    let lowerStartYawErr = Infinity;
+    let maxLowerYawErr = 0;
+    for (let s = 0; s < 1600 && !sawRelease; s++) {
+      const prevPhase = crane.lift.phase;
+      w.step();
+      const phase = crane.lift.phase;
+      const h = crane.hookWorld();
+      if (phase === 'hoist') {
+        sawHoist = true;
+        maxHoistYawErr = Math.max(maxHoistYawErr, Math.abs(angleDiff(crane.loadYaw, fromYaw)));
+        maxHoistHorizDrift = Math.max(maxHoistHorizDrift, Math.hypot(h.x - pickPose.x, h.z - pickPose.z));
+      }
+      if (prevPhase === 'hoist' && phase === 'toDrop') {
+        hoistExitHeight = h.y - (pickPose.y + drop);
+      }
+      if (phase === 'toDrop') sawToDrop = true;
+      if (prevPhase === 'toDrop' && phase === 'lowerDrop') {
+        lowerStartYawErr = Math.abs(angleDiff(crane.loadYaw, toYaw));
+      }
+      if (phase === 'lowerDrop') {
+        sawLowerDrop = true;
+        maxLowerYawErr = Math.max(maxLowerYawErr, Math.abs(angleDiff(crane.loadYaw, toYaw)));
+      }
+      if (phase === 'release') sawRelease = true;
+    }
+    assert.ok(sawHoist && sawToDrop && sawLowerDrop && sawRelease, `${kind}: completed hoist -> toDrop -> lowerDrop -> release`);
+    assert.ok(maxHoistYawErr < 0.025, `${kind}: loadYaw must stay aligned to pick heading during hoist, got err=${maxHoistYawErr.toFixed(4)}`);
+    assert.ok(maxHoistHorizDrift < 0.35, `${kind}: hoist must lift straight up over pre-pick stack, drift=${maxHoistHorizDrift.toFixed(3)} m`);
+    assert.ok(hoistExitHeight >= 3.0, `${kind}: must hoist >= 3.0 m clear before rotating in toDrop, got ${hoistExitHeight.toFixed(2)} m`);
+    assert.ok(lowerStartYawErr < 0.025, `${kind}: must finish aligning to to.yaw before starting lowerDrop, got err=${lowerStartYawErr.toFixed(4)}`);
+    assert.ok(maxLowerYawErr < 0.025, `${kind}: loadYaw must stay aligned throughout lowerDrop, got err=${maxLowerYawErr.toFixed(4)}`);
+  };
+  verifyCrane('tower');
+  verifyCrane('mobile');
 });
 
 test('tooth IK reaches a known cutting point with several bucket angles', () => {

@@ -319,6 +319,7 @@ export class TowerCrane extends Entity {
         this.slingT = Math.min(1, L.t / 2.6);
         if (L.t >= 2.8 && atPick && aligned) {
           this.slingT = 1;
+          this.holdX = from.x; this.holdY = from.y + drop; this.holdZ = from.z; this.holdYaw = from.yaw;
           const got = w.logistics.pickLoad(t);
           if (part) { this.loadPart = part; this.loadLen = this.slingLen; }
           else { this.loadMat = mat; this.loadUnits = got; this.slingUnits = got; }
@@ -327,16 +328,20 @@ export class TowerCrane extends Entity {
         }
         break;
       }
-      case 'hoist':
+      case 'hoist': {
         this.slingT = 1;
-        this.swivelTo(dt, to.yaw);
-        if (this.drive(dt, from.x, Math.max(safe, Math.min(to.y + drop + 2.5, this.slewY - TC.hookTop)), from.z, false) || this.hookY > safe - 0.5) { L.phase = via ? 'toVia' : 'toDrop'; L.t = 0; }
+        // Hold pick-up heading while hoisting clear of adjacent stacks / structure; align to to.yaw only at travel height.
+        this.swivelTo(dt, this.holdYaw);
+        const hoistY = Math.max(safe, Math.min(Math.max(this.holdY, to.y + drop) + 3.5, this.slewY - TC.hookTop));
+        if (this.drive(dt, this.holdX, hoistY, this.holdZ, false) || this.hookY > hoistY - 0.5) { L.phase = via ? 'toVia' : 'toDrop'; L.t = 0; }
         break;
-      case 'toVia':
+      }
+      case 'toVia': {
         this.slingT = 1;
-        this.swivelTo(dt, to.yaw);
-        if (this.drive(dt, via!.x, Math.max(safe, via!.y), via!.z, true)) { L.phase = 'downVia'; L.t = 0; }
+        const aligned = this.swivelTo(dt, to.yaw);
+        if (this.drive(dt, via!.x, Math.max(safe, via!.y), via!.z, true) && aligned) { L.phase = 'downVia'; L.t = 0; }
         break;
+      }
       case 'downVia':
         this.slingT = 1;
         this.swivelTo(dt, to.yaw);
@@ -347,11 +352,13 @@ export class TowerCrane extends Entity {
         this.swivelTo(dt, to.yaw);
         if (this.drive(dt, to.x, via!.y, to.z, false)) { L.phase = 'lowerDrop'; L.t = 0; }
         break;
-      case 'toDrop':
+      case 'toDrop': {
         this.slingT = 1;
-        this.swivelTo(dt, to.yaw);
-        if (this.drive(dt, to.x, Math.max(safe, Math.min(to.y + drop + 2.5, this.slewY - TC.hookTop)), to.z, true)) { L.phase = 'lowerDrop'; L.t = 0; }
+        const aligned = this.swivelTo(dt, to.yaw);
+        const approachY = Math.max(safe, Math.min(to.y + drop + 3.5, this.slewY - TC.hookTop));
+        if (this.drive(dt, to.x, approachY, to.z, true) && aligned) { L.phase = 'lowerDrop'; L.t = 0; }
         break;
+      }
       case 'lowerDrop': {
         this.slingT = 1;
         const aligned = this.swivelTo(dt, to.yaw);
@@ -537,6 +544,13 @@ export class MobileCrane extends Vehicle {
       if (rise > 0) need = Math.max(need, c.y + (rise * r) / s);
     }
     return need;
+  }
+  /** Highest reachable hook elevation above ground point `p` within `MC_BOOM_MAX`. */
+  private maxHookY(p: { x: number; z: number }): number {
+    const c = this.pivot3();
+    const r = Math.max(3.5, Math.hypot(p.x - c.x, p.z - c.z));
+    const maxTip = c.y + Math.sqrt(Math.max(0, (MC_BOOM_MAX - 0.5) ** 2 - r * r));
+    return maxTip - 1.7;
   }
   /** Highest structure under the straight line between two points (for the carry height of the load). */
   private topAlong(w: World, a: { x: number; z: number }, b: { x: number; z: number }): number {
@@ -730,6 +744,7 @@ export class MobileCrane extends Vehicle {
         this.slingT = Math.min(1, L.t / 3.0);
         if (L.t >= 3.2 && atPick && aligned) {
           this.slingT = 1;
+          this.holdX = from.x; this.holdY = from.y + drop; this.holdZ = from.z; this.holdYaw = from.yaw;
           const got = w.logistics.pickLoad(t);
           if (part) { this.loadPart = part; this.loadLen = this.slingLen; }
           else { this.loadUnits = got; this.loadMat = mat; this.slingUnits = got; }
@@ -738,16 +753,27 @@ export class MobileCrane extends Vehicle {
         break;
       }
       // carry the load over anything built between the two ends
-      case 'hoist':
+      case 'hoist': {
         this.slingT = 1;
-        this.swivelTo(dt, to.yaw);
-        if (this.driveBoom(dt, from.x, Math.max(Math.max(from.y, to.y) + drop + 2.0, this.topAlong(w, from, to) + drop + 1.5), from.z, w) || L.t > 8) { L.phase = 'toDrop'; L.t = 0; }
+        // Hold pick-up heading while hoisting clear of adjacent stacks / structure; align to to.yaw only at travel height.
+        this.swivelTo(dt, this.holdYaw);
+        const pick = { x: this.holdX, z: this.holdZ };
+        const baseY = Math.max(Math.max(this.holdY, to.y + drop) + 2.0, this.topAlong(w, pick, to) + drop + 1.5);
+        const wantY = Math.max(Math.max(this.holdY, to.y + drop) + 3.2, this.topAlong(w, pick, to) + drop + 1.5);
+        const hoistY = Math.max(baseY, Math.min(wantY, this.maxHookY(pick)));
+        if (this.driveBoom(dt, this.holdX, hoistY, this.holdZ, w) || L.t > 8) { L.phase = 'toDrop'; L.t = 0; }
         break;
-      case 'toDrop':
+      }
+      case 'toDrop': {
         this.slingT = 1;
-        this.swivelTo(dt, to.yaw);
-        if (this.driveBoom(dt, to.x, Math.max(Math.max(from.y, to.y) + drop + 2.0, this.topAlong(w, from, to) + drop + 1.5), to.z, w)) { L.phase = 'lowerDrop'; L.t = 0; }
+        const aligned = this.swivelTo(dt, to.yaw);
+        const pick = { x: this.holdX, z: this.holdZ };
+        const baseY = Math.max(Math.max(this.holdY, to.y + drop) + 2.0, this.topAlong(w, pick, to) + drop + 1.5);
+        const wantY = Math.max(Math.max(this.holdY, to.y + drop) + 3.2, this.topAlong(w, pick, to) + drop + 1.5);
+        const approachY = Math.max(baseY, Math.min(wantY, this.maxHookY(to)));
+        if (this.driveBoom(dt, to.x, approachY, to.z, w) && aligned) { L.phase = 'lowerDrop'; L.t = 0; }
         break;
+      }
       case 'lowerDrop': {
         this.slingT = 1;
         const aligned = this.swivelTo(dt, to.yaw);
