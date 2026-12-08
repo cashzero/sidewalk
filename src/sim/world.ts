@@ -19,7 +19,7 @@ import { Construction, runWorkerTask } from './construction.ts';
 import { Logistics } from './logistics.ts';
 import { Earthworks } from './earthworks.ts';
 import { Traffic } from './traffic.ts';
-import { Worker } from './agents/worker.ts';
+import { Worker, pickWorkerName } from './agents/worker.ts';
 import { Hoist } from './agents/hoist.ts';
 import { Elevator } from './agents/elevator.ts';
 import { TowerCrane, MobileCrane } from './agents/cranes.ts';
@@ -423,8 +423,7 @@ export class World {
   hireWorker(trade: Trade): Worker | null {
     this.inv.pay(this.gm, RECRUIT_FEE, 'recruit', TRADE_LABEL[trade]);
     const wk = new Worker(); wk.trade = trade; wk.skill = this.rng.range(0.85, 1.1);
-    const n = this.workers().filter((x) => x.trade === trade).length + 1;
-    wk.name = `新進${TRADE_LABEL[trade]} #${n}`; wk.arriveOffset = 0;
+    wk.name = pickWorkerName(this.rng, trade); wk.arriveOffset = 0;
     this.add(wk); wk.active = false; wk.onSite = false; wk.setState('off');
     this.log(`招募 ${TRADE_LABEL[trade]} 1 名`, 'order', { e: wk.id });
     return wk;

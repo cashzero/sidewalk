@@ -3,9 +3,9 @@ import { detailMessages } from './details.ts';
 import { siteMessages } from './site.ts';
 
 export const LANGUAGES = {
+  en: 'English',
   'zh-Hant': '繁體中文',
   'zh-Hans': '简体中文',
-  en: 'English',
   es: 'Español',
   de: 'Deutsch',
   fr: 'Français',
@@ -15,7 +15,7 @@ export const LANGUAGES = {
 export type Language = keyof typeof LANGUAGES;
 const columns = ['zh-Hant', 'en', 'es', 'de', 'fr', 'ja', 'zh-Hans'] as const;
 const storageKey = 'cstr-language';
-let language: Language = 'zh-Hant';
+let language: Language = 'en';
 
 export const messages = [...interfaceMessages, ...detailMessages, ...siteMessages];
 const catalog = new Map(messages.map((row) => {
@@ -48,7 +48,7 @@ export function preferredLanguage(saved: string | null, browserLanguages: readon
     const matched = matchLanguage(tag);
     if (matched) return matched;
   }
-  return 'zh-Hant';
+  return 'en';
 }
 
 export function getLanguage() { return language; }

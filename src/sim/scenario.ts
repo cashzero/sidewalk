@@ -4,8 +4,8 @@ import { BUILDINGS, initialRoads, initialPads, staticBlockers, bRect, PLOT_D_ROU
 import { Building, F, WPS, type WP, type WPKind } from './building.ts';
 import { SURF } from './terrain.ts';
 import { fbm } from '../core/rng.ts';
-import { type Trade, LOT, TRADE_LABEL, MACHINE_LABEL } from './config.ts';
-import { Worker } from './agents/worker.ts';
+import { type Trade, LOT, MACHINE_LABEL } from './config.ts';
+import { Worker, pickWorkerName } from './agents/worker.ts';
 import { Hoist } from './agents/hoist.ts';
 import { Elevator } from './agents/elevator.ts';
 import { HOIST, hoistSectionsFor, hoistStopY } from './hoistGeometry.ts';
@@ -20,9 +20,6 @@ import { landingState } from './landing.ts';
 import { craneBlockers, craneOptsFor, defaultSite, type SiteConfig } from './craneSite.ts';
 import { OPENING, type CraneType } from './craneGeometry.ts';
 import { settleCrane } from './craneWorks.ts';
-
-const SURNAMES = '陳林黃張李王吳劉蔡楊許鄭謝郭洪曾邱廖賴周葉蘇莊呂江何蕭羅高潘簡朱鍾彭游詹胡施沈余盧梁趙顏柯翁魏孫戴'.split('');
-const GIVEN = '志明建宏俊傑家豪冠宇承恩柏翰宗翰彥廷哲瑋信宏文彬國華正雄國明世昌振宇嘉偉育誠子豪明哲耀文振輝'.match(/../g)!;
 
 /** Static setup shared by new games and loading. */
 export function buildStatic(w: World) {
@@ -186,7 +183,7 @@ export function addElevators(w: World) {
 export function addWorker(w: World, trade: Trade, x: number, z: number): Worker {
   const wk = new Worker();
   wk.trade = trade;
-  wk.name = `${SURNAMES[w.rng.int(0, SURNAMES.length - 1)]}${GIVEN[w.rng.int(0, GIVEN.length - 1)]}（${TRADE_LABEL[trade]}）`;
+  wk.name = pickWorkerName(w.rng, trade);
   wk.arriveOffset = w.rng.range(0, 18);
   wk.skill = w.rng.range(0.9, 1.15);
   w.add(wk);
@@ -306,7 +303,7 @@ function progressedSite(seed: number, o: ProgressOpts): World {
     for (let k = 0; k < count; k++) {
       const wk = new Worker();
       wk.trade = trade;
-      wk.name = `${SURNAMES[w.rng.int(0, SURNAMES.length - 1)]}${GIVEN[w.rng.int(0, GIVEN.length - 1)]}（${TRADE_LABEL[trade]}）`;
+      wk.name = pickWorkerName(w.rng, trade);
       wk.arriveOffset = w.rng.range(0, 18);
       wk.skill = w.rng.range(0.9, 1.15);
       w.add(wk);

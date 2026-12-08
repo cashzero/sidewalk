@@ -19,9 +19,10 @@ test('every message has seven versions with the same arguments', () => {
 
 test('switching languages formats live messages and text from old saves', () => {
   try {
+    assert.equal(Object.keys(LANGUAGES)[0], 'en');
     assert.equal(preferredLanguage('de'), 'de');
-    assert.equal(preferredLanguage(null), 'zh-Hant');
-    assert.equal(preferredLanguage('constructor'), 'zh-Hant');
+    assert.equal(preferredLanguage(null), 'en');
+    assert.equal(preferredLanguage('constructor'), 'en');
     const progress: Record<Language, string> = {
       'zh-Hant': '進度', 'zh-Hans': '进度', en: 'Progress', es: 'Avance',
       de: 'Fortschritt', fr: 'Avancement', ja: '進捗',
@@ -38,6 +39,7 @@ test('switching languages formats live messages and text from old saves', () => 
       'A · Residential tower · Completed: Beam and slab pour (7F, zone 2)');
     assert.equal(display('A棟 住宅大樓 柱牆澆置（6F/1區）開始調度 14.1 m³'),
       'A · Residential tower · Column and wall pour (6F, zone 1): dispatching 14.1 m³');
+    assert.equal(display('Mike Kowalski（普工）'), 'Mike Kowalski (General laborer)');
     assert.equal(display('陳志明（普工）'), '陳志明 (General laborer)');
     assert.equal(display('塔吊零件車（標準節）'), 'Crane parts truck (Mast section)');
     assert.equal(display('平板貨車（標準節）'), 'Flatbed truck (Mast section)');
@@ -49,7 +51,7 @@ test('switching languages formats live messages and text from old saves', () => 
     setLanguage('zh-Hans');
     assert.equal(display('砂石車 DT-1'), '自卸卡车 DT-1');
   } finally {
-    setLanguage('zh-Hant');
+    setLanguage('en');
   }
 });
 
@@ -69,7 +71,7 @@ test('auto-detects browser languages with BCP-47 matching while respecting saved
 
   assert.equal(preferredLanguage(null, ['en-US', 'zh-TW']), 'en');
   assert.equal(preferredLanguage(null, ['ko-KR', 'ja-JP', 'en-US']), 'ja');
-  assert.equal(preferredLanguage(null, ['ko-KR', 'pt-BR']), 'zh-Hant');
+  assert.equal(preferredLanguage(null, ['ko-KR', 'pt-BR']), 'en');
   assert.equal(preferredLanguage('fr', ['en-US']), 'fr');
   assert.equal(preferredLanguage('invalid', ['zh-CN']), 'zh-Hans');
 });

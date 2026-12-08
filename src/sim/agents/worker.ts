@@ -1,7 +1,7 @@
 import { Entity } from '../entity.ts';
 import type { World } from '../world.ts';
 import type { Trade, Material } from '../config.ts';
-import { WORK_START_MIN, WORK_END_MIN, LUNCH_START_MIN, LUNCH_END_MIN, WAGE_PER_DAY, TS } from '../config.ts';
+import { WORK_START_MIN, WORK_END_MIN, LUNCH_START_MIN, LUNCH_END_MIN, WAGE_PER_DAY, TS, TRADE_LABEL } from '../config.ts';
 import type { Task } from '../tasks.ts';
 import { MUSTER_POINT, REST_POINT, WORKER_GATE, WORKER_SPAWN, YARD_RECT, bRect } from '../layout.ts';
 import type { Building } from '../building.ts';
@@ -17,6 +17,26 @@ type Step =
   | { k: 'enter'; b: string }
   | { k: 'exit' }
   | { k: 'v'; b: string; to: number; via?: 'hoist' | 'extStair' | 'stair' | 'elev' };
+
+const FIRST_NAMES = [
+  'Mike', 'Dave', 'Chris', 'Dan', 'Matt', 'Jake', 'Ryan', 'Nick', 'Tom', 'Sam',
+  'Joe', 'Ben', 'Alex', 'Mark', 'Luke', 'Eric', 'Kyle', 'Greg', 'Brad', 'Josh',
+  'Carlos', 'Luis', 'Marco', 'Tony', 'Ray', 'Frank', 'Scott', 'Kevin', 'Brian', 'Paul',
+  'Sean', 'Owen', 'Cole', 'Sarah', 'Rachel', 'Megan', 'Elena', 'Hannah', 'Lauren', 'Maya',
+];
+const LAST_NAMES = [
+  'Miller', 'Johnson', 'Davis', 'Wilson', 'Clark', 'Lewis', 'Walker', 'Hall', 'Allen', 'Young',
+  'King', 'Wright', 'Scott', 'Green', 'Baker', 'Adams', 'Nelson', 'Hill', 'Carter', 'Turner',
+  'Parker', 'Collins', 'Murphy', 'Cooper', 'Reed', 'Bailey', 'Brooks', 'Kelly', 'Ward', 'Cox',
+  'Howard', 'Rivera', 'Gomez', 'Torres', 'Morales', 'Ortiz', 'Kowalski', 'Novak', 'Russo', 'Conti',
+  'Sullivan', 'Walsh', 'Doyle', 'Olsen', 'Jensen', 'Weber', 'Keller', 'Vargas',
+];
+/** Deterministic American-style worker name paired with the canonical trade label (translated at display time). */
+export function pickWorkerName(rng: { int(a: number, b: number): number }, trade: Trade): string {
+  const first = FIRST_NAMES[rng.int(0, FIRST_NAMES.length - 1)];
+  const last = LAST_NAMES[rng.int(0, LAST_NAMES.length - 1)];
+  return `${first} ${last}（${TRADE_LABEL[trade]}）`;
+}
 
 const WALK = 1.35;
 const LABOR_WAIT = { x: -12.5, z: -24 };

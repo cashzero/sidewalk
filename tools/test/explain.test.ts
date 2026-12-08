@@ -16,14 +16,14 @@ test('a truck queued for a lock: the card names the lock, its place in the queue
   w.locks.acquire('slot:999', b.id);   // b queues behind a
   b.wait = 'queue';   // (not stepped: the truck's own update would re-plan and clear it)
   const y = why(w, b)!;
-  assert.equal(y.label, '排隊等候');
+  assert.equal(y.label, 'Waiting in queue');
   assert.equal(y.queue?.key, 'slot:999');
   assert.equal(y.queue?.pos, 1);
   assert.deepEqual(y.queue?.holders.map((e) => e.id), [a.id], 'held by the first truck');
   assert.equal(queueOf(w, a.id), null, 'the holder is not queued');
   const row = lockRows(w).find((l) => l.key === 'slot:999')!;
   assert.deepEqual([row.holders.map((e) => e.id), row.queue.map((e) => e.id)], [[a.id], [b.id]]);
-  assert.ok(heldBy(w, a.id).some((n) => n.startsWith('裝載位')), 'the holder lists the slot it holds');
+  assert.ok(heldBy(w, a.id).some((n) => n.startsWith('Loading spot')), 'the holder lists the slot it holds');
 });
 
 test('how long something has been waiting is counted from when that wait began', () => {
@@ -53,7 +53,7 @@ test('work packages: what holds them back and how long curing has left; next ste
   }
   assert.ok(deps + cure >= 0);
   const moving = w.list.find((e) => e.kind === 'dumpTruck' && !(e as Vehicle).arrived && (e as Vehicle).route.length) as Vehicle | undefined;
-  if (moving) assert.ok(next(w, moving).some((l) => l.startsWith('目的地') || l === '前往目的地'), next(w, moving).join(' / '));
+  if (moving) assert.ok(next(w, moving).some((l) => l.startsWith('Destination') || l === 'Heading to destination'), next(w, moving).join(' / '));
 });
 
 test('recent activity: each change of task, state or wait is recorded once, latest first', () => {

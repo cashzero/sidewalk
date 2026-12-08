@@ -67,7 +67,7 @@ test('waypoints of a selected truck: from where it is, along its route, with the
   assert.equal(pv.marks.filter((m) => m.kind === 'acq' || m.kind === 'gate').length, pending.filter((e) => e.acq).length, 'a mark for each lock still to take');
   assert.equal(pv.marks.filter((m) => m.kind === 'rel').length, pending.filter((e) => e.rel).length, 'a mark for each lock still to give back');
   assert.equal(pv.marks.at(-1)!.kind, 'end');
-  assert.equal(pv.marks.at(-1)!.text, '基坑 B', 'destination named');
+  assert.equal(pv.marks.at(-1)!.text, 'Excavation pit B', 'destination named');
   // driving on: the path shrinks and still starts at the truck
   const len = (v: typeof pv) => { let s = 0; for (const l of v.legs) for (let k = 3; k < l.pts.length; k += 3) s += Math.hypot(l.pts[k] - l.pts[k - 3], l.pts[k + 2] - l.pts[k - 1]); return s; };
   const l0 = len(pv);
