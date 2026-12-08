@@ -151,7 +151,7 @@ export function waiting(w: World): { e: Entity; why: Why }[] {
 }
 
 /** What comes next for an entity, as a few short lines. */
-export function next(w: World, e: Entity): string[] {
+export function next(w: World, e: Entity, showLocks = false): string[] {
   if (e.kind === 'worker') {
     const k = e as Worker, out: string[] = [];
     if (k.mode === 'c') {
@@ -173,7 +173,10 @@ export function next(w: World, e: Entity): string[] {
   }
   const pv = pathOf(w, e);
   if (pv && pv.legs.length) {
-    const out = pv.marks.filter((m) => m.kind !== 'end' && m.text).slice(0, 3).map((m) => m.text);
+    const out = pv.marks
+      .filter((m) => m.kind !== 'end' && (showLocks || (m.kind !== 'acq' && m.kind !== 'rel')) && m.text)
+      .slice(0, 3)
+      .map((m) => m.text);
     const end = pv.marks.find((m) => m.kind === 'end');
     out.push(end?.text ? tr('目的地：{0}', end.text) : tr('前往目的地'));
     return out;

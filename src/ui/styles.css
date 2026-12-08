@@ -71,6 +71,7 @@ table.t td.n { text-align: right; }
 
 /* roster rows (people / machines) */
 .roster { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 6px 4px; border-top: 1px solid var(--line); cursor: pointer; }
+.sec > .roster:first-child { border-top: 0; }
 .roster:hover { background: rgba(255,255,255,0.05); }
 .roster.on { background: rgba(56,214,255,0.12); }
 .roster .rn { display: flex; flex-direction: column; min-width: 0; }
@@ -158,6 +159,12 @@ kbd { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 9.5px; 
 /* shared panel parts */
 .ph, .ch { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px 7px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg2); z-index: 1; }
 .ph h3, .ch h3 { margin: 0; font-size: 14px; font-weight: 700; }
+.subtabs { display: flex; border-bottom: 1px solid var(--line); padding: 0 8px; gap: 4px; background: rgba(255,255,255,0.02); }
+.subtabs button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 8px 6px 7px; background: transparent; color: var(--fg2); cursor: pointer; font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.subtabs button:hover { color: var(--fg); }
+.subtabs button.on { color: var(--acc); border-bottom-color: var(--acc); font-weight: 600; }
+.subtabs button .mono { font-size: 11px; color: var(--fg3); }
+.subtabs button.on .mono { color: inherit; opacity: 0.85; }
 .ch .sub { color: var(--fg3); font-size: 11px; }
 .ch .cb { display: flex; gap: 2px; }
 .sec { padding: 9px 12px; border-bottom: 1px solid var(--line); }
@@ -305,6 +312,7 @@ i.ln { width: 16px; height: 4px; border-radius: 2px; flex: none; display: inline
   html:not(.tv) kbd, html:not(.tv) #pop .ptip { display: none; }
   html:not(.tv) #unhide { opacity: 0.9; padding: 8px 16px; bottom: max(12px, env(safe-area-inset-bottom)); }
   html:not(.tv) .btn, html:not(.tv) .seg button { min-height: 36px; padding-inline: 11px; }
+  html:not(.tv) .subtabs button { min-height: 40px; }
   html:not(.tv) .step button { width: 36px; height: 36px; }
   html:not(.tv) .ib.sm { width: 34px; height: 34px; }
   html:not(.tv) #pop .pi { min-height: 40px; padding: 8px 11px; }
@@ -347,6 +355,7 @@ html.tv { --bg: rgba(24,28,34,0.96); --bg2: #222830; --fg3: #adb7c2; }
 .tv .row .v { overflow-wrap: anywhere; }
 .tv .pl { flex-wrap: wrap; gap: 12px; padding: 12px 0; }
 .tv .btn, .tv .btn.sm, .tv .seg button, .tv select, .tv .step button { min-height: 48px; font-size: 1em; padding: 8px 12px; }
+.tv .subtabs button { min-height: 48px; font-size: 0.95em; padding: 10px 8px; }
 .tv .step button { min-width: 48px; }
 .tv .step b { min-width: 40px; }
 .tv input[type=range] { min-height: 48px; width: 130px; }

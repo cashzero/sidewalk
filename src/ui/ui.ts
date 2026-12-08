@@ -46,7 +46,6 @@ const ICON: Record<string, string> = {
   logistics: '<path d="M3 8l9-5 9 5-9 5z"/><path d="M3 8v8l9 5 9-5V8"/>',
   traffic: '<path d="M8 3L5 21M16 3l3 18M12 5v3M12 11v3M12 17v3"/>',
   fleet: '<path d="M3 17h12v-5H9l-2-4H3z"/><circle cx="6" cy="18" r="2"/><circle cx="13" cy="18" r="2"/><path d="M15 12l5-6 1 1-4 7"/>',
-  waiting: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   cost: '<path d="M12 3v18M16 7.5c0-1.9-1.8-3-4-3s-4 1.1-4 3 1.8 2.6 4 3 4 1.1 4 3-1.8 3-4 3-4-1.1-4-3"/>',
   events: '<path d="M5 5h14M5 10h14M5 15h10M5 20h7"/>',
   machines: '<path d="M3 16h10v-5H8l-2-3H3z"/><circle cx="6" cy="18" r="2"/><circle cx="11.5" cy="18" r="2"/><path d="M13 12l5-6 3 2M18 11v6M15 14h6"/>',
@@ -60,12 +59,11 @@ const ICON: Record<string, string> = {
 };
 const svg = (k: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
 
-type Page = 'progress' | 'logistics' | 'traffic' | 'fleet' | 'waiting' | 'cost' | 'events' | 'machines' | 'crew' | 'supply' | 'plan' | 'save';
+type Page = 'progress' | 'logistics' | 'traffic' | 'fleet' | 'cost' | 'events' | 'machines' | 'crew' | 'supply' | 'plan' | 'save';
 const PAGES: { id: Page; label: string; title: string; play?: boolean }[] = [
   { id: 'progress', label: '進度', title: '施工進度' }, { id: 'logistics', label: '物流', title: '材料與物流' },
-  { id: 'traffic', label: '交通', title: '交通：鎖與排隊' }, { id: 'fleet', label: '人機', title: '人與機具' },
-  { id: 'waiting', label: '等待', title: '誰在等什麼' }, { id: 'cost', label: '成本', title: '成本紀錄' },
-  { id: 'events', label: '事件', title: '事件' },
+  { id: 'traffic', label: '交通', title: '交通與等待' }, { id: 'fleet', label: '人機', title: '人與機具' },
+  { id: 'cost', label: '成本', title: '成本紀錄' }, { id: 'events', label: '事件', title: '事件' },
   { id: 'machines', label: '機具', title: '機具調派', play: true },
   { id: 'crew', label: '人力', title: '人力招募', play: true },
   { id: 'supply', label: '採購', title: '材料採購', play: true },
@@ -112,8 +110,12 @@ export class UI {
   private gridType: 1 | 2 | 3 = 1;
   collapsed = false;
   hidden = false;
+  /** Show internal simulation lock details (acquire/release markers, held locks, micro-locks). */
+  debug = false;
   evFilter = '';
   rosterTrade = '';
+  fleetTab: 'machines' | 'workers' | 'util' = 'machines';
+  trafficTab: 'locks' | 'waiting' = 'locks';
   costRange: 'all' | 'today' = 'all';
   private newCraneType: CraneType = 'tied';
   history = new History();
@@ -499,6 +501,7 @@ export class UI {
       case 'resetview': r.rig.resetAngle(); break;
       case 'city': r.env.setCityShown(!r.env.cityShown); break;
       case 'tilt': r.tiltOn = !r.tiltOn; break;
+      case 'debug': this.debug = !this.debug; o.showLocks = this.debug; break;
       case 'quality': r.setQuality(v as 'high' | 'medium' | 'low'); break;
       case 'unhide': this.setHidden(false); break;
       case 'hideall': this.pop = ''; this.setHidden(true); break;
@@ -535,6 +538,8 @@ export class UI {
       case 'evf': this.evFilter = v; break;
       case 'costr': this.costRange = v as UI['costRange']; break;
       case 'rosterTrade': this.rosterTrade = v; break;
+      case 'fleetTab': this.fleetTab = v as UI['fleetTab']; (this.root.querySelector('#page') as HTMLElement | null)?.scrollTo(0, 0); break;
+      case 'trafficTab': this.trafficTab = v as UI['trafficTab']; (this.root.querySelector('#page') as HTMLElement | null)?.scrollTo(0, 0); break;
       default: return;
     }
     this.refresh();
@@ -657,7 +662,7 @@ export class UI {
         ? `<div class="pi" data-act="pop" data-v="floor"><span class="pil">${svg('floors')}<span>${tr('樓層剖視')}</span></span><small>${esc(cut)}</small></div><div class="psep"></div>`
         : '')
         + sw('vmarks', 'marks', tr('等待標示'), r.markers.on, 'M', tr('標示：在等待中的機具與工人頭上標出等待原因（M）'))
-        + sw('vpath', 'path', tr('路徑'), o.path, 'P', tr('路徑：選取的車輛或工人接下來的路徑點與要取得、交還的鎖（P）'))
+        + sw('vpath', 'path', tr('路徑'), o.path, 'P', tr('路徑：顯示選取的車輛或工人接下來的移動路線（P）'))
         + sw('vzones', 'zones', tr('區域'), o.zones, 'Z', tr('區域：進出路徑、等候位、佔用；開啟後可點選區域（Z）'))
         + sw('vgrid', 'grid', tr('可通行網格'), !!o.grid, 'G', tr('可通行網格：1 m 導航格依可否通行與原因上色（G）'))
         + '<div class="psep"></div>'
@@ -666,6 +671,7 @@ export class UI {
       h = `<div class="pi row"><span>${tr('畫質')}</span><span class="seg">${(['high', 'medium', 'low'] as const).map((q) => `<button data-act="quality" data-v="${q}" class="${r.quality === q ? 'on' : ''}">${{ high: tr('高'), medium: tr('中'), low: tr('低') }[q]}</button>`).join('')}</span></div>`
         + `<div class="pi" data-act="tilt">${tr('微縮景深（移軸）')}<span class="switch ${r.tiltOn ? 'on' : ''}"></span></div>`
         + '<div class="psep"></div>'
+        + `<div class="pi" data-act="debug" title="${tr('顯示內部鎖、取／還預約點與完整通道狀態')}">${tr('除錯資訊')}<span class="switch ${this.debug ? 'on' : ''}"></span></div>`
         + `<div class="pi" data-act="pop" data-v="language" title="${tr('介面語言')} · ${esc(LANGUAGES[getLanguage()])}"><span class="pil">${svg('language')}<span>${tr('語言')}</span></span><small>${esc(LANGUAGES[getLanguage()])}</small></div>`
         + `<div class="pi" data-act="hideall">${tr('隱藏全部介面')}<kbd>H</kbd></div>`;
     } else if (this.pop === 'language') {
@@ -722,7 +728,8 @@ export class UI {
       const pv = e ? pathOf(this.w, e) : null;
       let body = `<div class="tip">${tr('點選一台車輛或一位工人')}</div>`;
       if (e && pv && pv.legs.length) {
-        const legs = [...new Set(pv.legs.map((l) => l.kind))] as LegKind[], marks = [...new Set(pv.marks.map((m) => m.kind))] as PathMarkKind[];
+        const visMarks = this.debug ? pv.marks : pv.marks.filter((m) => m.kind !== 'acq' && m.kind !== 'rel');
+        const legs = [...new Set(pv.legs.map((l) => l.kind))] as LegKind[], marks = [...new Set(visMarks.map((m) => m.kind))] as PathMarkKind[];
         const ML: Record<PathMarkKind, string> = { acq: tr('取得鎖'), rel: tr('交還鎖'), gate: tr('門禁停等'), level: tr('換樓層'), end: tr('目的地') };
         body = `<div class="lis">${legs.map((k) => li(ln(LEG[k].color), display(LEG[k].label))).join('')}${marks.map((k) => li(dot('#' + MARK_COLOR[k].toString(16).padStart(6, '0')), ML[k])).join('')}</div>`;
       } else if (e) body = `<div class="tip">${tr('{0} 目前沒有要走的路徑', esc(display(e.name)))}</div>`;
@@ -818,16 +825,18 @@ export class UI {
     }
     h += '</div>';
     // 接下來
-    const nx = next(w, e);
+    const nx = next(w, e, this.debug);
     const canPath = e.kind === 'worker' || Array.isArray((e as Vehicle).route);
     if (nx.length || canPath) {
       h += `<div class="sec"><h4>${tr('接下來')}</h4>${nx.map((l) => `<div class="wl">› ${esc(l)}</div>`).join('') || `<div class="tip">${tr('沒有排定的移動')}</div>`}`;
       if (canPath) h += `<div class="btns"><button class="btn sm ${this.r.overlay.path ? 'on' : ''}" data-act="vpath">${tr('在場上顯示路徑（P）')}</button></div>`;
       h += '</div>';
     }
-    // 持有
-    const held = heldBy(w, e.id);
-    if (held.length) h += `<div class="sec"><h4>${tr('持有')}</h4><div class="wl">${held.map(esc).join('、')}</div></div>`;
+    // 持有（除錯模式顯示內部鎖）
+    if (this.debug) {
+      const held = heldBy(w, e.id);
+      if (held.length) h += `<div class="sec"><h4>${tr('持有（內部鎖）')}</h4><div class="wl">${held.map(esc).join('、')}</div></div>`;
+    }
     // 最近
     const hist = this.history.of(e.id);
     h += `<div class="sec"><h4>${tr('最近')}</h4>${hist.length ? hist.map((m) => `<div class="hist ${m.wait ? 'w' : ''}"><span class="mono">${this.dayTime(m.t)}</span><span>${esc(m.text.split(' · ').map(display).join(' · '))}</span></div>`).join('') : `<div class="tip">${tr('選取後開始記錄狀態變化')}</div>`}</div>`;
@@ -990,7 +999,6 @@ export class UI {
       case 'logistics': body = this.logisticsPage(); break;
       case 'traffic': body = this.trafficPage(); break;
       case 'fleet': body = this.fleetPage(); break;
-      case 'waiting': body = this.waitingPage(); break;
       case 'cost': body = this.costPage(); break;
       case 'events': body = this.eventsPage(); break;
       case 'machines': body = this.machinesPage(); break;
@@ -1058,36 +1066,61 @@ export class UI {
   }
 
   private trafficPage(): string {
-    const w = this.w, rows = lockRows(w);
-    let h = `<div class="sec"><div class="tip">${tr('車輛先預約再出發：停車位、坑口、單車通道、裝載位、大門都是先到先得的鎖。這裡列出現在誰在用、誰在排。')}</div></div>`;
-    h += `<div class="sec"><h4>${tr('鎖與排隊')}</h4>${rows.map((l) => `<div class="lk"><div class="row"><span class="k">${l.key.startsWith('z:') ? `<a class="ln" data-act="pickz" data-v="${l.key.slice(2)}">${esc(l.label)}</a>` : esc(l.label)}</span><span class="v mono">${l.holders.length}/${l.cap}</span></div>${l.holders.length ? `<div class="dep">${tr('使用中：{0}', this.names(l.holders))}</div>` : ''}${l.queue.length ? `<div class="dep">${tr('排隊：{0}', l.queue.map((q, i) => `${i + 1}. ${this.link(q)}`).join('　'))}</div>` : ''}</div>`).join('') || `<div class="tip">${tr('沒有使用中的鎖')}</div>`}</div>`;
-    const cars = w.list.filter((e) => e.kind !== 'worker' && e.kind !== 'car' && e.active && !e.removed && Array.isArray((e as Vehicle).route)).length;
-    h += `<div class="sec"><h4>${tr('統計')}</h4>${this.row(tr('場內車輛'), `<span class="mono">${cars}</span>`)}${this.row(tr('壅塞化解次數'), `<span class="mono">${w.stats.n('deadlock')}</span>`)}</div>`;
+    const w = this.w, allRows = lockRows(w), waitList = waiting(w);
+    const isSpace = (k: string) => k.startsWith('z:') || k.startsWith('slot:') || k.startsWith('ramp:') || k.startsWith('lane:');
+    const rows = this.debug ? allRows : allRows.filter((l) => l.queue.length > 0 || isSpace(l.key));
+    const tabs: [UI['trafficTab'], string, number][] = [
+      ['locks', tr('交通'), rows.length],
+      ['waiting', tr('等待'), waitList.length],
+    ];
+    let h = `<div class="subtabs" role="tablist">${tabs.map(([id, label, n]) =>
+      `<button role="tab" aria-selected="${this.trafficTab === id}" class="${this.trafficTab === id ? 'on' : ''}" data-act="trafficTab" data-v="${id}">${label} <span class="mono">${n}</span></button>`
+    ).join('')}</div>`;
+    if (this.trafficTab === 'locks') {
+      const tip = this.debug
+        ? tr('車輛先預約再出發：停車位、坑口、單車通道、裝載位、大門都是先到先得的鎖。這裡列出現在誰在用、誰在排。')
+        : tr('顯示目前使用中的車位、作業區與排隊通道；點擊名稱可定位。');
+      const heading = this.debug ? tr('鎖與排隊') : tr('車位與通道使用');
+      const empty = this.debug ? tr('沒有使用中的鎖') : tr('目前無使用中的車位或排隊');
+      h += `<div class="sec"><div class="tip">${tip}</div></div>`;
+      h += `<div class="sec"><h4>${heading}</h4>${rows.map((l) => `<div class="lk"><div class="row"><span class="k">${l.key.startsWith('z:') ? `<a class="ln" data-act="pickz" data-v="${l.key.slice(2)}">${esc(l.label)}</a>` : esc(l.label)}</span><span class="v mono">${l.holders.length}/${l.cap}</span></div>${l.holders.length ? `<div class="dep">${tr('使用中：{0}', this.names(l.holders))}</div>` : ''}${l.queue.length ? `<div class="dep">${tr('排隊：{0}', l.queue.map((q, i) => `${i + 1}. ${this.link(q)}`).join('　'))}</div>` : ''}</div>`).join('') || `<div class="tip">${empty}</div>`}</div>`;
+      const cars = w.list.filter((e) => e.kind !== 'worker' && e.kind !== 'car' && e.active && !e.removed && Array.isArray((e as Vehicle).route)).length;
+      h += `<div class="sec"><h4>${tr('統計')}</h4>${this.row(tr('場內車輛'), `<span class="mono">${cars}</span>`)}${this.row(tr('壅塞化解次數'), `<span class="mono">${w.stats.n('deadlock')}</span>`)}</div>`;
+      return h;
+    }
+    h += `<div class="sec"><h4>${tr('現在（{0}）', waitList.length)}</h4>${waitList.slice(0, 40).map(({ e, why: y }) => `<div class="roster" data-act="pick" data-v="${e.id}"><div class="rn"><b>${esc(display(e.name))}</b><span class="sub mono">${y.mins >= 0 ? dur(y.mins) : ''}</span></div><div class="rd"><span class="badge bad">${esc(y.label)}</span>${y.blocker ? ` ${tr('· 被 {0} 擋住', esc(display(y.blocker.name)))}` : ''}${y.queue ? ` ${tr('· {0} 第 {1}/{2} 位', esc(y.queue.label), y.queue.pos, y.queue.of)}` : ''}${y.hoist ? ` ${tr('· 電梯第 {0}/{1} 位', y.hoist.pos, y.hoist.of)}` : ''}</div></div>`).join('') || `<div class="tip">${tr('沒有人在等')}</div>`}</div>`;
+    const wt = Object.entries(w.stats.recentWaits()).filter(([k]) => k !== 'loading' && k !== 'unloading').sort((a, b) => b[1] - a[1]);
+    const max = wt[0]?.[1] ?? 1;
+    h += `<div class="sec"><h4>${tr('近 12 小時的等待（工時）')}</h4>${wt.slice(0, 10).map(([k, v]) => `<div class="wait-row"><span>${esc(display(WAIT_LABEL[k] ?? k))}</span><div class="bar r"><b style="width:${(v / max) * 100}%"></b></div><span class="mono">${(v / 60).toFixed(1)}</span></div>`).join('') || `<div class="tip">${tr('無')}</div>`}</div>`;
     return h;
   }
 
   private fleetPage(): string {
     const w = this.w;
-    const util = Object.entries(w.stats.util).filter(([, u]) => u.work + u.wait + u.idle > 0);
-    let h = `<div class="sec"><h4>${tr('時間花在哪（作業／等待／閒置）')}</h4>${util.map(([k, u]) => {
-      const t = u.work + u.wait + u.idle;
-      return `<div class="ut"><span>${k === 'worker' ? tr('工人') : display(MACHINE_LABEL[k as MachineKind] ?? k)}</span><div class="stack"><i style="width:${(u.work / t) * 100}%;background:var(--ok)"></i><i style="width:${(u.wait / t) * 100}%;background:var(--bad)"></i><i style="width:${(u.idle / t) * 100}%;background:rgba(255,255,255,0.18)"></i></div><span class="mono">${pct(u.work / t, 0)}</span></div>`;
-    }).join('')}<div class="lis"><span class="li"><i class="sw" style="background:var(--ok)"></i>${tr('作業')}</span><span class="li"><i class="sw" style="background:var(--bad)"></i>${tr('等待')}</span><span class="li"><i class="sw" style="background:rgba(255,255,255,0.18)"></i>${tr('閒置')}</span></div></div>`;
     const machines = w.list.filter((e) => !e.removed && (isRentable(e.kind) || e.kind === 'towerCrane' || e.kind === 'hoist'));
+    const workers = w.workers();
+    const tabs: [UI['fleetTab'], string, number | null][] = [
+      ['machines', tr('機具'), machines.length],
+      ['workers', tr('人員'), workers.length],
+      ['util', tr('稼動'), null],
+    ];
+    let h = `<div class="subtabs" role="tablist">${tabs.map(([id, label, n]) =>
+      `<button role="tab" aria-selected="${this.fleetTab === id}" class="${this.fleetTab === id ? 'on' : ''}" data-act="fleetTab" data-v="${id}">${label}${n !== null ? ` <span class="mono">${n}</span>` : ''}</button>`
+    ).join('')}</div>`;
     const rosterRow = (e: Entity, tag = '') => { const y = why(w, e); return `<div class="roster" data-act="pick" data-v="${e.id}"><div class="rn"><b>${esc(display(e.name))}</b><span class="sub">${esc(whereIs(w, e))}</span></div><div class="rd">${tag}${esc(doing(w, e))}${y ? ` · <span class="badge bad">${esc(y.label)}</span>` : ''}</div></div>`; };
-    h += `<div class="sec"><h4>${tr('機具（{0}）', machines.length)}</h4>${machines.map((e) => rosterRow(e, (e as Vehicle).leaving ? `<span class="badge warn">${tr('離場中')}</span> ` : '')).join('')}</div>`;
-    const all = w.workers().filter((x) => !this.rosterTrade || x.trade === this.rosterTrade);
-    const chips = [['', tr('全部')], ...TRADES.map((t) => [t, display(TRADE_LABEL[t])])].map(([k, l]) => `<button data-act="rosterTrade" data-v="${k}" class="${this.rosterTrade === k ? 'on' : ''}">${l}</button>`).join('');
-    h += `<div class="sec"><h4>${tr('人員（{0}）', all.length)}</h4><div class="seg wrap">${chips}</div>${all.sort((a, b) => a.trade.localeCompare(b.trade) || a.id - b.id).map((x) => rosterRow(x, x.dismissed ? `<span class="badge warn">${tr('離場中')}</span> ` : !x.onSite ? `<span class="badge">${tr('未到場')}</span> ` : '')).join('')}</div>`;
-    return h;
-  }
-
-  private waitingPage(): string {
-    const w = this.w, list = waiting(w);
-    let h = `<div class="sec"><h4>${tr('現在（{0}）', list.length)}</h4>${list.slice(0, 40).map(({ e, why: y }) => `<div class="roster" data-act="pick" data-v="${e.id}"><div class="rn"><b>${esc(display(e.name))}</b><span class="sub mono">${y.mins >= 0 ? dur(y.mins) : ''}</span></div><div class="rd"><span class="badge bad">${esc(y.label)}</span>${y.blocker ? ` ${tr('· 被 {0} 擋住', esc(display(y.blocker.name)))}` : ''}${y.queue ? ` ${tr('· {0} 第 {1}/{2} 位', esc(y.queue.label), y.queue.pos, y.queue.of)}` : ''}${y.hoist ? ` ${tr('· 電梯第 {0}/{1} 位', y.hoist.pos, y.hoist.of)}` : ''}</div></div>`).join('') || `<div class="tip">${tr('沒有人在等')}</div>`}</div>`;
-    const wt = Object.entries(w.stats.recentWaits()).filter(([k]) => k !== 'loading' && k !== 'unloading').sort((a, b) => b[1] - a[1]);
-    const max = wt[0]?.[1] ?? 1;
-    h += `<div class="sec"><h4>${tr('近 12 小時的等待（工時）')}</h4>${wt.slice(0, 10).map(([k, v]) => `<div class="wait-row"><span>${esc(display(WAIT_LABEL[k] ?? k))}</span><div class="bar r"><b style="width:${(v / max) * 100}%"></b></div><span class="mono">${(v / 60).toFixed(1)}</span></div>`).join('') || `<div class="tip">${tr('無')}</div>`}</div>`;
+    if (this.fleetTab === 'machines') {
+      h += `<div class="sec">${machines.map((e) => rosterRow(e, (e as Vehicle).leaving ? `<span class="badge warn">${tr('離場中')}</span> ` : '')).join('') || `<div class="tip">${tr('無')}</div>`}</div>`;
+    } else if (this.fleetTab === 'workers') {
+      const all = workers.filter((x) => !this.rosterTrade || x.trade === this.rosterTrade);
+      const chips = [['', tr('全部')], ...TRADES.map((t) => [t, display(TRADE_LABEL[t])])].map(([k, l]) => `<button data-act="rosterTrade" data-v="${k}" class="${this.rosterTrade === k ? 'on' : ''}">${l}</button>`).join('');
+      h += `<div class="sec"><div class="seg wrap">${chips}</div>${all.sort((a, b) => a.trade.localeCompare(b.trade) || a.id - b.id).map((x) => rosterRow(x, x.dismissed ? `<span class="badge warn">${tr('離場中')}</span> ` : !x.onSite ? `<span class="badge">${tr('未到場')}</span> ` : '')).join('') || `<div class="tip">${tr('無')}</div>`}</div>`;
+    } else {
+      const util = Object.entries(w.stats.util).filter(([, u]) => u.work + u.wait + u.idle > 0);
+      h += `<div class="sec"><h4>${tr('時間花在哪（作業／等待／閒置）')}</h4>${util.map(([k, u]) => {
+        const t = u.work + u.wait + u.idle;
+        return `<div class="ut"><span>${k === 'worker' ? tr('工人') : display(MACHINE_LABEL[k as MachineKind] ?? k)}</span><div class="stack"><i style="width:${(u.work / t) * 100}%;background:var(--ok)"></i><i style="width:${(u.wait / t) * 100}%;background:var(--bad)"></i><i style="width:${(u.idle / t) * 100}%;background:rgba(255,255,255,0.18)"></i></div><span class="mono">${pct(u.work / t, 0)}</span></div>`;
+      }).join('') || `<div class="tip">${tr('無')}</div>`}<div class="lis"><span class="li"><i class="sw" style="background:var(--ok)"></i>${tr('作業')}</span><span class="li"><i class="sw" style="background:var(--bad)"></i>${tr('等待')}</span><span class="li"><i class="sw" style="background:rgba(255,255,255,0.18)"></i>${tr('閒置')}</span></div></div>`;
+    }
     return h;
   }
 

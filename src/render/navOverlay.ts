@@ -321,6 +321,8 @@ export class NavOverlay {
   grid: GridMode = 0;
   zones = false;
   path = false;
+  /** Draw internal lock acquire/release markers on the selected route (debug mode). */
+  showLocks = false;
   /** Cell kinds present in the grid as last drawn (for the legend). */
   present = new Set<CellKind>();
   /** Zone to highlight (selected in the UI), '' none. */
@@ -473,6 +475,7 @@ export class NavOverlay {
     // tags: merge the events that fall on the same spot
     const spots: { x: number; y: number; z: number; lines: string[]; kind: MarkKind }[] = [];
     for (const m of pv.marks) {
+      if (!this.showLocks && (m.kind === 'acq' || m.kind === 'rel')) continue;
       L.dot(m.x, m.y, m.z, lw * 2.1, DARK, 0.7, 12); L.dot(m.x, m.y, m.z, lw * 1.5, MARK_C[m.kind], 1, 12);
       const s = spots.find((q) => Math.hypot(q.x - m.x, q.z - m.z) < 12 * mPerCss);
       if (s) { if (m.text) s.lines.push(m.text); } else spots.push({ x: m.x, y: m.y, z: m.z, lines: m.text ? [m.text] : [], kind: m.kind });
