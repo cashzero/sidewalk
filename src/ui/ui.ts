@@ -32,8 +32,11 @@ export { WAIT_LABEL };
 
 const ICON: Record<string, string> = {
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
-  camera: '<path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  camera: '<rect x="3" y="6.5" width="12.5" height="11" rx="2"/><path d="M15.5 10.5l5.5-3v9l-5.5-3z"/>',
   floors: '<rect x="5" y="3" width="14" height="18" rx="1"/><path d="M5 9h14M5 15h14"/>',
+  layers: '<path d="M12 3l9 4.5-9 4.5-9-4.5z"/><path d="M3 12l9 4.5 9-4.5"/><path d="M3 16.5L12 21l9-4.5"/>',
+  city: '<path d="M3 20h18M5 20V10h5v10M10 20V5h9v15M13 9h3M13 13h3"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 010 4h-.09c-.66 0-1.25.4-1.51 1z"/>',
   grid: '<rect x="3" y="3" width="18" height="18" rx="1"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>',
   zones: '<rect x="4" y="6" width="10" height="12" rx="1" stroke-dasharray="2 2"/><path d="M14 12h7M18 9l3 3-3 3"/>',
   path: '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18h6a3 3 0 000-6h-2a3 3 0 010-6h6"/>',
@@ -50,7 +53,7 @@ const ICON: Record<string, string> = {
   crew: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.5 2.7-5.5 6-5.5s6 2 6 5.5"/><path d="M16 11h6M19 8v6"/>',
   supply: '<path d="M3 7h11v9H3z"/><path d="M14 10h4l3 3v3h-7z"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/>',
   plan: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="11" cy="18" r="2" fill="currentColor"/>',
-  save: '<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>',
+  save: '<path d="M3 6.5l6-2.5 6 2.5 6-2.5v13.5l-6 2.5-6-2.5-6 2.5z"/><path d="M9 4v13.5M15 6.5V20"/>',
   language: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   up: '<path d="M6 15l6-6 6 6"/>', down: '<path d="M6 9l6 6 6-6"/>',
@@ -67,7 +70,7 @@ const PAGES: { id: Page; label: string; title: string; play?: boolean }[] = [
   { id: 'crew', label: '人力', title: '人力招募', play: true },
   { id: 'supply', label: '採購', title: '材料採購', play: true },
   { id: 'plan', label: '規劃', title: '場地與政策', play: true },
-  { id: 'save', label: '存檔', title: '存檔與新工地', play: true },
+  { id: 'save', label: '場景', title: '場景與存檔', play: true },
 ];
 /** Construction phases for the progress bars (work package kinds → phase, colour). */
 const PHASES: [string, (k: string) => boolean, string][] = [
@@ -104,7 +107,7 @@ export class UI {
   page: Page | '' = '';
   private lastPage: Page = 'progress';
   /** Open top-bar popover. */
-  pop: '' | 'camera' | 'floor' | 'display' | 'language' = '';
+  pop: '' | 'camera' | 'floor' | 'display' | 'settings' | 'language' = '';
   /** Last selected passability grid mode (1 wheeled, 2 tracked, 3 pedestrian) restored on toggle-on. */
   private gridType: 1 | 2 | 3 = 1;
   collapsed = false;
@@ -293,10 +296,12 @@ export class UI {
     if (p) { this.lastPage = p; if (this.isNarrow()) this.pop = ''; }
     this.refresh();
   }
+  private popAnchor(pop: UI['pop']) {
+    return this.root.querySelector<HTMLElement>(`#top [data-act="pop"][data-v="${pop}"]`)
+      ?? this.root.querySelector<HTMLElement>(`#top [data-act="pop"][data-v="${pop === 'language' ? 'settings' : 'display'}"]`);
+  }
   private focusPopAnchor(pop: UI['pop']) {
-    const el = this.root.querySelector<HTMLElement>(`#top [data-act="pop"][data-v="${pop}"]`)
-      ?? this.root.querySelector<HTMLElement>('#top [data-act="pop"][data-v="display"]');
-    this.remote?.focus(el);
+    this.remote?.focus(this.popAnchor(pop));
   }
   private explore() {
     this.page = ''; this.pop = ''; this.select(null);
@@ -598,29 +603,32 @@ export class UI {
     const cut = r.cutLevel >= 99 ? tr('全部') : r.cutLevel < 0 ? `B${-r.cutLevel}` : `${r.cutLevel + 1}F`;
     const b = (act: string, icon: string, text: string, on: boolean, title: string, key = '', extra = '') =>
       `<button class="vb ${on ? 'on' : ''}" data-act="${act}" ${extra} title="${title}">${svg(icon)}<span>${text}</span>${key ? `<kbd>${key}</kbd>` : ''}</button>`;
+    const layerCount = (o.grid ? 1 : 0) + (o.zones ? 1 : 0) + (o.path ? 1 : 0) + (r.markers.on ? 1 : 0);
+    const camOn = this.pop === 'camera' || r.rig.topView;
+    const setOn = this.pop === 'settings' || this.pop === 'language';
     if (this.tv) {
       this.put('viewbar', b('explore', 'zones', tr('探索'), false, tr('移動鏡頭與選取工地中的對象'))
-        + b('pop', 'camera', tr('鏡頭'), this.pop === 'camera', tr('鏡頭選項'), '', 'data-v="camera"')
-        + b('pop', 'grid', tr('顯示'), this.pop === 'display', tr('樓層與圖層'), '', 'data-v="display"'));
+        + b('pop', 'camera', tr('鏡頭'), camOn, tr('鏡頭選項'), '', 'data-v="camera"')
+        + b('pop', 'layers', tr('圖層'), this.pop === 'display', tr('樓層與圖層'), '', 'data-v="display"')
+        + b('pop', 'settings', tr('設定'), setOn, tr('設定'), '', 'data-v="settings"'));
       return;
     }
     if (this.isCompact()) {
-      const dispOn = r.cutLevel < 99 || !!o.grid || o.zones || o.path || r.markers.on || r.rig.topView || this.pop === 'display' || this.pop === 'floor' || this.pop === 'language';
-      this.put('viewbar', b('pop', 'camera', tr('鏡頭'), this.pop === 'camera', tr('鏡頭選項'), '', 'data-v="camera"')
-        + b('pop', 'grid', tr('顯示'), dispOn, tr('樓層與圖層'), '', 'data-v="display"'));
+      const dispOn = r.cutLevel < 99 || layerCount > 0 || this.pop === 'display' || this.pop === 'floor';
+      this.put('viewbar', b('pop', 'camera', tr('鏡頭'), camOn, tr('鏡頭選項'), '', 'data-v="camera"')
+        + b('pop', 'layers', tr('圖層'), dispOn, tr('樓層與圖層'), '', 'data-v="display"')
+        + `<button class="ib ${setOn ? 'on' : ''}" data-act="pop" data-v="settings" title="${tr('設定')}">${svg('settings')}</button>`);
       return;
     }
+    const layerOn = layerCount > 0 || this.pop === 'display';
+    const layerBtn = `<button class="vb ${layerOn ? 'on' : ''}" data-act="pop" data-v="display" title="${tr('圖層：等待標示、路徑、區域、可通行網格、周邊建物')}">${svg('layers')}<span>${tr('圖層')}</span>${layerCount ? `<b class="vc">${layerCount}</b>` : ''}</button>`;
     this.put('viewbar', [
-      b('pop', 'camera', tr('鏡頭'), this.pop === 'camera', tr('鏡頭：跟隨、自動播放、縮時、四個角落的視角、周邊建物、畫面'), '', 'data-v="camera"'),
+      b('pop', 'camera', tr('鏡頭'), camOn, tr('鏡頭：跟隨、自動播放、縮時、俯視、四個角落的視角'), '', 'data-v="camera"'),
       '<span class="vsep"></span>',
       b('pop', 'floors', tr('樓層 {0}', cut), r.cutLevel < 99 || this.pop === 'floor', tr('樓層剖視：隱藏上方樓層（, . 或滾輪）'), ', .', 'data-v="floor" data-wheel="floor"'),
-      b('vgrid', 'grid', tr('可通行'), !!o.grid, tr('可通行網格：1 m 導航格依可否通行與原因上色（G）'), 'G'),
-      b('vzones', 'zones', tr('區域'), o.zones, tr('區域：進出路徑、等候位、佔用；開啟後可點選區域（Z）'), 'Z'),
-      b('vpath', 'path', tr('路徑'), o.path, tr('路徑：選取的車輛或工人接下來的路徑點與要取得、交還的鎖（P）'), 'P'),
-      b('vmarks', 'marks', tr('標示'), r.markers.on, tr('標示：在等待中的機具與工人頭上標出等待原因（M）'), 'M'),
-      b('topview', 'topview', tr('俯視'), r.rig.topView, tr('俯視：垂直俯瞰工地平面圖（T）'), 'T'),
+      layerBtn,
       '<span class="vsep"></span>',
-      `<button class="ib ${this.pop === 'language' ? 'on' : ''}" data-act="pop" data-v="language" title="${tr('介面語言')} · ${LANGUAGES[getLanguage()]}">${svg('language')}</button>`,
+      `<button class="ib ${setOn ? 'on' : ''}" data-act="pop" data-v="settings" title="${tr('設定：畫質、移軸景深、語言、隱藏介面')}">${svg('settings')}</button>`,
     ].join(''));
   }
 
@@ -637,22 +645,29 @@ export class UI {
         <div class="pi" data-act="timelapse">${this.app.speed >= 64 ? tr('停止縮時攝影') : tr('縮時攝影（64× 全景）')}</div>
         <div class="pi" data-act="home">${tr('回到全景')}</div>
         <div class="psep"></div>
+        <div class="pi" data-act="topview" title="${tr('俯視：垂直俯瞰工地平面圖（T）')}">${tr('俯視')}<span class="pir"><kbd>T</kbd><span class="switch ${r.rig.topView ? 'on' : ''}"></span></span></div>
         <div class="pi row"><span>${tr('從哪個角落看')}</span><span class="seg compass">${(['nw', 'ne', 'sw', 'se'] as const).map((id) => `<button data-act="view" data-v="${id}" class="${view === id ? 'on' : ''}" title="${tr('從{0}角看工地', display(VIEWS.find((x) => x.id === id)!.label))}">${display(VIEWS.find((x) => x.id === id)!.label)}</button>`).join('')}</span></div>
-        <div class="pi ${view === 'se' ? 'dis' : ''}" data-act="resetview">${tr('重設角度')}<small>${tr('東南、俯角 35°')}</small><kbd>R</kbd></div>
-        <div class="psep"></div>
-        <div class="pi" data-act="city">${tr('周邊建物')}<span class="switch ${r.env.cityShown ? 'on' : ''}"></span></div>
-        <div class="pi" data-act="tilt">${tr('微縮景深（移軸）')}<span class="switch ${r.tiltOn ? 'on' : ''}"></span></div>
-        <div class="pi row"><span>${tr('畫質')}</span><span class="seg">${(['high', 'medium', 'low'] as const).map((q) => `<button data-act="quality" data-v="${q}" class="${r.quality === q ? 'on' : ''}">${{ high: tr('高'), medium: tr('中'), low: tr('低') }[q]}</button>`).join('')}</span></div>
-        <div class="psep"></div><div class="pi" data-act="hideall">${tr('隱藏全部介面')}<kbd>H</kbd></div>`;
+        <div class="pi ${view === 'se' ? 'dis' : ''}" data-act="resetview">${tr('重設角度')}<small>${tr('東南、俯角 35°')}</small><kbd>R</kbd></div>`;
       if (this.tv || this.isCoarse() || this.isCompact()) h = `<div class="pi row"><span>${tr('縮放')}</span><span class="seg"><button data-act="zoom" data-v="0.8">${tr('拉近')}</button><button data-act="zoom" data-v="1.25">${tr('拉遠')}</button></span></div><div class="pi row"><span>${tr('旋轉')}</span><span class="seg"><button data-act="turn" data-v="0.3926990817">${tr('向左')}</button><button data-act="turn" data-v="-0.3926990817">${tr('向右')}</button></span></div>` + h;
     } else if (this.pop === 'display') {
-      h = `<div class="pi" data-act="pop" data-v="floor">${tr('樓層剖視')}</div>`
-        + `<div class="pi" data-act="vgrid">${tr('可通行網格')}<span class="switch ${o.grid ? 'on' : ''}"></span></div>`
-        + `<div class="pi" data-act="vzones">${tr('區域')}<span class="switch ${o.zones ? 'on' : ''}"></span></div>`
-        + `<div class="pi" data-act="vpath">${tr('路徑')}<span class="switch ${o.path ? 'on' : ''}"></span></div>`
-        + `<div class="pi" data-act="vmarks">${tr('等待標示')}<span class="switch ${r.markers.on ? 'on' : ''}"></span></div>`
-        + `<div class="pi" data-act="topview">${tr('俯視')}<span class="switch ${r.rig.topView ? 'on' : ''}"></span></div>`
-        + `<div class="psep"></div><div class="pi" data-act="pop" data-v="language"><span>${tr('語言')}</span><small>${esc(LANGUAGES[getLanguage()])}</small></div>`;
+      const cut = r.cutLevel >= 99 ? tr('全部') : r.cutLevel < 0 ? `B${-r.cutLevel}` : `${r.cutLevel + 1}F`;
+      const sw = (act: string, icon: string, label: string, on: boolean, key = '', title = '') =>
+        `<div class="pi" data-act="${act}"${title ? ` title="${title}"` : ''}><span class="pil">${svg(icon)}<span>${label}</span></span><span class="pir">${key ? `<kbd>${key}</kbd>` : ''}<span class="switch ${on ? 'on' : ''}"></span></span></div>`;
+      h = (this.tv || this.isCompact()
+        ? `<div class="pi" data-act="pop" data-v="floor"><span class="pil">${svg('floors')}<span>${tr('樓層剖視')}</span></span><small>${esc(cut)}</small></div><div class="psep"></div>`
+        : '')
+        + sw('vmarks', 'marks', tr('等待標示'), r.markers.on, 'M', tr('標示：在等待中的機具與工人頭上標出等待原因（M）'))
+        + sw('vpath', 'path', tr('路徑'), o.path, 'P', tr('路徑：選取的車輛或工人接下來的路徑點與要取得、交還的鎖（P）'))
+        + sw('vzones', 'zones', tr('區域'), o.zones, 'Z', tr('區域：進出路徑、等候位、佔用；開啟後可點選區域（Z）'))
+        + sw('vgrid', 'grid', tr('可通行網格'), !!o.grid, 'G', tr('可通行網格：1 m 導航格依可否通行與原因上色（G）'))
+        + '<div class="psep"></div>'
+        + sw('city', 'city', tr('周邊建物'), r.env.cityShown);
+    } else if (this.pop === 'settings') {
+      h = `<div class="pi row"><span>${tr('畫質')}</span><span class="seg">${(['high', 'medium', 'low'] as const).map((q) => `<button data-act="quality" data-v="${q}" class="${r.quality === q ? 'on' : ''}">${{ high: tr('高'), medium: tr('中'), low: tr('低') }[q]}</button>`).join('')}</span></div>`
+        + `<div class="pi" data-act="tilt">${tr('微縮景深（移軸）')}<span class="switch ${r.tiltOn ? 'on' : ''}"></span></div>`
+        + '<div class="psep"></div>'
+        + `<div class="pi" data-act="pop" data-v="language" title="${tr('介面語言')} · ${esc(LANGUAGES[getLanguage()])}"><span class="pil">${svg('language')}<span>${tr('語言')}</span></span><small>${esc(LANGUAGES[getLanguage()])}</small></div>`
+        + `<div class="pi" data-act="hideall">${tr('隱藏全部介面')}<kbd>H</kbd></div>`;
     } else if (this.pop === 'language') {
       const cur = getLanguage();
       h = Object.entries(LANGUAGES)
@@ -667,8 +682,7 @@ export class UI {
         `<div class="ptip">${tr('滾輪停在「樓層」上或按 , . 逐層調整；建物卡片也可直接點樓層')}</div>`;
     }
     this.put('pop', h);
-    const anchor = this.root.querySelector<HTMLElement>(`#top [data-act="pop"][data-v="${this.pop}"]`)
-      ?? (this.tv || this.isCompact() ? this.root.querySelector<HTMLElement>('#top [data-act="pop"][data-v="display"]') : null);
+    const anchor = this.popAnchor(this.pop);
     if (anchor) {
       const a = anchor.getBoundingClientRect();
       el.style.display = 'block';
@@ -968,7 +982,7 @@ export class UI {
     d.style.display = this.page ? 'flex' : 'none';
     if (!this.page) return;
     const tab = (p: typeof PAGES[0]) => `<button data-page="${p.id}" class="${this.page === p.id ? 'on' : ''}" title="${display(p.title)}">${svg(p.id)}<span>${display(p.label)}</span></button>`;
-    this.put('tabs', `<div class="tg">${tr('看')}</div>${PAGES.filter((p) => !p.play).map(tab).join('')}<div class="tg">${tr('玩')}</div>${PAGES.filter((p) => p.play).map(tab).join('')}`);
+    this.put('tabs', `<div class="tg">${tr('資訊')}</div>${PAGES.filter((p) => !p.play).map(tab).join('')}<div class="tg">${tr('管理')}</div>${PAGES.filter((p) => p.play).map(tab).join('')}`);
     const p = PAGES.find((x) => x.id === this.page)!;
     let body = '';
     switch (this.page) {
