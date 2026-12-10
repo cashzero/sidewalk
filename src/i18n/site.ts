@@ -43,6 +43,8 @@ export const siteMessages = [
   "混凝土養護|Concrete curing|Curado del hormigón|Beton härtet aus|Cure du béton|コンクリート養生|混凝土养护",
   "裝載中|Loading|Cargando|Beladen|Chargement|積込中|装载中",
   "路線受阻|Route blocked|Ruta bloqueada|Weg blockiert|Trajet bloqué|経路が塞がれています|路线受阻",
+  "實際 {0}×|Running at {0}×|A {0}× reales|Läuft mit {0}×|Tourne à {0}×|実際 {0}×|实际 {0}×",
+  "模擬跟不上所選的速度：這是實際達到的速度|The simulation cannot keep up with the chosen speed: this is the speed it reaches|La simulación no alcanza la velocidad elegida: esta es la velocidad real|Die Simulation hält mit der gewählten Geschwindigkeit nicht mit: dies ist die erreichte Geschwindigkeit|La simulation ne suit pas la vitesse choisie : voici la vitesse atteinte|シミュレーションが選択した速度に追いつけません：実際の速度です|模拟跟不上所选的速度：这是实际达到的速度",
   "規劃路線中|Planning its route|Planificando la ruta|Plant die Route|Planification du trajet|経路を計画中|规划路线中",
   "門禁檢查|Gate check|Control de acceso|Torkontrolle|Contrôle au portail|入退場確認|门禁检查",
   "大門轉彎：等前一台轉完，或街上車流讓出空檔|Gate turn: waiting for a vehicle to clear or a gap in street traffic|Giro en el acceso: espera a que termine otro giro o se abra un hueco en la calle|Torpassage: wartet auf ein rangierendes Fahrzeug oder eine Lücke im Straßenverkehr|Virage au portail : attend la fin d’une manœuvre ou une ouverture dans le trafic|ゲート旋回：先行車の旋回完了か公道の車間待ち|大门转弯：等前一台转完，或街上车流让出空档",

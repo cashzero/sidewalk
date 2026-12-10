@@ -3,6 +3,7 @@ import { buildStatic, scenarioById } from './sim/scenario.ts';
 import type { CraneType } from './sim/craneGeometry.ts';
 import { World } from './sim/world.ts';
 import { SIM_DT } from './sim/config.ts';
+import { FramePacer } from './core/framePacer.ts';
 import { SceneRenderer } from './render/renderer.ts';
 import { UI, type AppCtl } from './ui/ui.ts';
 import { isTvMode } from './ui/tv.ts';
@@ -23,6 +24,7 @@ let ui!: UI;
 
 const app: AppCtl = {
   speed: Number(params.get('speed') ?? 1),
+  reached: NaN,
   paused: false,
   setSpeed(s) { this.speed = s; this.paused = false; },
   togglePause() { this.paused = !this.paused; },
@@ -76,7 +78,8 @@ const hh = params.get('hour');
 if (hh) { const target = Number(hh) * 60; while (Math.abs(world.clock.minOfDay - target) > 1) world.step(); }
 
 let last = performance.now();
-let acc = 0;
+// steps per frame within a share of the frame time (docs/PERFORMANCE.md L1): a slow frame never makes the next run more
+const pacer = new FramePacer();
 let uiT = 0;
 // lightweight profiler (exponential moving averages, ms)
 const perf = { frame: 0, sim: 0, update: 0, submit: 0, ui: 0, calls: 0, tris: 0, steps: 0 };
@@ -86,22 +89,17 @@ const peak: Record<string, number> = {};
 const ema = (k: keyof typeof perf, v: number) => { perf[k] = perf[k] * 0.9 + v * 0.1; if (v > (peak[k] ?? 0)) peak[k] = v; };
 function loop(now: number) {
   // rAF timestamps can predate `last` after a long synchronous task (fast-forward, load): never let dt go negative
-  const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
+  const wall = Math.max(0, (now - last) / 1000), dt = Math.min(0.1, wall);
   ema('frame', now - last);
   last = now;
   let t0 = performance.now();
-  if (!app.paused) {
-    const skip = world.settings.nightSkip && !world.isWorkTime() ? 8 : 1;
-    acc += dt * app.speed * skip;
-    let n = 0;
-    const max = 120;
-    while (acc >= SIM_DT && n < max) { world.step(); acc -= SIM_DT; n++; }
-    if (n >= max) acc = 0;
-    ema('steps', n);
-  }
+  const skip = world.settings.nightSkip && !world.isWorkTime() ? 8 : 1;
+  const n = pacer.frame(wall, app.paused ? 0 : app.speed, skip, () => world.step(), () => performance.now());
+  if (!app.paused) ema('steps', n);
+  app.reached = pacer.reached;
   let t1 = performance.now(); ema('sim', t1 - t0);
   renderer.paused = app.paused;
-  renderer.frame(world, Math.min(1, acc / SIM_DT), dt);
+  renderer.frame(world, Math.min(1, pacer.acc / SIM_DT), dt);
   ema('update', renderer.timings.update); ema('submit', renderer.timings.submit);
   ema('calls', renderer.timings.calls); ema('tris', renderer.timings.tris);
   uiT += dt;

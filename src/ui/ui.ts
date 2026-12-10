@@ -88,6 +88,8 @@ const isRentable = (k: string) => (RENTABLE as readonly string[]).includes(k);
 
 export interface AppCtl {
   speed: number; paused: boolean; setSpeed(s: number): void; togglePause(): void;
+  /** The speed actually reached lately (src/core/framePacer.ts), on the scale of `speed`; NaN until measured. */
+  reached: number;
   save(): void; load(): void; reset(scenario: string, craneType?: CraneType): void;
 }
 
@@ -598,9 +600,12 @@ export class UI {
     const st = w.isWorkTime() ? (w.isLunch() ? tr('午休') : tr('施工中')) : tr('收工');
     this.put('clock', `<b class="mono hm">${hm(w.clock.minOfDay)}</b><span class="d">${tr('第 {0} 天 · {1}', w.clock.day, st)}</span><span class="wx">${tr('{0} {1}°C · 風 {2} m/s', wx, W.temp.toFixed(0), W.wind.toFixed(1))}</span>${W.wind >= 13 ? `<span class="badge bad">${tr('塔吊停機')}</span>` : ''}${W.rain > 0.5 ? `<span class="badge warn">${tr('暫停澆置')}</span>` : ''}`);
     const sp = [1, 4, 16, 32, 64];
-    if (this.tv) this.put('speeds', `<button data-speed="0" class="${this.app.paused ? 'on' : ''}" aria-label="${this.app.paused ? tr('繼續施工') : tr('暫停施工')}">${this.app.paused ? tr('繼續') : tr('暫停')}</button><button data-act="speedcycle" title="${tr('切換速度')}">${this.app.speed}×</button>`);
-    else if (this.isCompact()) this.put('speeds', `<button data-speed="0" class="${this.app.paused ? 'on' : ''}" title="${tr('暫停／繼續（空白鍵）')}">${this.app.paused ? '▶' : '❚❚'}</button><button data-act="speedcycle" class="${!this.app.paused ? 'on' : ''}" title="${tr('切換速度')}">${this.app.speed}×</button>`);
-    else this.put('speeds', `<button data-speed="0" class="${this.app.paused ? 'on' : ''}" title="${tr('暫停／繼續（空白鍵）')}">${this.app.paused ? '▶' : '❚❚'}</button>${sp.map((s) => `<button data-speed="${s}" class="${!this.app.paused && this.app.speed === s ? 'on' : ''}" title="${tr('速度（[ ]）')}">${s}×</button>`).join('')}`);
+    // (the speed actually reached, where the simulation falls behind the one chosen: docs/PERFORMANCE.md L1)
+    const r = this.app.reached, lag = !this.app.paused && r < this.app.speed * 0.9
+      ? `<span class="badge warn lag" title="${tr('模擬跟不上所選的速度：這是實際達到的速度')}">${tr('實際 {0}×', r >= 10 ? Math.round(r) : r.toFixed(1))}</span>` : '';
+    if (this.tv) this.put('speeds', `<button data-speed="0" class="${this.app.paused ? 'on' : ''}" aria-label="${this.app.paused ? tr('繼續施工') : tr('暫停施工')}">${this.app.paused ? tr('繼續') : tr('暫停')}</button><button data-act="speedcycle" title="${tr('切換速度')}">${this.app.speed}×</button>${lag}`);
+    else if (this.isCompact()) this.put('speeds', `<button data-speed="0" class="${this.app.paused ? 'on' : ''}" title="${tr('暫停／繼續（空白鍵）')}">${this.app.paused ? '▶' : '❚❚'}</button><button data-act="speedcycle" class="${!this.app.paused ? 'on' : ''}" title="${tr('切換速度')}">${this.app.speed}×</button>${lag}`);
+    else this.put('speeds', `<button data-speed="0" class="${this.app.paused ? 'on' : ''}" title="${tr('暫停／繼續（空白鍵）')}">${this.app.paused ? '▶' : '❚❚'}</button>${sp.map((s) => `<button data-speed="${s}" class="${!this.app.paused && this.app.speed === s ? 'on' : ''}" title="${tr('速度（[ ]）')}">${s}×</button>`).join('')}${lag}`);
     const pg = this.root.querySelector('[data-act="drawer"]') as HTMLElement;
     pg.classList.toggle('on', !!this.page);
   }

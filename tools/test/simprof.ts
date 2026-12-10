@@ -9,9 +9,9 @@
 //  - time by subsystem (World.step phases), by entity kind, and in nested planners (Vehicle.plan, nav A*, road A*);
 //  - the slowest steps with the entity updates that made them slow;
 //  - V8 garbage-collection pauses;
-//  - the browser loop (src/main.ts) replayed over the measured step times at 1/4/16/32/64×: frame times, frames over
-//    budget, and the speed actually reached (sim time / wall time), with `render ms` standing in for the scene update
-//    and GPU submit of a frame.
+//  - the browser loop (src/main.ts, its FramePacer) replayed over the measured step times at 1/4/16/32/64×: frame
+//    times, frames over budget, frames cut short by the pacer's budget, and the speed actually reached (sim time /
+//    wall time), with `render ms` standing in for the scene update and GPU submit of a frame.
 //
 // Instrumentation wraps methods from outside (no change to src/sim); its own overhead is about 1 µs per wrapped call.
 import { PerformanceObserver } from 'node:perf_hooks';
@@ -21,6 +21,7 @@ import { ENTITY_CLASSES, World } from '../../src/sim/world.ts';
 import { Vehicle } from '../../src/sim/vehicle.ts';
 import { GroundNav, RoadNet } from '../../src/sim/nav.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
+import { FramePacer } from '../../src/core/framePacer.ts';
 import type { Entity } from '../../src/sim/entity.ts';
 
 const [scen = 'demo', hoursArg = '6', topArg = '12', renderArg = '10'] = process.argv.slice(2);
@@ -180,23 +181,25 @@ console.log(`\nGC: ${g.length} pauses (${major} not minor), ${f1(gms)} ms = ${f1
 
 // ------------------------------------------------------------------ browser loop replay (src/main.ts loop())
 console.log(`\nbrowser loop replay (60 Hz display, ${RENDER_MS} ms per frame for scene update + submit, night skip ×8 as in main.ts):`);
-console.log('  speed  frames  sim ms/frame p50 / p95 / max   frames>33ms  frames>100ms  steps capped  reached');
+console.log('  speed  frames  sim ms/frame p50 / p95 / max   frames>33ms  frames>100ms  cut short  reached');
 for (const speed of [1, 4, 16, 32, 64]) {
-  let i = 0, acc = 0, dt = 1 / 60, wall = 0, frames = 0, over33 = 0, over100 = 0, capped = 0;
+  // (the clock the pacer reads moves on by each step's measured time)
+  const pacer = new FramePacer();
+  let i = 0, clock = 0, gap = 1 / 60, wall = 0, frames = 0, over33 = 0, over100 = 0, cut = 0;
   const fsim: number[] = [];
   while (i < N) {
-    acc += dt * speed * (stepNight[i] ? 8 : 1);
-    let n = 0, sim = 0;
-    while (acc >= SIM_DT && n < 120 && i < N) { sim += stepMs[i++]; acc -= SIM_DT; n++; }
-    if (n >= 120) { acc = 0; capped++; }
+    const t0 = clock;
+    pacer.frame(gap, speed, stepNight[i] ? 8 : 1, () => { if (i < N) clock += stepMs[i++]; }, () => clock);
+    const sim = clock - t0;
+    if (pacer.cut) cut++;
     const frame = Math.max(1000 / 60, Math.ceil((sim + RENDER_MS) / (1000 / 60)) * (1000 / 60));   // vsync: whole refresh periods
     wall += frame; frames++; fsim.push(sim);
     if (frame > 33.4) over33++;
     if (frame > 100) over100++;
-    dt = Math.min(0.1, frame / 1000);
+    gap = frame / 1000;
   }
   fsim.sort((a, b) => a - b);
   const q = (p: number) => fsim[Math.min(fsim.length - 1, Math.floor(p * fsim.length))];
   const reached = (N * SIM_DT) / (wall / 1000);
-  console.log(`  ${String(speed).padStart(4)}×  ${String(frames).padStart(6)}  ${f1(q(0.5)).padStart(8)} / ${f1(q(0.95)).padStart(6)} / ${f1(fsim[fsim.length - 1]).padStart(7)}   ${f1(100 * over33 / frames).padStart(9)}%  ${f1(100 * over100 / frames).padStart(10)}%  ${String(capped).padStart(11)}  ${f1(reached).padStart(6)}×`);
+  console.log(`  ${String(speed).padStart(4)}×  ${String(frames).padStart(6)}  ${f1(q(0.5)).padStart(8)} / ${f1(q(0.95)).padStart(6)} / ${f1(fsim[fsim.length - 1]).padStart(7)}   ${f1(100 * over33 / frames).padStart(9)}%  ${f1(100 * over100 / frames).padStart(10)}%  ${f1(100 * cut / frames).padStart(8)}%  ${f1(reached).padStart(6)}×`);
 }

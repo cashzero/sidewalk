@@ -113,6 +113,7 @@
    - 行走中：Demo 8 小時 35 次（原 327 次）、空地 8 小時 10 次（原 195 次，多是午休走向座位時經過已坐下的人，距離 0.39–0.44 m）；最後手段「等 10 秒後硬穿過」Demo 8 次、空地 8 次（`crowdPush`），施工電梯出廂等 4 秒後直接走 Demo 7 次（`hoistExitPush`）。
    - 站著工作的位置互相重疊（`stand+stand`，與走路無關，Demo 8 小時約 60 次）：澆置班三人（`pour.ts` 的站位錯開沒有生效，兩人可相距 0.03 m）、取料與作業點相鄰、閒置的人站在別人的作業點上。屬各工項的站位，待各自修。
    - A 棟室內安全梯門口外的機電安裝點（`interior.ts` 的 `interiorSpot`）正好在樓梯出入口（`stair.outsideX/Z`），上下樓的人都要穿過正在施工的人；應把作業點移離樓梯門口。
+   - 工人閘門旁穿過紐澤西護欄（`tools/test/props.test.ts`「props: no vehicle drives through one and nobody walks through one (demo site, B raft pour day)」，在 41f8d7c 上失敗、2be5563 通過）：三名工人（#167–169）在 (15.4, −43.0..−43.2) 進到 (13.8, −43.4) 那座護欄的範圍裡，就在閘門開口（x 14–17.5）邊上。根因待查：可能是閘門前的人群互相避讓（`crowd.ts`）把人推向護欄端；`docs/PERFORMANCE.md` P6 讓時序差了幾秒才遇到。
    - 施工電梯的腰部與靴子共面以兩側站位及中央單人通道修正。原重現點在第 124 天 11:58 左右，驗證指令為 `node tools/test/coplanar.mjs "?hour=10&notilt=1&speed=0" 2`。
 2. **堆高機門架與材料場木料共面**（空地開工場景）
    - `node tools/test/coplanar.mjs "?scenario=greenfield&hour=9.5&notilt=1" 6` 每次都 FAIL。
