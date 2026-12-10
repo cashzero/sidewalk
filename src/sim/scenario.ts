@@ -289,7 +289,9 @@ function progressedSite(seed: number, o: ProgressOpts): World {
   put(new Roller(), `${MACHINE_LABEL.roller} RR-1`, 'plotD', 3, 33, -Math.PI / 2);
   const pump = put(new PumpTruck(), `${MACHINE_LABEL.pump} PT-1`, 'pumpA');
   pump.rti = 22; pump.rtj = 16; pump.rdir = 0;
-  const fl = put(new Forklift(), `${MACHINE_LABEL.forklift} FL-1`, 'yard', 8, -30, 0);
+  // (in the aisle between the formwork pads and the front row, nose to the delivery bays: it used to start at (8, -30),
+  // on the two mep pads)
+  const fl = put(new Forklift(), `${MACHINE_LABEL.forklift} FL-1`, 'yard', 8, -32.3, Math.PI / 2);
   fl.rti = 31; fl.rtj = 15; fl.rdir = 1;
   // a rebar delivery is being unloaded
   const fb = new Flatbed(); fb.mat = 'rebar'; fb.units = 4; fb.name = '平板貨車（鋼筋）'; w.add(fb);
@@ -381,7 +383,7 @@ export function greenfield(o: GreenOpts = {}): World {
     pileRig: (k) => placeMachine(w, new PileRig(), `${MACHINE_LABEL.pileRig} PR-${k + 1}`, 'pitA', -43 - k * 5, 2, Math.PI / 2),
     pump: (k) => { const p = placeMachine(w, new PumpTruck(), `${MACHINE_LABEL.pump} PT-${k + 1}`, ['pumpA', 'pumpD', 'pumpC'][k] ?? 'pumpA'); p.rti = 22; p.rtj = 16; p.rdir = 0; return p; },
     mobileCrane: (k) => { const z = ['mcCrane', 'mcYard', 'mcB'][k] ?? 'mcCrane'; const mc = placeMachine(w, new MobileCrane(), `${MACHINE_LABEL.mobileCrane} MC-${k + 1}`, z); mc.home = z; mc.state = 'ready'; mc.out = 1; return mc; },
-    forklift: (k) => placeMachine(w, new Forklift(), `${MACHINE_LABEL.forklift} FL-${k + 1}`, 'yard', 8 - k * 4, -30, 0),
+    forklift: (k) => placeMachine(w, new Forklift(), `${MACHINE_LABEL.forklift} FL-${k + 1}`, 'yard', 8 - k * 4.5, -32.3, Math.PI / 2),
   };
   for (const k of Object.keys(make) as (keyof Fleet)[]) for (let i = 0; i < (fl[k] ?? 0); i++) make[k](i);
   w.traffic.prepare(w);

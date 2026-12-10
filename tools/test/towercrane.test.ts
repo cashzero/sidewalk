@@ -18,6 +18,7 @@ import type { Hoist } from '../../src/sim/agents/hoist.ts';
 import { hoistSectionsFor } from '../../src/sim/hoistGeometry.ts';
 import type { Flatbed } from '../../src/sim/agents/trucks.ts';
 import { liftWait, whereIs } from '../../src/ui/explain.ts';
+import { t as tr } from '../../src/i18n/index.ts';
 import type { Worker } from '../../src/sim/agents/worker.ts';
 import { run, fmt, STEPS_PER_HOUR } from './kit.ts';
 
@@ -162,7 +163,7 @@ test('lateGame and greenfield start with consistent crane state and never block 
   // whereIs reports erector height on the crane (mode 'c')
   const wk = lg.workers()[0];
   wk.mode = 'c'; wk.y = 32.4;
-  assert.ok(whereIs(lg, wk).includes('塔吊上'), `whereIs on crane: ${whereIs(lg, wk)}`);
+  assert.ok(whereIs(lg, wk).startsWith(tr('塔吊上（高 {0} m）', wk.y.toFixed(1))), `whereIs on crane: ${whereIs(lg, wk)}`);
 });
 
 test('greenfield P2: foundation → mobile crane arrival → piece-by-piece erection → mobile crane departure → self-jack', () => {

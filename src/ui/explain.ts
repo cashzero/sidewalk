@@ -14,7 +14,7 @@ import type { Task } from '../sim/tasks.ts';
 import { liftEnds, type MobileCrane, type TowerCrane } from '../sim/agents/cranes.ts';
 import { OP_LABEL, liftRefusal, opStatus, towerCrane } from '../sim/craneWorks.ts';
 
-export const lockName = (w: World, key: string) => display(lockLabel(key, (id) => w.ent(id)?.name));
+export const lockName = (w: World, key: string) => lockLabel(key, (id) => w.ent(id)?.name, tr, display);
 const live = (w: World, id: number) => { const e = w.ent(id); return e && !e.removed ? e : undefined; };
 /** Wait reasons that are part of the work (a truck being loaded), not waiting. */
 export const NOT_WAITING = new Set(['', 'loading', 'unloading']);

@@ -64,6 +64,28 @@ test('props and yard pads: none stands inside another; the yard pads stand 0.4 m
   assert.deepEqual(bad, []);
 });
 
+test('no machine starts on a yard pad or a prop (demo and empty lot)', () => {
+  const bad: string[] = [];
+  for (const [label, w] of [['demo', newGame()], ['empty lot', greenfield()]] as const) {
+    const rects = [
+      ...Object.values(w.inv.stores).filter((s) => s.kind !== 'stage').map((s) => ({ name: s.id, r: padRect(s as never, 0) })),
+      ...solid.flatMap((p) => propFootprint(p).map((r) => ({ name: name(p), r }))),
+    ];
+    for (const v of w.list) {
+      if (!(v instanceof Vehicle) || v.removed || !v.active || v.offsite) continue;
+      // (its body, sampled every 0.25 m: half length along its heading, half width across)
+      const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+      const hit = new Set<string>();
+      for (let a = -v.rearExtent(); a <= v.halfL + 1e-6; a += 0.25) for (let c = -v.halfW; c <= v.halfW + 1e-6; c += 0.25) {
+        const x = v.x + fx * a + fz * c, z = v.z + fz * a - fx * c;
+        for (const q of rects) if (x > q.r.x0 && x < q.r.x1 && z > q.r.z0 && z < q.r.z1) hit.add(q.name);
+      }
+      if (hit.size) bad.push(`${label}: ${v.name} at (${v.x.toFixed(1)}, ${v.z.toFixed(1)}) on ${[...hit].join(', ')}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
 test('props: none stands on a road or in a way into or out of a bay or work area', () => {
   const roads = initialRoads().map((t) => ({ x0: tileCx(t.i) - TILE / 2, z0: tileCz(t.j) - TILE / 2, x1: tileCx(t.i) + TILE / 2, z1: tileCz(t.j) + TILE / 2 }));
   // the widest road vehicle (a mobile crane, 1.3 m half width) beside the way's centre line, and half a metre to spare

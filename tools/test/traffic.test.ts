@@ -18,6 +18,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { greenfield, newGame, STEPS_PER_HOUR } from './kit.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
+import { display } from '../../src/i18n/index.ts';
+import { WAIT_LABEL } from '../../src/ui/labels.ts';
 import { DumpTruck, Loader } from '../../src/sim/agents/earthmovers.ts';
 import { CityCar, Flatbed, Forklift, Mixer, PumpTruck } from '../../src/sim/agents/trucks.ts';
 import { TrafficWatch, backfillSite, type TrafficReport } from './trafficwatch.ts';
@@ -117,7 +119,7 @@ for (const b of ['A', 'B', 'C', 'D']) {
       if (s % 5 === 0) t.check(0.25);
       maxStep = Math.max(maxStep, Math.hypot(m.x - px, m.z - pz)); px = m.x; pz = m.z;
       if (held < 0 && Math.hypot(m.x - H.x, m.z - H.z) < 1.2 && Math.abs(m.speed) < 0.05 && m.pendingAcq() === 'z:' + job.mixStation) {
-        held = w.gm; const q = why(w, m)?.queue; said = q ? `${q.label} ${q.pos}/${q.of} ${q.holders.map((h) => h.name).join(' ')}` : '';
+        held = w.gm; const q = why(w, m)?.queue; said = q ? `${q.label} ${q.pos}/${q.of} ${q.holders.map((h) => display(h.name)).join(' ')}` : '';
         roadCells = 0;
         const fx = Math.sin(m.yaw), fz = Math.cos(m.yaw);
         for (let u = -m.halfL; u <= m.halfL; u += 0.5) for (let v = -m.halfW; v <= m.halfW; v += 0.5) { const [cx, cz] = w.nav.cellOf(m.x + fx * u + fz * v, m.z + fz * u - fx * v); roadCells += w.nav.road[w.nav.ci(cx, cz)]; }
@@ -135,7 +137,8 @@ for (const b of ['A', 'B', 'C', 'D']) {
     assert.ok(held >= 0, `the second mixer never stood in the holding bay at (${H.x.toFixed(1)},${H.z.toFixed(1)}): at (${m.x.toFixed(1)},${m.z.toFixed(1)}) ${m.state} ${m.lastWait} ${m.pendingAcq()}`);
     assert.equal(roadCells, 0, 'its body is off the road while it waits');
     assert.equal(onRoadWait, 0, 'it never waited on a road');
-    assert.ok(said.includes(z.label) && said.includes(first.name), `the card says what it queues for and who is in the bay: "${said}"`);
+    // (in whatever language the interface is in: names shown as the UI shows them, Zone labels through display())
+    assert.ok(said.includes(display(z.label)) && said.includes(display(first.name)), `the card says what it queues for and who is in the bay: "${said}"`);
     assert.ok(docked && Math.hypot(m.x - z.pose.x, m.z - z.pose.z) < 1, `backed into the bay once it was free (at (${m.x.toFixed(1)},${m.z.toFixed(1)}), ${m.phase})`);
     assert.ok(gap > 0.6, `the two mixers kept apart, coming in and going out past each other (closest ${gap.toFixed(2)} m)`);
     assert.ok(maxStep < m.maxV * (1 / 20) * 1.5, `no jump: ${maxStep.toFixed(2)} m in one step`);
@@ -154,14 +157,14 @@ test('a third mixer for a pour waits off site while the bay and its holding bay 
     if (s === Math.round(0.05 * STEPS_PER_HOUR)) third = sendMixer(w, job, '預拌車 #3');
     w.step();
     if (!third) continue;
-    if (third.offsite) { offT++; if (!said) { const q = why(w, third)?.queue; said = q ? `${q.label} ${q.holders.map((h) => h.name).join(' ')}` : ''; } }
+    if (third.offsite) { offT++; if (!said) { const q = why(w, third)?.queue; said = q ? `${q.label} ${q.holders.map((h) => display(h.name)).join(' ')}` : ''; } }
     if (third.active && !third.offsite) seen = true;
     if (third.lastWait === 'queue' && third.active && Math.abs(third.speed) < 0.05) { const [cx, cz] = w.nav.cellOf(third.x, third.z); if (w.nav.road[w.nav.ci(cx, cz)]) onRoadWait++; }
     // once the second stands in the holding bay, the first is emptied and leaves: the second backs in, the third comes
     if (!freed && Math.hypot(second.x - H.x, second.z - H.z) < 1.2 && Math.abs(second.speed) < 0.05) { first.load = 0; freed = true; }
   }
   assert.ok(third && offT > 0, 'the third mixer waited off site');
-  assert.ok(said.includes(z.label) && said.includes(second.name), `its card says it waits for the holding bay, and for whom: "${said}"`);
+  assert.ok(said.includes(display(z.label)) && said.includes(display(second.name)), `its card says it waits for the holding bay, and for whom: "${said}"`);
   assert.equal(onRoadWait, 0, 'it never waited on a road');
   assert.ok(seen && Math.hypot(third!.x - H.x, third!.z - H.z) < 1.2, `it drove in to the holding bay once the second had backed into the bay (at (${third!.x.toFixed(1)},${third!.z.toFixed(1)}) ${third!.state})`);
 });
@@ -189,7 +192,7 @@ test('a truck queuing on a site road for its bay goes round the block when anoth
   // (whoever needs past first: the flatbed after it, or an earthworks truck on R2)
   assert.ok(roundFor, 'the queuing flatbed went round the block for a vehicle that needed past');
   assert.ok(outside, 'out of the gate and round on the streets outside the site (east street, x = 72)');
-  assert.ok(said.includes('場外繞行') && !!forName && said.includes(forName), `the card says what it does and for whom (${forName}): "${said}"`);
+  assert.ok(said.startsWith(display(WAIT_LABEL.goRound)) && !!forName && said.includes(display(forName)), `the card says what it does and for whom (${forName}): "${said}"`);
   assert.ok(fPast, 'the flatbed behind it got past and on to its bay');
   assert.ok(!m.roundFor && m.pendingAcq() === 'z:unload2' && m.lastWait === 'queue', `back in at the gate and queuing for its bay again (${m.state} ${m.lastWait} ${m.pendingAcq()})`);
   assert.ok(maxStep < m.maxV * (1 / 20) * 1.5, `no jump: ${maxStep.toFixed(2)} m in one step`);

@@ -115,18 +115,11 @@
    - A 棟室內安全梯門口外的機電安裝點（`interior.ts` 的 `interiorSpot`）正好在樓梯出入口（`stair.outsideX/Z`），上下樓的人都要穿過正在施工的人；應把作業點移離樓梯門口。
    - 工人閘門旁穿過紐澤西護欄（`tools/test/props.test.ts`「props: no vehicle drives through one and nobody walks through one (demo site, B raft pour day)」，在 41f8d7c 上失敗、2be5563 通過）：三名工人（#167–169）在 (15.4, −43.0..−43.2) 進到 (13.8, −43.4) 那座護欄的範圍裡，就在閘門開口（x 14–17.5）邊上。根因待查：可能是閘門前的人群互相避讓（`crowd.ts`）把人推向護欄端；`docs/PERFORMANCE.md` P6 讓時序差了幾秒才遇到。
    - 施工電梯的腰部與靴子共面以兩側站位及中央單人通道修正。原重現點在第 124 天 11:58 左右，驗證指令為 `node tools/test/coplanar.mjs "?hour=10&notilt=1&speed=0" 2`。
-2. **堆高機門架與材料場木料共面**（空地開工場景）
-   - `node tools/test/coplanar.mjs "?scenario=greenfield&hour=9.5&notilt=1" 6` 每次都 FAIL。
-   - 棕色墊木網格與 `FL-1` 的 `Outer_mast_rails_and_lift_cylinder`（或 `wheelMesh`）在 (7.9, 0.1–0.3, -29.67) 共面，法向 -z。
-   - **已確認根因**：`src/sim/scenario.ts`（第 251、332 行）將 `FL-1` 初始位置設在 `(8, -30)`（`halfL = 1.9`，車身佔 `z = -31.9..-28.1`），直接壓進 `src/sim/layout.ts`（第 278 行）的兩塊 `mep` 堆置區墊木（`x = 6.8 / 9.6, z = -28.8`，寬深 2.4 m，範圍 `z = -30.0..-27.6`）。將初始停放點移入通道即可修正。
-3. **C 棟基坑附近機具網格共面（偶發，待確認機具）**
+2. **C 棟基坑附近機具網格共面（偶發，待確認機具）**
    - Demo 場景載入當下（`node tools/test/coplanar.mjs "?hour=10&notilt=1" 0`）出現過一次：`Mesh(0.02,0.03,0.03) × Mesh(0.58,0.60,0.63)` 48 組在 (21.9, 0.7, 2.3)；`Mesh(0.01,0.01,0.02) × Mesh(0.02,0.03,0.03)` 16 組在坑底 y = -3.65、(23–25, 11–13) 一帶。
    - 同一指令重跑未必出現，與載入後幀數與機具當下姿態有關。
-4. **效能已定位：`StoreView` 高倍速下單幀峰值仍偏高**
+3. **效能已定位：`StoreView` 高倍速下單幀峰值仍偏高**
    - 原全場重建峰值 51 ms；已改為單一 store 獨立快取與即時增量重建（1x 交接延遲降為 0 s、正常視角 `parts.stores` 僅 0.2 ms），在 `speed=16`（單幀 32 模擬步）多堆置區同時異動時峰值已降至 33.1 ms（GTX 1050 Ti）。若需進一步壓低高倍速重建成本，可將貨疊改為單位實例化／物件池（見 `docs/RENDER.md`）。
-5. **`?hour=` 早於場景開始時間時會跳到隔天**
-   - `src/main.ts`（第 50–51 行）以 `while (Math.abs(world.clock.minOfDay - target) > 1) world.step()` 快轉。Demo 場景從第 124 天 08:40 開始；若傳入 `?hour=8.6` 會同步模擬近 24 小時停在第 125 天 08:35，載入極慢且日期不符預期。
-   - 應改為只往後跑到當天該時刻；若已過該時刻就不動，或明確跳到隔天並在介面提示。
 
 ## 工人動作改善（2026-12-09）
 

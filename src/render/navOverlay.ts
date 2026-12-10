@@ -106,7 +106,7 @@ function alongChunk(P: number[], s: number): [number, number] {
   return [P[0], P[1]];
 }
 /** Readable name of a lock key in this world (entity names filled in). */
-export const lockLabel = (w: World, key: string) => display(lockName(key, (id) => w.ent(id)?.name));
+export const lockLabel = (w: World, key: string) => lockName(key, (id) => w.ent(id)?.name, t, display);
 
 /** Footprint drawn for a parking / station bay (half length, half width), also used to pick it. */
 export const BAY_HALF = { l: 4.5, w: 1.3 };

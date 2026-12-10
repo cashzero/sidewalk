@@ -45,18 +45,25 @@ export class Locks {
   queuePos(key: string, id: number): number { const l = this.m[key]; return l ? l.queue.indexOf(id) : -1; }
 }
 
-/** Readable name of a lock key ('z:park1' → '停車位 1', 'slot:12' → '裝載位（挖土機 EX-1）', 'ramp:C' → '坡道 C'). */
-export function lockLabel(key: string, nameOf: (id: number) => string | undefined = () => undefined): string {
+const asIs = (s: string, ...a: (string | number)[]) => s.replace(/\{(\d+)\}/g, (m, i) => String(a[Number(i)] ?? m));
+
+/** Readable name of a lock key ('z:park1' → '停車位 1', 'slot:12' → '裝載位（挖土機 EX-1）', 'ramp:C' → '坡道 C').
+ * fmt fills in a message template and name shows a stored name (a zone label, a machine's name): the interface passes
+ * its translation for both (i18n t() and display()), so a name inside a template is translated on its own, never
+ * matched back out of the whole Chinese label; by default both leave the Traditional Chinese as it is. */
+export function lockLabel(key: string, nameOf: (id: number) => string | undefined = () => undefined,
+  fmt: (template: string, ...args: (string | number)[]) => string = asIs, name: (stored: string) => string = (s) => s): string {
   const [k, v = ''] = key.split(':');
-  if (k === 'z') return zoneById.get(v)?.label ?? key;
-  if (k === 'hold') return `${zoneById.get(v)?.label ?? v} 等候位`;
-  if (k === 'slot') return `裝載位（${nameOf(Number(v)) ?? v}）`;
-  if (k === 'lane') return `單車通道 ${v}`;
-  if (k === 'ramp') return `坡道 ${v}`;
-  if (k === 'gate') return key.endsWith(':turn') ? '大門轉彎' : '大門門禁';
-  if (k === 'junc') return '場內路口（一次一台）';
-  if (k === 'cjunc') return '街道路口';
-  if (k === 'wide') return '寬機具專用路段';
-  if (k === 'stand') return `${zoneById.get(v)?.label ?? v}（一站一台）`;
+  const zone = () => name(zoneById.get(v)?.label ?? v);
+  if (k === 'z') return zoneById.has(v) ? zone() : key;
+  if (k === 'hold') return fmt('{0} 等候位', zone());
+  if (k === 'slot') return fmt('裝載位（{0}）', name(nameOf(Number(v)) ?? v));
+  if (k === 'lane') return fmt('單車通道 {0}', v);
+  if (k === 'ramp') return fmt('坡道 {0}', v);
+  if (k === 'gate') return fmt(key.endsWith(':turn') ? '大門轉彎（一次一台）' : '大門門禁');
+  if (k === 'junc') return fmt('場內路口（一次一台）');
+  if (k === 'cjunc') return fmt('街道路口');
+  if (k === 'wide') return fmt('寬機具專用路段');
+  if (k === 'stand') return fmt('{0}（一站一台）', zone());
   return key;
 }

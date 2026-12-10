@@ -75,7 +75,13 @@ if (params.get('observer')) ui.setObserver(true);
 if (params.get('notilt')) renderer.tiltOn = false;
 ui.update();
 const hh = params.get('hour');
-if (hh) { const target = Number(hh) * 60; while (Math.abs(world.clock.minOfDay - target) > 1) world.step(); }
+if (hh) {
+  // on to that time of day, today only: a time already past leaves the clock where it is (it used to run on to the same
+  // time the next day, close to 24 game hours stepped through while loading)
+  const target = Number(hh) * 60, day = world.clock.day;
+  if (Number.isFinite(target) && world.clock.minOfDay >= target) console.info(`?hour=${hh}: the site is already past that time of day; not run on`);
+  else if (Number.isFinite(target)) while (world.clock.day === day && world.clock.minOfDay < target - 1) world.step();
+}
 
 let last = performance.now();
 // steps per frame within a share of the frame time (docs/PERFORMANCE.md L1): a slow frame never makes the next run more

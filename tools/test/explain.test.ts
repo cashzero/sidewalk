@@ -7,6 +7,7 @@ import { newGame, greenfield, run } from './kit.ts';
 import type { Vehicle } from '../../src/sim/vehicle.ts';
 import { why, waiting, queueOf, lockRows, next, wpWhy, wpsOf, heldBy } from '../../src/ui/explain.ts';
 import { History } from '../../src/ui/history.ts';
+import { t as tr } from '../../src/i18n/index.ts';
 import { WPS } from '../../src/sim/building.ts';
 
 test('a truck queued for a lock: the card names the lock, its place in the queue and who holds it', () => {
@@ -53,7 +54,7 @@ test('work packages: what holds them back and how long curing has left; next ste
   }
   assert.ok(deps + cure >= 0);
   const moving = w.list.find((e) => e.kind === 'dumpTruck' && !(e as Vehicle).arrived && (e as Vehicle).route.length) as Vehicle | undefined;
-  if (moving) assert.ok(next(w, moving).some((l) => l.startsWith('Destination') || l === 'Heading to destination'), next(w, moving).join(' / '));
+  if (moving) assert.ok(next(w, moving).some((l) => l.startsWith(tr('目的地：{0}', '')) || l === tr('前往目的地')), next(w, moving).join(' / '));
 });
 
 test('recent activity: each change of task, state or wait is recorded once, latest first', () => {

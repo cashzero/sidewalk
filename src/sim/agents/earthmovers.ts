@@ -732,7 +732,11 @@ export class DumpTruck extends Vehicle {
         // bought: off site until there is somewhere at the pile to tip (a stand clear of its toe: the loader scoops
         // the toe away, the bulldozer pushes it up) and the face is free for it (one truck tipping, or the loader,
         // at a time); never tipped where the pile already stands
-        if (!w.earth.dumpStand(w)) { this.wait = 'stockFull'; return; }
+        // (not keeping a place in the face's queue meanwhile: the loader scooping the toe away is what makes it room.
+        // Queued at the head while it waited for room, it kept the loader off the face for good, each waiting for the
+        // other: the loader in its bay with nobody holding the face, for the rest of the day — haul.test.ts,
+        // backfill short of soil, 2026-12-10)
+        if (!w.earth.dumpStand(w)) { if (this.held.includes(STOCK_FACE) || w.locks.queuePos(STOCK_FACE, this.id) >= 0) freeStockFace(w, this); this.wait = 'stockFull'; return; }
         if (!takeStockFace(w, this)) { this.wait = 'queue'; return; }
         if (!this.toStockpile(w)) { this.wait = 'route'; return; }
         t.d.dumpTo = 'stockpile'; this.phase = 'toDump'; t.state = 'completing'; this.setState('hauling');
@@ -1158,6 +1162,9 @@ export class Loader extends Vehicle {
   bf: { x: number; z: number; dx: number; dz: number; bound: Rect } | null = null;
   /** The vehicle standing where it would work, while it waits for it to move (wait 'standTaken'); 0 otherwise. */
   waitFor = 0;
+  /** Where that is, [x, z]: the stand on the pit edge or at the face it waits to get to, the one waitFor is the
+   *  vehicle nearest (a machine parked there with nothing to do moves off: clearForLoader); [] otherwise. */
+  waitAt: number[] = [];
   /** Where its current trip ends and the way it faces there (to route round a vehicle that stops in the way), null
    *  between trips. */
   goal: { x: number; z: number; yaw?: number } | null = null;
@@ -1194,7 +1201,7 @@ export class Loader extends Vehicle {
       if (!this.arrived) this.drive(w, dt);
       this.setState('idle'); this.wait = '';
     }
-    if (this.wait !== 'standTaken') this.waitFor = 0;
+    if (this.wait !== 'standTaken') { this.waitFor = 0; this.waitAt = []; }
     this.j[2] = this.armL; this.j[3] = this.tilt; this.j[4] = this.fill;
   }
   /** Straight on (or back) to (x, z) from where it stands, the way it faces: into the face. */
@@ -1226,7 +1233,7 @@ export class Loader extends Vehicle {
             // loader would tip (the pump at its station on the pit edge): wait for it to move
             const free = w.earth.backfillPoint(w, t.d.b);
             if (!free) { w.tasks.complete(w, t); return false; }
-            return this.holdOff(w, dt, 'standTaken', this.nearestOther(w, free.x, free.z));
+            return this.holdOff(w, dt, 'standTaken', this.takenBy(w, free.x, free.z));
           }
         } else {
           const truck = w.logistics.loaderTruck(this);
@@ -1254,8 +1261,8 @@ export class Loader extends Vehicle {
           // a truck or the bulldozer in the way of every face it could scoop: wait for it to move
           const free = w.earth.scoopPoint(w);
           if (free) {
-            if (!backfill) { this.wait = 'standTaken'; this.waitFor = this.nearestOther(w, free.x, free.z); this.setState('waitStand'); return false; }
-            return this.holdOff(w, dt, 'standTaken', this.nearestOther(w, free.x, free.z));
+            if (!backfill) { this.wait = 'standTaken'; this.waitFor = this.takenBy(w, free.x, free.z); this.setState('waitStand'); return false; }
+            return this.holdOff(w, dt, 'standTaken', this.takenBy(w, free.x, free.z));
           }
           // nothing on the pile a bucket can pick up: a backfill keeps its task and waits for the soil being bought
           // in (src/sim/earthworks.ts), parked in its bay clear of the trucks tipping it, instead of dropping the
@@ -1265,7 +1272,9 @@ export class Loader extends Vehicle {
         }
         // the face is one machine's at a time: a truck tipping there has it first
         if (!takeStockFace(w, this)) {
-          const by = w.locks.get(STOCK_FACE, 1).holders[0] ?? 0;
+          // (the one at the face, or, with nobody at it, the one queued ahead of it)
+          const fl = w.locks.get(STOCK_FACE, 1), by = fl.holders[0] ?? fl.queue.find((id) => id !== this.id) ?? 0;
+          this.waitAt = [];
           if (!backfill) { this.wait = 'standTaken'; this.waitFor = by; this.setState('waitStand'); return false; }
           return this.holdOff(w, dt, 'standTaken', by, true);
         }
@@ -1273,7 +1282,7 @@ export class Loader extends Vehicle {
         // all of them: wait there for them to move)
         if (!this.toNextStand(w, avoidS)) {
           if (!this.inBay()) { this.wait = ''; this.phase = 'travel'; return true; }
-          this.wayWait = true;
+          this.wayWait = true; this.waitAt = [];
           return this.holdOff(w, dt, 'standTaken', this.inWay(w, this.tgt!.x, this.tgt!.z));
         }
         this.wait = '';
@@ -1348,7 +1357,8 @@ export class Loader extends Vehicle {
           }
         }
         const free = w.earth.backfillPoint(w, t.d.b);
-        this.wait = 'standTaken'; this.waitFor = free ? this.nearestOther(w, free.x, free.z) : 0; this.setState('waitStand');
+        this.wait = 'standTaken'; this.waitFor = free ? this.takenBy(w, free.x, free.z) : 0; this.setState('waitStand');
+        if (!free) this.waitAt = [];
         // wait in the bay (from the pit edge too, with the load: not standing about among the pump and its mixers)
         if (this.arrived && !this.inBay()) this.toBay(w);
         if (!this.arrived) this.drive(w, dt);
@@ -1571,6 +1581,12 @@ export class Loader extends Vehicle {
     const work = w.earth.workAreas(w).filter((r) => !inRect(r, this.x, this.z));
     return work.length ? w.nav.rectMask(work, veh.slice()) : veh;
   }
+  /** The stand at (x, z) taken: the vehicle nearest it (the one holding it), the stand kept as where it waits to get
+   *  to (waitAt). */
+  private takenBy(w: World, x: number, z: number): number {
+    this.waitAt = [x, z];
+    return this.nearestOther(w, x, z);
+  }
   /** The other vehicle nearest (x,z): the one holding a stand. */
   private nearestOther(w: World, x: number, z: number): number {
     let best = 0, bd = Infinity;
@@ -1769,19 +1785,55 @@ function standAside(w: World, self: Vehicle, by: Entity, cls: 1 | 2): { x: numbe
  *  `cls`) and get to, off the roads; null if there is none. Looked for round `rects`, further out if need be: a place
  *  just off the one it leaves may be in another — leaving that, it came back, and to and fro (an idle bulldozer
  *  between plot D being compacted and pit C's way in, 341 times in 36 h of the empty lot, 2026-12-05). */
-function outOf(w: World, self: Vehicle, rects: Rect[], cls: 1 | 2, also: Rect[] = []): { x: number; z: number } | null {
-  const m = self.halfL + 1.5, cands: { x: number; z: number }[] = [];
+function outOf(w: World, self: Vehicle, rects: Rect[], cls: 1 | 2, also: Rect[] = [], away?: { x: number; z: number }): { x: number; z: number } | null {
+  const m = self.halfL + 1.5;
+  let cands: { x: number; z: number }[] = [];
   for (const out of [m, m + 4, m + 8]) for (const r of rects) {
     const R = { x0: r.x0 - out, z0: r.z0 - out, x1: r.x1 + out, z1: r.z1 + out };
     for (let x = R.x0; x <= R.x1 + 1e-6; x += 2) cands.push({ x, z: R.z0 }, { x, z: R.z1 });
     for (let z = R.z0 + 2; z < R.z1; z += 2) cands.push({ x: R.x0, z }, { x: R.x1, z });
   }
   cands.sort((a, b) => Math.hypot(a.x - self.x, a.z - self.z) - Math.hypot(b.x - self.x, b.z - self.z));
+  // (with `away`, where the vehicle it makes room for comes from: the places on the far side of the first rect from
+  // it first, out of the way it comes in by)
+  if (away && rects.length) {
+    const r = rects[0], dc = Math.hypot((r.x0 + r.x1) / 2 - away.x, (r.z0 + r.z1) / 2 - away.z);
+    const far = (c: { x: number; z: number }) => Math.hypot(c.x - away.x, c.z - away.z) >= dc;
+    cands = [...cands.filter(far), ...cands.filter((c) => !far(c))];
+  }
   const g = self.halfL;
   return firstReachable(w, self, cands, cls, [
     ...rects.map((r) => ({ x0: r.x0 - m + 0.5, z0: r.z0 - m + 0.5, x1: r.x1 + m - 0.5, z1: r.z1 + m - 0.5 })),
     ...also.map((r) => ({ x0: r.x0 - g, z0: r.z0 - g, x1: r.x1 + g, z1: r.z1 + g })),
   ]);
+}
+/** Round the stand a loader waits to get to (Loader.waitAt), how far a machine parked with nothing to do is in its way
+ *  (m, either way along x and z): the stand, square to the pit edge or the face, and the room it turns into it in
+ *  (LOADER_R); and how far off one can be and still be (further off, the loader is held up by something else). */
+const LOADER_ROOM = 8, LOADER_ROOM_MAX = 20;
+/**
+ * A machine parked with nothing to do that a loader is waiting for (wait 'standTaken', waitFor: the vehicle nearest
+ * the stand it wants on the pit edge or at the face, Loader.waitAt): off out of the way, beyond a square round that
+ * stand (LOADER_ROOM; out past where it stands now if it has moved off once and the loader still waits for it), on
+ * ground it can drive (nav class `cls`) and get to, clear of the areas machines are at work in. True if it set off
+ * (`go`). Without it an idle roller 5 m from the one stand left on tower A's margin held the loader up, its bucket
+ * full, for 4 days: no way in to the stand, the loader never drove up to it to make it move (Vehicle.makeWay) —
+ * the empty lot, lifecycle.test.ts, 2026-12-10.
+ */
+function clearForLoader(w: World, self: Vehicle, cls: 1 | 2, go: (x: number, z: number) => void): boolean {
+  for (const e of w.list) {
+    if (!(e instanceof Loader) || e.removed || e.wait !== 'standTaken' || e.waitFor !== self.id || e.waitAt.length < 2) continue;
+    const [gx, gz] = e.waitAt, d = Math.max(Math.abs(self.x - gx), Math.abs(self.z - gz));
+    if (d > LOADER_ROOM_MAX) continue;
+    const R = Math.max(LOADER_ROOM, d + 1);
+    // (on the far side of the stand from the loader if it can: not into the way it comes in by)
+    const to = outOf(w, self, [{ x0: gx - R, z0: gz - R, x1: gx + R, z1: gz + R }], cls, w.earth.workAreas(w), e);
+    if (to) { go(to.x, to.z); w.stats.count('madeWay'); return true; }
+    // (nowhere to go just now: looked for again in a while, not every step)
+    self.stateT = 0;
+    return false;
+  }
+  return false;
 }
 function firstReachable(w: World, self: Vehicle, cands: { x: number; z: number }[], cls: 1 | 2, notIn: Rect[]) {
   let tries = 0;
@@ -1903,10 +1955,13 @@ export class Bulldozer extends Vehicle {
       // parked in somebody's way (on a bay or a way in, in an area another machine is at work or to work in): off to
       // open ground — not on the stockpile's, where its standby is (below)
       else if (!inStockWork(this.x, this.z) && parkClear(w, this, 2, (x, z) => this.offroad(w, x, z))) this.stateT = 0;
-      // parked where the loader wants to work (it is waiting for this dozer to move): out of its way
+      // parked where the loader wants to work (it is waiting for this dozer to move): out of its way — at the
+      // stockpile to the standby south of the pile; elsewhere (on the pit edge it tips from), or with neither standby
+      // to go to, off out of the way of the stand it waits for
       else if (this.stateT > 20 && w.list.some((e) => e instanceof Loader && e.wait === 'standTaken' && e.waitFor === this.id)) {
-        const to = DOZER_STANDBY.find((s) => Math.hypot(s.x - this.x, s.z - this.z) > 4 && w.nav.passable(s.x, s.z, 2));
+        const to = inStockWork(this.x, this.z) ? DOZER_STANDBY.find((s) => Math.hypot(s.x - this.x, s.z - this.z) > 4 && w.nav.passable(s.x, s.z, 2)) : undefined;
         if (to) { this.offroad(w, to.x, to.z); this.stateT = 0; }
+        else if (clearForLoader(w, this, 2, (x, z) => this.offroad(w, x, z))) this.stateT = 0;
       }
       this.setState('idle'); this.wait = '';
     }
@@ -2223,6 +2278,8 @@ export class Roller extends Vehicle {
       this.vib = 0;
       if (!this.arrived) this.drive(w, dt);
       else if (parkClear(w, this, 1, (x, z) => this.offroad(w, x, z))) this.stateT = 0;
+      // parked where the loader wants to tip or scoop (it is waiting for this roller to move): out of its way
+      else if (this.stateT > 20 && clearForLoader(w, this, 1, (x, z) => this.offroad(w, x, z))) this.stateT = 0;
       this.setState('idle'); this.wait = '';
     }
     this.j[2] = this.vib;

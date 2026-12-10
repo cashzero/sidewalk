@@ -2,12 +2,12 @@
 //   node --experimental-strip-types --no-warnings --test tools/test/haul.test.ts
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newGame, greenfield, cmd, run, fmt, completeWP } from './kit.ts';
+import { newGame, greenfield, cmd, run, fmt, completeWP, STEPS_PER_HOUR } from './kit.ts';
 import { ZONES, EDGE_PORTS, PROPS, zoneById } from '../../src/sim/layout.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
 import { PumpTruck } from '../../src/sim/agents/trucks.ts';
 import { DumpTruck } from '../../src/sim/agents/earthmovers.ts';
-import { PILE_H } from '../../src/sim/earthworks.ts';
+import { PILE_H, STOCK_FACE } from '../../src/sim/earthworks.ts';
 import type { World } from '../../src/sim/world.ts';
 import type { Vehicle } from '../../src/sim/vehicle.ts';
 
@@ -162,7 +162,13 @@ test('backfill short of soil: trucks bring soil in, tip it on the stockpile as i
   // (each load tipped from the stand lined up: nose to the gate road, its tail to the toe — the load runs out where its
   // tail points; 2026-12-05 one backed straight round a quarter turn tipped 36° askew, onto the pile)
   const askew: string[] = [], phase = new Map<number, string>();
+  // (the face, one machine's at a time: never left with nobody at it while one queues for it — 2026-12-10 a truck
+  // queued at its head while it waited off site for room on the pile, the loader that would make it room behind it)
+  let idleFace = 0, idleFaceMost = 0;
   const watch = (ww: World) => {
+    const fl = ww.locks.m[STOCK_FACE];
+    idleFace = fl && !fl.holders.length && fl.queue.length ? idleFace + 20 : 0;  // (looked at every 20 steps)
+    idleFaceMost = Math.max(idleFaceMost, idleFace);
     for (const e of ww.list) if (e instanceof DumpTruck && !e.removed) {
       if (e.phase === 'tip' && phase.get(e.id) !== 'tip' && Math.abs(Math.atan2(Math.sin(e.yaw - Math.PI), Math.cos(e.yaw - Math.PI))) > 5 / 57.3) askew.push(`${e.name} ${(e.yaw * 57.3).toFixed(0)}° at (${e.x.toFixed(1)}, ${e.z.toFixed(1)})`);
       phase.set(e.id, e.phase);
@@ -181,6 +187,7 @@ test('backfill short of soil: trucks bring soil in, tip it on the stockpile as i
   assert.ok(most <= w.earth.stockCap + 1, `stockpile at most ${most.toFixed(0)} m³ (holds ${w.earth.stockCap})`);
   assert.ok(tallest <= PILE_H + 0.3, `stockpile at most ${tallest.toFixed(2)} m high at ${tallAt} (its shape: ${PILE_H.toFixed(2)} m)`);
   assert.deepEqual(askew, [], 'a truck tipped onto the stockpile not lined up with its stand');
+  assert.ok(idleFaceMost < STEPS_PER_HOUR / 60, `the stockpile face left with nobody at it while one queued for it for ${(idleFaceMost / STEPS_PER_HOUR * 60).toFixed(0)} game min`);
   const d1 = w.earth.backfillDeficit(w, 'C'), s1 = w.earth.stockVolume(w);
   assert.ok(w.stats.n('loadsIn') >= 2, `loads bought in: ${w.stats.n('loadsIn')}`);
   assert.ok((w.inv.spent.soil ?? 0) > 0, 'bought-in soil is paid for');
