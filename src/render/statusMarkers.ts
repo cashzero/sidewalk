@@ -18,7 +18,7 @@ export const MARK_KIND = {
 export type MarkKind = keyof typeof MARK_KIND;
 
 const KIND_OF: Record<string, MarkKind> = {
-  traffic: 'traffic', queue: 'traffic', route: 'traffic', gate: 'traffic',
+  traffic: 'traffic', queue: 'traffic', route: 'traffic', plan: 'traffic', gate: 'traffic',
   noMaterial: 'material', yardEmpty: 'material', yardFull: 'material', formwork: 'material', landing: 'material', craneParts: 'material', noSoil: 'material',
   craneBusy: 'crane', noRigger: 'crane', craneOp: 'crane', craneLow: 'crane', craneDown: 'crane', overload: 'crane',
   hoist: 'hoist',

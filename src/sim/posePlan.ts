@@ -10,9 +10,11 @@
  */
 import type { World } from './world.ts';
 import { V_FREE, V_REV, keepRight, vehicleMask, type Chunk, type Vehicle } from './vehicle.ts';
-import { maneuver, maneuverLegs, searchManeuver, type Maneuver } from './maneuver.ts';
+import { maneuver, maneuverLegs, searchManeuver, ROAD, type Maneuver } from './maneuver.ts';
 import type { Pose } from './reedsShepp.ts';
 import { angleDiff, clamp, type Rect } from '../core/math.ts';
+import { NAV, NW, NH, type RoadNet } from './nav.ts';
+import { MAP, TILE } from './config.ts';
 
 /** How much of its front a pose check looks at: all of it; 'edge' — up to its front axle on ground it can drive itself
  *  (its front wheels go up to the toe of a face or a pit edge); 'out' — not its front half, nor the nav's vehicle
@@ -25,7 +27,7 @@ export interface PoseRig {
   r: number;
   /** Whether it may stand at a pose: clear of the cells in `mask`, on a road only with `road`, its front checked as
    *  `nose` says; `goal`: near where it is going, so also clear of what it works at there (the truck a loader tips
-   *  into). */
+   *  into). A pose turned down for a road (and nothing before it) counts in ROAD.rejects (search: the second pass). */
   fits: (mask: Uint8Array, road: boolean, nose: Nose, goal: boolean) => (p: Pose) => boolean;
   /** The other vehicles, as Nav.bodyMask cells to keep clear of. */
   veh: Uint8Array;
@@ -83,7 +85,9 @@ export function bodyFits(w: World, v: { halfL: number; halfW: number; rearExtent
   const across = [0, -(v.halfW - 0.1), v.halfW - 0.1];
   // (every point checked lies within this of the centre)
   const reach = Math.hypot(Math.max(rear, front), v.halfW - 0.1);
-  const nav = w.nav, na = along.length;
+  // (Nav.passableRaw, Nav.masked and World.isRoadAt written out on one cell index: every point of every pose a search
+  // checks. A cell no road tile comes near is off the roads; for one that one does, World.isRoadAt is asked)
+  const raw = w.nav.rawCells(cls), near = roadNearCells(w.roads), na = along.length;
   return (mask: Uint8Array, road: boolean) => (p: Pose) => {
     const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
     const ex = extra && !(extraFar && extraFar(p.x, p.z, reach)) ? extra : undefined;
@@ -92,13 +96,34 @@ export function bodyFits(w: World, v: { halfL: number; halfW: number; rearExtent
       for (let b = 0; b < 3; b++) {
         const q = across[b];
         const x = p.x + fx * s + fz * q, z = p.z + fz * s - fx * q;
-        if (!(nav.passableRaw(x, z, cls) || (also && also(x, z))) || (!road && w.isRoadAt(x, z))) return false;
-        if (q === 0 && nav.masked(mask, x, z)) return false;
+        const cx = Math.floor(x - NAV.x0), cz = Math.floor(z - NAV.z0), inside = cx >= 0 && cz >= 0 && cx < NW && cz < NH, i = cz * NW + cx;
+        if (!((inside && raw[i] === 1) || (also && also(x, z)))) return false;
+        if (!road && (!inside || near[i] === 1) && w.isRoadAt(x, z)) { ROAD.rejects++; return false; }
+        if (q === 0 && inside && mask[i] === 1) return false;
         if (ex && !ex(x, z)) return false;
       }
     }
     return true;
   };
+}
+/** Per nav cell, 1 where a road tile comes within a centimetre of it (World.isRoadAt may be true somewhere in it): for
+ *  each version of the roads (RoadNet.version), worked out once. */
+const roadNear = new WeakMap<RoadNet, { v: number; m: Uint8Array }>();
+function roadNearCells(roads: RoadNet): Uint8Array {
+  const c = roadNear.get(roads);
+  if (c && c.v === roads.version) return c.m;
+  const m = new Uint8Array(NW * NH), E = 0.01;
+  for (let cz = 0; cz < NH; cz++) {
+    const j0 = Math.floor((NAV.z0 + cz - E - MAP.z0) / TILE), j1 = Math.floor((NAV.z0 + cz + 1 + E - MAP.z0) / TILE);
+    for (let cx = 0; cx < NW; cx++) {
+      const i0 = Math.floor((NAV.x0 + cx - E - MAP.x0) / TILE), i1 = Math.floor((NAV.x0 + cx + 1 + E - MAP.x0) / TILE);
+      let hit = 0;
+      for (let j = j0; j <= j1 && !hit; j++) for (let i = i0; i <= i1; i++) if (roads.at(i, j) !== 0) { hit = 1; break; }
+      m[cz * NW + cx] = hit;
+    }
+  }
+  roadNear.set(roads, { v: roads.version, m });
+  return m;
 }
 /** How wheeled vehicle `v` turns in at the gate off the street or out onto it (Vehicle.addRoad): at its turning
  *  radius, forwards, its body on the street's carriageway or the driveway (`street`, layout.ts onStreet) or ground in
@@ -263,7 +288,12 @@ function search(w: World, from: Pose, alts: Pose[], masks: Uint8Array[], rig: Po
   void w;
   const g = alts[0], M = 12;
   const bounds = { x0: Math.min(from.x, g.x) - M, z0: Math.min(from.z, g.z) - M, x1: Math.max(from.x, g.x) + M, z1: Math.max(from.z, g.z) + M };
+  let r0 = 0;
   for (const [m, road] of [[masks[0], false], [masks[masks.length - 1], true]] as [Uint8Array, boolean][]) {
+    // (the second pass, roads allowed, with the same mask: the same search over again, and no more found, if the first
+    // turned no pose down for a road)
+    if (road && m === masks[0] && ROAD.rejects === r0) return null;
+    r0 = ROAD.rejects;
     const man = searchManeuver(from, g, rig.r, rig.fits(m, road, nose, goal), {
       bounds, lastRev: o.lastRev, firstRev: back ? true : o.firstRev, skip: back ? rig.backOut : 0.6,
       okNear: back ? rig.fits(m, road, 'out', false) : undefined, maxCusps: o.maxCusps ?? 4, maxExpand: rig.expand,

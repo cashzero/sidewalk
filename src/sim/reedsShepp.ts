@@ -153,19 +153,45 @@ function step(X: number, Y: number, th: number, k: K, v: number): [number, numbe
  * does not end on `b` (to a centimetre and a fraction of a degree) is left out.
  */
 export function rsPaths(a: Pose, b: Pose, r: number): RSPath[] {
-  // world (x, z, yaw) -> standard frame (X = z, Y = x, th = yaw): the heading (sin yaw, cos yaw) is (cos th, sin th)
-  const dX = b.z - a.z, dY = b.x - a.x, c = Math.cos(a.yaw), s = Math.sin(a.yaw);
-  const x = (c * dX + s * dY) / r, y = (-s * dX + c * dY) / r, phi = mod2pi(b.yaw - a.yaw);
-  const out: RSPath[] = [];
-  for (const p of candidates(x, y, phi)) {
-    let X = 0, Y = 0, th = 0;
-    for (const sg of p.segs) [X, Y, th] = step(X, Y, th, sg.k as K, sg.t);
-    if (Math.hypot(X - x, Y - y) * r > 0.01 || Math.abs(mod2pi(th - phi)) > 0.002) continue;
-    out.push({ segs: p.segs, len: p.len * r });
-  }
+  const fr = rsFrame(a, b, r), out: RSPath[] = [];
+  for (const p of candidates(fr.x, fr.y, fr.phi)) if (rsEnds(p, fr)) out.push({ segs: p.segs, len: p.len * r });
   // shortest first; ties by fewer pieces (a stable sort keeps the family order otherwise)
   out.sort((p, q) => p.len - q.len || p.segs.length - q.segs.length);
   return out;
+}
+
+/** Pose `b` seen from `a` in the standard frame at unit turning radius (`r`: the radius, m). */
+export interface RSFrame { x: number; y: number; phi: number; r: number }
+export function rsFrame(a: Pose, b: Pose, r: number): RSFrame {
+  // world (x, z, yaw) -> standard frame (X = z, Y = x, th = yaw): the heading (sin yaw, cos yaw) is (cos th, sin th)
+  const dX = b.z - a.z, dY = b.x - a.x, c = Math.cos(a.yaw), s = Math.sin(a.yaw);
+  return { x: (c * dX + s * dY) / r, y: (-s * dX + c * dY) / r, phi: mod2pi(b.yaw - a.yaw), r };
+}
+/** Every candidate of rsPaths, at unit radius, before those not ending on the goal are left out (rsEnds). */
+export function rsCandidates(fr: RSFrame): RSPath[] { return candidates(fr.x, fr.y, fr.phi); }
+/** Whether candidate `p` (unit radius) ends on the goal of frame `fr`: to a centimetre and a fraction of a degree. */
+export function rsEnds(p: RSPath, fr: RSFrame): boolean {
+  let X = 0, Y = 0, th = 0;
+  for (const sg of p.segs) [X, Y, th] = step(X, Y, th, sg.k as K, sg.t);
+  return !(Math.hypot(X - fr.x, Y - fr.y) * fr.r > 0.01 || Math.abs(mod2pi(th - fr.phi)) > 0.002);
+}
+
+/**
+ * The length of the shortest Reeds–Shepp path from `a` to `b` (the first of rsPaths), or -1 if there is none: the
+ * candidates are checked shortest first, and only until one ends on `b` (a search's heuristic, every pose it reaches).
+ */
+export function rsShortest(a: Pose, b: Pose, r: number): number {
+  const dX = b.z - a.z, dY = b.x - a.x, c = Math.cos(a.yaw), s = Math.sin(a.yaw);
+  const x = (c * dX + s * dY) / r, y = (-s * dX + c * dY) / r, phi = mod2pi(b.yaw - a.yaw);
+  const cands = candidates(x, y, phi);
+  cands.sort((p, q) => p.len - q.len);
+  for (const p of cands) {
+    let X = 0, Y = 0, th = 0;
+    for (const sg of p.segs) [X, Y, th] = step(X, Y, th, sg.k as K, sg.t);
+    if (Math.hypot(X - x, Y - y) * r > 0.01 || Math.abs(mod2pi(th - phi)) > 0.002) continue;
+    return p.len * r;
+  }
+  return -1;
 }
 
 /** Number of changes of direction (cusps) along a path. */
@@ -176,8 +202,11 @@ export function rsCusps(p: RSPath): number {
 }
 
 /** Poses along path `p` from `a` (turning radius `r`), about `stepM` metres apart, the first `a` itself and the last
- *  the path's end; each with the direction it is driven in towards it. */
-export function rsSample(a: Pose, p: RSPath, r: number, stepM: number): RSPose[] {
+ *  the path's end; each with the direction it is driven in towards it. `check`: each asked of as it is sampled (its
+ *  index), null at the first it turns down. */
+export function rsSample(a: Pose, p: RSPath, r: number, stepM: number): RSPose[];
+export function rsSample(a: Pose, p: RSPath, r: number, stepM: number, check: (q: RSPose, i: number) => boolean): RSPose[] | null;
+export function rsSample(a: Pose, p: RSPath, r: number, stepM: number, check?: (q: RSPose, i: number) => boolean): RSPose[] | null {
   const c = Math.cos(a.yaw), s = Math.sin(a.yaw);
   const toWorld = (X: number, Y: number, th: number, rev: boolean): RSPose => {
     // local (unit radius) -> standard frame at a -> world
@@ -185,12 +214,15 @@ export function rsSample(a: Pose, p: RSPath, r: number, stepM: number): RSPose[]
     return { x: a.x + gy, z: a.z + gx, yaw: mod2pi(a.yaw + th), rev };
   };
   const out: RSPose[] = [toWorld(0, 0, 0, p.segs.length ? p.segs[0].t < 0 : false)];
+  if (check && !check(out[0], 0)) return null;
   let X = 0, Y = 0, th = 0;
   for (const sg of p.segs) {
     const n = Math.max(1, Math.ceil((Math.abs(sg.t) * r) / stepM)), rev = sg.t < 0;
     for (let i = 1; i <= n; i++) {
       const [x1, y1, t1] = step(X, Y, th, sg.k as K, (sg.t * i) / n);
-      out.push(toWorld(x1, y1, t1, rev));
+      const q = toWorld(x1, y1, t1, rev);
+      if (check && !check(q, out.length)) return null;
+      out.push(q);
     }
     [X, Y, th] = step(X, Y, th, sg.k as K, sg.t);
   }

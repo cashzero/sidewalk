@@ -2,7 +2,7 @@
 // Rendering reads from it; nothing here depends on rendering.
 import { Rng } from '../core/rng.ts';
 import {
-  SIM_DT, TS, START_MIN, WORK_START_MIN, WORK_END_MIN, LUNCH_START_MIN, LUNCH_END_MIN, WAGE_PER_DAY, NIGHT_WAGE_FACTOR, MIN_RENT_MIN, MACHINE_RENT,
+  SIM_DT, PLAN_BUDGET, TS, START_MIN, WORK_START_MIN, WORK_END_MIN, LUNCH_START_MIN, LUNCH_END_MIN, WAGE_PER_DAY, NIGHT_WAGE_FACTOR, MIN_RENT_MIN, MACHINE_RENT,
   type Material, MATERIALS, LOT, MAP, TILE, MACHINE_DEPLOY_FEE, MACHINE_LABEL, RECRUIT_FEE, TRADE_LABEL, MATERIAL_LABEL, type Trade,
 } from './config.ts';
 import { BUILDINGS, PAD_SIZE, RETIRED_EAST_GATE, initialPads, padRect } from './layout.ts';
@@ -86,6 +86,9 @@ export class World {
   rng: Rng;
   t = 0;
   tick = 0;
+  /** Manoeuvre search pose checks still to be had this step by plans worked out over several steps (Vehicle.planPaced;
+   *  reset every step, so never saved). */
+  planLeft = 0;
   terrain = new Terrain();
   nav: GroundNav;
   roads = new RoadNet();
@@ -196,6 +199,7 @@ export class World {
   // ------------------------------------------------------------------ stepping
   step(dt = SIM_DT) {
     this.t += dt; this.tick++;
+    this.planLeft = PLAN_BUDGET;
     const tm = START_MIN + this.t / TS;
     this.clock.day = Math.floor(tm / (24 * 60)) + this.startDay;
     this.clock.minOfDay = tm % (24 * 60);

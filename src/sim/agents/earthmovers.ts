@@ -3,7 +3,7 @@ import type { Task } from '../tasks.ts';
 import { Vehicle, V_FREE, keepRight, onRoad, rerouteOffroad, vehicleMask, type Chunk } from '../vehicle.ts';
 import type { Entity } from '../entity.ts';
 import { planPose, bodyFits, bodyRig, type PoseRig, type PosePlan } from '../posePlan.ts';
-import { maneuver } from '../maneuver.ts';
+import { maneuver, ROAD } from '../maneuver.ts';
 import type { Pose } from '../reedsShepp.ts';
 import { angleDiff, approach, approachAngle, clamp, type Rect } from '../../core/math.ts';
 import { BUCKET_VOL, TRUCK_SOIL_CAP, LOADER_BUCKET, LOT, SOIL_FEE } from '../config.ts';
@@ -867,7 +867,11 @@ export class DumpTruck extends Vehicle {
           const busy = !bay && pit!.loading[t.d.exc] && pit!.loading[t.d.exc] !== this.id;
           const exc = w.ent(t.d.exc);
           const tgt = busy && exc ? pit!.waitPoint(w, exc.x, exc.z) : spot ? spotTarget(spot) : undefined;
-          ok = this.plan(w, { zone: pit!.zone, target: tgt, wait: bay ? ['slot:' + t.d.exc] : undefined });
+          // (worked out over several steps if it is a hard one — backing down a pit's ramp —, Vehicle.planPaced: it
+          // waits where it stands meanwhile)
+          const planned = this.planPaced(w, { zone: pit!.zone, target: tgt, wait: bay ? ['slot:' + t.d.exc] : undefined });
+          if (planned === null) return;
+          ok = planned;
           this.spotKey = busy ? 'wait' : spot ? spotKeyOf(spot) : '';
         } else {
           const spot = w.logistics.loaderTruckSpot();
@@ -1601,7 +1605,8 @@ export class Loader extends Vehicle {
       for (const s of along) {
         const x = p.x + fx * s, z = p.z + fz * s;
         const ground = nose === 'out' || (nose === 'edge' && s > 0) ? w.nav.passableRaw(x, z, 1) : w.nav.passable(x, z, 1);
-        if (!ground || w.nav.masked(avoid, x, z) || (!road && w.isRoadAt(x, z))) return false;
+        if (!ground || w.nav.masked(avoid, x, z)) return false;
+        if (!road && w.isRoadAt(x, z)) { ROAD.rejects++; return false; }
         if (nearStock(x, z) && w.terrain.heightAt(x, z) >= DRIVE_ON) return false;
         // (the body up to its front wheels; the bucket arms and bucket reach over the bed)
         if (truck && s <= TRUCK_NOSE) {

@@ -157,6 +157,9 @@ export class GroundNav {
     if (cx < 0 || cz < 0 || cx >= NW || cz >= NH) return false;
     return this.raw[cls][cz * NW + cx] === 1;
   }
+  /** The cells `passableRaw` reads (1: fit to drive on), for a class: read only, for a manoeuvre's body checks
+   *  (posePlan.ts bodyFits). */
+  rawCells(cls: NavClass): Uint8Array { return this.raw[cls]; }
   /** Like `passableRaw`, but for the storage pads: the ground under (x, z) is fit to drive on, if not for a pad's
    *  cells round it (the nav's metre cells take in up to a metre more than the pad and its margin). A machine
    *  working at the pads checks it against their own footprints instead (Forklift.poseRig). */

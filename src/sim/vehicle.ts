@@ -7,8 +7,12 @@ import { ZONES, zoneById, EDGE_PORTS, GATE_TILES, ROUND_THE_BLOCK, tileCx, tileC
 import { DX, DZ, dirOf } from './nav.ts';
 import type { Pose } from './reedsShepp.ts';
 import { planPose, bodyRig, streetRig, type PoseRig } from './posePlan.ts';
+import { paced, runPaced, type PlanMemo } from './maneuver.ts';
 
 export interface LockEv { s: number; acq?: string; cap?: number; rel?: string; hold?: number; done?: boolean; clr?: number[] }
+/** A plan worked out over several steps (Vehicle.planPaced) is let go if not asked for again within this many ticks;
+ *  one not worked out within PACE_MAX ticks of the vehicle starting to wait is worked out at once. */
+const PACE_GAP = 40, PACE_MAX = 200;
 /** A leg of a route driven one way. `yaw` (with a heading for each point) marks a planned manoeuvre
  *  (src/sim/maneuver.ts): it is driven along exactly, `s` its progress (m) and `off` how far the vehicle stood off
  *  its start when it began it ([dx, dz, dyaw], faded out over the first metres). `goal`: the pose the manoeuvre ends
@@ -1107,6 +1111,39 @@ export class Vehicle extends Entity {
   }
 
   // ------------------------------------------------------------ planning
+  /** A plan being worked out over several steps (planPaced), if any: saved with the vehicle. */
+  planMemo: PlanMemo | null = null;
+  /** The point of a pit's way in it last turned round above to back all the way down from (Vehicle.plan, a `down`
+   *  target): tried first the next time. */
+  downAt: { zone: string; k: number } | null = null;
+  /**
+   * `plan`, worked out over as many steps as it takes (docs/PERFORMANCE.md P6): each step it searches for manoeuvres
+   * only as far as the world's share for the step allows (World.planLeft, in poses checked: the same every run), and
+   * carries on from there the next — the vehicle meanwhile waits where it stands (wait 'plan'). True or false as
+   * `plan` returns, once worked out; null while it is still being worked out (call it again next step, as asked now).
+   * A plan still not worked out PACE_MAX ticks on is worked out at once (its searches changing as the world does).
+   */
+  planPaced(w: World, dest: Dest, via: readonly (readonly [number, number, number])[] = []): boolean | null {
+    const key = JSON.stringify([dest, via]);
+    let m = this.planMemo;
+    // (one let go — not asked for for a while — begun again; one for something else begun again, still counted from
+    // when the vehicle began to wait)
+    if (m && m.last < w.tick - PACE_GAP) m = null;
+    if (!m) m = { key, since: w.tick, last: w.tick, done: [], cur: null };
+    else if (m.key !== key) m = { key, since: m.since, last: w.tick, done: [], cur: null };
+    m.last = w.tick;
+    this.planMemo = m;
+    const all = w.tick - m.since >= PACE_MAX;
+    if (!all && w.planLeft <= 0) { this.wait = 'plan'; return null; }
+    // (what a step left off counts nothing: the plan counts its misses and the like once, on the step it is done)
+    const counters = { ...w.stats.counters };
+    const r = runPaced(m, all ? Number.MAX_SAFE_INTEGER : w.planLeft, () => this.plan(w, dest, via));
+    if (!r) { w.stats.counters = counters; w.planLeft = 0; this.wait = 'plan'; return null; }
+    w.planLeft = all ? w.planLeft : w.planLeft - r.spent;
+    this.planMemo = null;
+    if (this.wait === 'plan') this.wait = '';
+    return r.v;
+  }
   /** Start position on the road network from the current zone (or road state); by way of the `via` road tiles (each
    *  entered on its heading, see roadVia) if given. */
   plan(w: World, dest: Dest, via: readonly (readonly [number, number, number])[] = []): boolean {
@@ -1301,14 +1338,21 @@ export class Vehicle extends Entity {
         // it it gets onto backing, facing back up the way in (on and round up there, then back onto it), and from
         // there backing all the way onto the target
         const h = bestE.pts[k0], hq = bestE.pts[k0 - 1], hold = { x: h.x, z: h.z, yaw: Math.atan2(h.x - hq.x, h.z - hq.z) };
-        for (let k = k0 + 1; k < bestE.pts.length && !found; k++) {
+        // (the point it turned round above this pit at the last time tried first: those short of it would not do then,
+        // and backing down from them is a long search that comes to nothing — docs/PERFORMANCE.md P5. Then the rest, in
+        // order, as before)
+        const ks: number[] = [];
+        const was = this.downAt && this.downAt.zone === z.id ? this.downAt.k : -1;
+        if (was > k0 && was < bestE.pts.length && (!av || clearTo(was))) ks.push(was);
+        for (let k = k0 + 1; k < bestE.pts.length; k++) { if (av && !clearTo(k)) break; if (k !== was) ks.push(k); }
+        for (const k of ks) {
+          if (found) break;
           const p = bestE.pts[k], q = bestE.pts[k - 1];
           if (p.x === q.x && p.z === q.z) continue;
-          if (av && !clearTo(k)) break;
           const top = { x: p.x, z: p.z, yaw: Math.atan2(q.x - p.x, q.z - p.z) };
           const round = this.poseLeg(w, hold, top, { lastRev: true, ahead: true });
           const back = round && this.poseLeg(w, top, { x: tg.x, z: tg.z, yaw: tg.yaw }, { rev: true, ahead: true });
-          if (round && back) { poseLegs = [...round, ...back]; last = k0; found = true; w.stats.count('backedDown'); }
+          if (round && back) { poseLegs = [...round, ...back]; last = k0; found = true; this.downAt = { zone: z.id, k }; w.stats.count('backedDown'); }
         }
       }
       if (!found && tg.down && k0 > 0 && bestE.pts.length > k0 + 2 && this.posesIn(w, z.id)) {
@@ -1479,9 +1523,12 @@ export class Vehicle extends Entity {
    *  at its turning radius (poseR). Null where it has none, or plans none (it then drives the plain way, Nav.find's). */
   protected poseLeg(w: World, from: Pose, to: Pose, o: PoseLegOpts = {}): Chunk[] | null {
     if (!this.poseR()) return null;
-    // (a manoeuvre planned ahead looks past the vehicles about: Chunk.ahead)
-    const rig = o.bays ? offBays(this.poseRig(w, !!o.ahead), this, o.bays) : this.poseRig(w, !!o.ahead);
-    const pl = planPose(w, from, [to], rig, { ...(o.fwd ? { lastRev: false, firstRev: false, maxCusps: 0 } : o.rev ? { lastRev: true, firstRev: true, maxCusps: 0 } : { lastRev: o.lastRev }), direct: o.direct, quick: o.quick });
+    // (a manoeuvre planned ahead looks past the vehicles about: Chunk.ahead. In a plan worked out over several steps,
+    // planPaced: as worked out on an earlier step of it, if it was)
+    const pl = paced('pose', JSON.stringify([from, to, o]), () => {
+      const rig = o.bays ? offBays(this.poseRig(w, !!o.ahead), this, o.bays) : this.poseRig(w, !!o.ahead);
+      return planPose(w, from, [to], rig, { ...(o.fwd ? { lastRev: false, firstRev: false, maxCusps: 0 } : o.rev ? { lastRev: true, firstRev: true, maxCusps: 0 } : { lastRev: o.lastRev }), direct: o.direct, quick: o.quick });
+    });
     if (!pl || !pl.exact) {
       // (a cheap first try failing is no miss: Vehicle.plan tries on)
       if (!o.quick) w.stats.count(this.kind === 'dumpTruck' ? 'truckPoseMiss' : 'poseMiss');

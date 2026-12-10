@@ -3,6 +3,7 @@ import type { World } from '../world.ts';
 import type { Task } from '../tasks.ts';
 import { Vehicle } from '../vehicle.ts';
 import { bodyFits, bodyRig, type PoseRig } from '../posePlan.ts';
+import { NAV, NW, NH } from '../nav.ts';
 import { padRect } from '../layout.ts';
 import { angleDiff, approach, clamp, inRect } from '../../core/math.ts';
 import type { Material } from '../config.ts';
@@ -423,7 +424,7 @@ export class Mixer extends Vehicle {
     this.drum += this.drumV * dt;
     switch (this.phase) {
       case 'toSite': {
-        if (!job) { this.offsite = false; this.active = true; this.phase = 'leave'; this.plan(w, { port: 'NE' }); break; }
+        if (!job) { this.offsite = false; this.active = true; this.phase = 'leave'; this.planPaced(w, { port: 'NE' }); break; }
         // its bay's holding bay booked before it drives in (docs/TRAFFIC.md P2): while the one before it still stands
         // there, it waits off site, out of sight, and never queues on a road
         const hb = zoneById.get(job.mixStation)?.holdLock;
@@ -451,10 +452,12 @@ export class Mixer extends Vehicle {
       case 'wash':
         this.chute = Math.max(0, this.chute - dt / 3);
         this.setState('washout');
-        if (this.chute <= 0 && this.stateT >= 8.1) { this.dock = null; this.phase = 'leave'; this.plan(w, { port: 'NE' }); }
+        if (this.chute <= 0 && this.stateT >= 8.1) { this.dock = null; this.phase = 'leave'; this.planPaced(w, { port: 'NE' }); }
         break;
       case 'leave':
         this.setState('leaving'); this.wait = '';
+        // (its way out still being worked out, Vehicle.planPaced: it waits where it stands)
+        if (this.planMemo && this.planPaced(w, { port: 'NE' }) === null) break;
         if (this.drive(w, dt) && this.offsite) { this.removed = true; }
         break;
     }
@@ -503,7 +506,12 @@ export class Flatbed extends Vehicle {
     const dest = this.bay;
     switch (this.phase) {
       case 'toSite':
-        if (this.route.length === 0 && this.arrived && this.zoneId !== dest) { if (!this.plan(w, { zone: dest })) { this.wait = 'route'; break; } }
+        if (this.route.length === 0 && this.arrived && this.zoneId !== dest) {
+          // (worked out over several steps if it is a hard one, Vehicle.planPaced: it waits where it stands)
+          const ok = this.planPaced(w, { zone: dest });
+          if (ok === null) break;
+          if (!ok) { this.wait = 'route'; break; }
+        }
         this.setState('enRoute');
         if (this.drive(w, dt) && this.zoneId === dest) {
           this.phase = 'unloading'; this.stateT = 0;
@@ -531,6 +539,7 @@ export class Flatbed extends Vehicle {
       }
       case 'leave':
         this.setState('leaving'); this.wait = '';
+        if (this.planMemo && this.planPaced(w, { port: 'WN' }) === null) break;
         if (this.drive(w, dt) && this.offsite) this.removed = true;
         break;
     }
@@ -539,7 +548,7 @@ export class Flatbed extends Vehicle {
   depart(w: World) {
     this.dock = null; this.phase = 'leave'; this.resv = [];
     const o = w.inv.orders.find((q) => q.id === this.order); if (o) o.state = 'done';
-    this.plan(w, { port: 'WN' });
+    this.planPaced(w, { port: 'WN' });
   }
 }
 
@@ -568,7 +577,24 @@ export class Forklift extends Vehicle {
     // labourers wait — it plans round them rather than through them, they stepping aside only off its heading)
     const people = w.workers().filter((p) => p.onSite && p.mode === 'g' && p.speed < 0.05 && p.y < 1).map((p) => [p.x, p.z]);
     const clear = (x: number, z: number) => !people.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 0.75 * 0.75);
-    const f = bodyFits(w, this, ahead ? undefined : clear, (x, z) => w.nav.passableBare(x, z, 1) && !pads.some((r) => inRect(r, x, z)));
+    // (a pose whose centre is further than its reach and the margin from everyone: clear of them all over)
+    const far = (x: number, z: number, reach: number) => { const d = reach + 0.75 + 1e-6; return people.every(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 > d * d); };
+    // (the ground beside the pads by nav cell, worked out once a cell; the pads asked of only in cells one comes
+    // into)
+    const bare = new Int8Array(NW * NH).fill(-1), padCell = new Uint8Array(NW * NH);
+    for (const r of pads) {
+      const i0 = Math.max(0, Math.floor(r.x0 - NAV.x0 - 0.01)), i1 = Math.min(NW - 1, Math.floor(r.x1 - NAV.x0 + 0.01));
+      const j0 = Math.max(0, Math.floor(r.z0 - NAV.z0 - 0.01)), j1 = Math.min(NH - 1, Math.floor(r.z1 - NAV.z0 + 0.01));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) padCell[j * NW + i] = 1;
+    }
+    const also = (x: number, z: number) => {
+      const cx = Math.floor(x - NAV.x0), cz = Math.floor(z - NAV.z0);
+      if (cx < 0 || cz < 0 || cx >= NW || cz >= NH) return false;
+      const i = cz * NW + cx;
+      if (bare[i] < 0) bare[i] = w.nav.passableBare(x, z, 1) ? 1 : 0;
+      return bare[i] === 1 && !(padCell[i] && pads.some((r) => inRect(r, x, z)));
+    };
+    const f = bodyFits(w, this, ahead ? undefined : clear, also, ahead ? undefined : far);
     return { ...bodyRig(w, this, ahead, undefined, this.ignoreId), fits: (m, road) => f(m, road) };
   }
   /**
@@ -670,7 +696,10 @@ export class Forklift extends Vehicle {
         let e = 0;
         while (e < 3 && !ok({ ...this.standOff(p, p.gap + e), yaw })) e += 0.25;
         const a = this.standOff(p, p.gap + (e < 3 ? e : 0));
-        if (!this.plan(w, { zone: p.zone, target: { ...a, yaw } })) {
+        // (worked out over several steps if it is a hard one, Vehicle.planPaced: it waits where it stands)
+        const planned = this.planPaced(w, { zone: p.zone, target: { ...a, yaw } });
+        if (planned === null) return false;
+        if (!planned) {
           // (lining up again from right in front of the stacks, with no way found — its forks just out of one, still
           // in the margin kept round it: the odd short shuffle across to the next, see toPick)
           if (this.poseTries > 0 && this.arrived) { this.poseTries = 3; this.wait = ''; this.phase = this.phase === 'go' ? 'toPick' : 'toDrop'; return false; }

@@ -2,6 +2,10 @@
 // unless suffixed with "Min" (game minutes). One sim-second == one game-minute.
 
 export const SIM_DT = 1 / 20;            // fixed timestep (s)
+/** Poses the manoeuvre searches of all plans worked out over several steps (Vehicle.planPaced) may check in one step,
+ *  together (left off at the next pose expanded past it): a step's planning is bounded by it, not by how hard a way
+ *  is to find (docs/PERFORMANCE.md P6). */
+export const PLAN_BUDGET = 4000;
 export const GAME_MIN_PER_SIM_S = 1;     // clock: 1 sim second = 1 game minute
 /**
  * Time scale: sim seconds per game minute (1 sim second = 15 game seconds). Physical motion (walking,

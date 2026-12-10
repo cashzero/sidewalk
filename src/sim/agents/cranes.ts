@@ -650,7 +650,10 @@ export class MobileCrane extends Vehicle {
           // its way there, it waits where it is, packed up — at the map edge, newly hired; on the stand it stands on
           // (not on the road). Taken before planning: a plan drops its queue places (Locks.dequeueAll)
           if (!this.takeStand(w, home)) { this.wait = 'standTaken'; break; }
-          if (!this.plan(w, { zone: home })) { this.wait = 'route'; break; }
+          // (worked out over several steps if it is a hard one: it waits packed up meanwhile, Vehicle.planPaced)
+          const ok = this.planPaced(w, { zone: home });
+          if (ok === null) break;
+          if (!ok) { this.wait = 'route'; break; }
           this.setState('travel');
         }
         if (this.drive(w, dt)) this.setState('setup');
