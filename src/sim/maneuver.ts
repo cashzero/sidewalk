@@ -134,6 +134,9 @@ interface HNode { x: number; z: number; yaw: number; rev: boolean; g: number; s:
  * path straight to the goal, and takes the first that is clear. Deterministic: ties go to the pose reached first.
  */
 export function searchManeuver(a: Pose, b: Pose, r: number, ok: (p: RSPose) => boolean, o: SearchOpts): Maneuver | null {
+  // (every way found ends with a Reeds–Shepp shot checked all along, up to the goal: none reaches a goal it cannot
+  // stand at, so it is not searched for until the expansions run out)
+  if (!ok({ x: b.x, z: b.z, yaw: b.yaw, rev: o.lastRev ?? false })) return null;
   const maxExp = o.maxExpand ?? 3000, skip = o.skip ?? 0, B = o.bounds;
   const nodes: HNode[] = [];
   const heap: number[] = [];
@@ -180,7 +183,7 @@ export function searchManeuver(a: Pose, b: Pose, r: number, ok: (p: RSPose) => b
     // a Reeds–Shepp path from here to the goal, if it is clear (from the start: that was tried before searching)
     if (ni > 0 && (expanded % 3 === 1 || h(n.x, n.z, n.yaw) < 10)) {
       const cusps = countCusps(nodes, ni);
-      const shot = rsManeuver({ x: n.x, z: n.z, yaw: n.yaw }, b, r, (p) => ok(p), { lastRev: o.lastRev, maxCusps: Math.max(0, (o.maxCusps ?? 4) - cusps), skip: 0 });
+      const shot = rsManeuver({ x: n.x, z: n.z, yaw: n.yaw }, b, r, ok, { lastRev: o.lastRev, maxCusps: Math.max(0, (o.maxCusps ?? 4) - cusps), skip: 0 });
       if (shot) {
         const turn = shot.poses.length > 1 && shot.poses[1].rev !== n.rev ? 1 : 0;
         if (cusps + shot.cusps + turn <= (o.maxCusps ?? 4)) {

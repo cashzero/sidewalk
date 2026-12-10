@@ -145,16 +145,17 @@ export class GroundNav {
     t.navDirty = false;
   }
   passable(x: number, z: number, cls: NavClass): boolean {
-    const [cx, cz] = this.cellOf(x, z);
+    // (cellOf and ci written out: these run for every point of every pose a manoeuvre search checks, no tuple each)
+    const cx = Math.floor(x - NAV.x0), cz = Math.floor(z - NAV.z0);
     if (cx < 0 || cz < 0 || cx >= NW || cz >= NH) return false;
-    return this.pass[cls][this.ci(cx, cz)] === 1;
+    return this.pass[cls][cz * NW + cx] === 1;
   }
   /** Like `passable`, without the vehicle classes' one-cell margin: the ground under (x, z) itself is fit to drive on
    *  (a machine working at the foot of a slope stands closer to it than the margin keeps vehicle centres). */
   passableRaw(x: number, z: number, cls: NavClass): boolean {
-    const [cx, cz] = this.cellOf(x, z);
+    const cx = Math.floor(x - NAV.x0), cz = Math.floor(z - NAV.z0);
     if (cx < 0 || cz < 0 || cx >= NW || cz >= NH) return false;
-    return this.raw[cls][this.ci(cx, cz)] === 1;
+    return this.raw[cls][cz * NW + cx] === 1;
   }
   /** Like `passableRaw`, but for the storage pads: the ground under (x, z) is fit to drive on, if not for a pad's
    *  cells round it (the nav's metre cells take in up to a metre more than the pad and its margin). A machine
@@ -244,8 +245,8 @@ export class GroundNav {
   get bounds() { return { x0: NAV.x0, z0: NAV.z0, x1: NAV.x1, z1: NAV.z1 }; }
   /** Whether (x,z) lies in a bodyMask. */
   masked(m: Uint8Array, x: number, z: number): boolean {
-    const [cx, cz] = this.cellOf(x, z);
-    return cx >= 0 && cz >= 0 && cx < NW && cz < NH && m[this.ci(cx, cz)] === 1;
+    const cx = Math.floor(x - NAV.x0), cz = Math.floor(z - NAV.z0);
+    return cx >= 0 && cz >= 0 && cx < NW && cz < NH && m[cz * NW + cx] === 1;
   }
 
   /**

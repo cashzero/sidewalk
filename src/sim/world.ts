@@ -3,7 +3,7 @@
 import { Rng } from '../core/rng.ts';
 import {
   SIM_DT, TS, START_MIN, WORK_START_MIN, WORK_END_MIN, LUNCH_START_MIN, LUNCH_END_MIN, WAGE_PER_DAY, NIGHT_WAGE_FACTOR, MIN_RENT_MIN, MACHINE_RENT,
-  type Material, MATERIALS, LOT, MACHINE_DEPLOY_FEE, MACHINE_LABEL, RECRUIT_FEE, TRADE_LABEL, MATERIAL_LABEL, type Trade,
+  type Material, MATERIALS, LOT, MAP, TILE, MACHINE_DEPLOY_FEE, MACHINE_LABEL, RECRUIT_FEE, TRADE_LABEL, MATERIAL_LABEL, type Trade,
 } from './config.ts';
 import { BUILDINGS, PAD_SIZE, RETIRED_EAST_GATE, padRect } from './layout.ts';
 import { defaultSite, legacySite, type SiteConfig } from './craneSite.ts';
@@ -26,7 +26,6 @@ import { TowerCrane, MobileCrane } from './agents/cranes.ts';
 import { Excavator, DumpTruck, Loader, Bulldozer, Roller } from './agents/earthmovers.ts';
 import { PileRig } from './agents/pileRig.ts';
 import { PumpTruck, Mixer, Flatbed, Forklift, CityCar } from './agents/trucks.ts';
-import { tileOf } from './layout.ts';
 import { Vehicle } from './vehicle.ts';
 
 export { START_MIN };
@@ -157,7 +156,7 @@ export class World {
     if (x >= LOT.x0 && x <= LOT.x1 && z >= LOT.z0 && z <= LOT.z1) return this.terrain.heightAt(x, z);
     return 0;
   }
-  isRoadAt(x: number, z: number) { const [i, j] = tileOf(x, z); return this.roads.at(i, j) !== 0; }
+  isRoadAt(x: number, z: number) { return this.roads.at(Math.floor((x - MAP.x0) / TILE), Math.floor((z - MAP.z0) / TILE)) !== 0; }   // (tileOf, without its tuple)
   maxStructureY() { return this.maxY; }
   findWP(b: string, kind: WPKind): WP | undefined {
     const bd = this.bmap[b]; if (!bd) return undefined;

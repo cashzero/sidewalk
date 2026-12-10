@@ -74,19 +74,28 @@ const BODY_SEARCH = 1500;
  * edge, a prop or a fence is not; no further margin, the outline being its body), its centre line clear of the vehicles in `mask`
  * (Nav.bodyMask, with a passing vehicle's margin), off the roads unless `road`; and wherever `extra` says of each point
  * of it (the dump truck's: clear of the excavator loading it). `also`: ground beyond the nav grid it may drive on too
- * (the street's carriageway, turning in at the gate).
+ * (the street's carriageway, turning in at the gate). `extraFar(x, z, reach)`: true where every point within `reach` m
+ * of (x, z) satisfies `extra`, so it need not be asked point by point (the same answer, sooner).
  */
-export function bodyFits(w: World, v: { halfL: number; halfW: number; rearExtent(): number; navCls?: 0 | 1 | 2 }, extra?: (x: number, z: number) => boolean, also?: (x: number, z: number) => boolean) {
+export function bodyFits(w: World, v: { halfL: number; halfW: number; rearExtent(): number; navCls?: 0 | 1 | 2 }, extra?: (x: number, z: number) => boolean, also?: (x: number, z: number) => boolean, extraFar?: (x: number, z: number, reach: number) => boolean) {
   const cls = v.navCls ?? 1, rear = v.rearExtent() - 0.2, front = v.halfL - 0.2, n = Math.max(1, Math.ceil((rear + front) / BODY_STEP));
   const along = Array.from({ length: n + 1 }, (_, k) => -rear + ((rear + front) * k) / n);
   const across = [0, -(v.halfW - 0.1), v.halfW - 0.1];
+  // (every point checked lies within this of the centre)
+  const reach = Math.hypot(Math.max(rear, front), v.halfW - 0.1);
+  const nav = w.nav, na = along.length;
   return (mask: Uint8Array, road: boolean) => (p: Pose) => {
     const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
-    for (const s of along) for (const q of across) {
-      const x = p.x + fx * s + fz * q, z = p.z + fz * s - fx * q;
-      if (!(w.nav.passableRaw(x, z, cls) || (also && also(x, z))) || (!road && w.isRoadAt(x, z))) return false;
-      if (q === 0 && w.nav.masked(mask, x, z)) return false;
-      if (extra && !extra(x, z)) return false;
+    const ex = extra && !(extraFar && extraFar(p.x, p.z, reach)) ? extra : undefined;
+    for (let a = 0; a < na; a++) {
+      const s = along[a];
+      for (let b = 0; b < 3; b++) {
+        const q = across[b];
+        const x = p.x + fx * s + fz * q, z = p.z + fz * s - fx * q;
+        if (!(nav.passableRaw(x, z, cls) || (also && also(x, z))) || (!road && w.isRoadAt(x, z))) return false;
+        if (q === 0 && nav.masked(mask, x, z)) return false;
+        if (ex && !ex(x, z)) return false;
+      }
     }
     return true;
   };

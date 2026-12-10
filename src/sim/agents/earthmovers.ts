@@ -740,11 +740,21 @@ function truckFits(w: World, v: { halfL: number; halfW: number; rearExtent(): nu
   if (!exc) return bodyFits(w, v);
   const fx = Math.sin(exc.yaw), fz = Math.cos(exc.yaw), hl = Math.max(0, exc.halfL - exc.halfW), rr = Math.max(0, exc.rearExtent() - exc.halfW);
   const ax = exc.x - fx * rr, az = exc.z - fz * rr, ux = fx * (hl + rr), uz = fz * (hl + rr), uu = ux * ux + uz * uz || 1;
-  const clr = exc.halfW + EXC_CLEAR;
-  return bodyFits(w, v, (x, z) => {
+  const clr = exc.halfW + EXC_CLEAR, clr2 = clr * clr;
+  // (squared distances where they are clearly one side of clr or the other; Math.hypot only right at it, so every
+  // answer is the one Math.hypot gives)
+  const at = (x: number, z: number) => {
     const t = clamp(((x - ax) * ux + (z - az) * uz) / uu, 0, 1);
-    return Math.hypot(x - ax - ux * t, z - az - uz * t) >= clr;
-  });
+    const dx = x - ax - ux * t, dz = z - az - uz * t, d2 = dx * dx + dz * dz;
+    return d2 > clr2 * (1 + 1e-9) ? true : d2 < clr2 * (1 - 1e-9) ? false : Math.hypot(dx, dz) >= clr;
+  };
+  // (a body whose centre is further than its reach and clr from the excavator is clear of it at every point)
+  const far = (x: number, z: number, reach: number) => {
+    const t = clamp(((x - ax) * ux + (z - az) * uz) / uu, 0, 1);
+    const dx = x - ax - ux * t, dz = z - az - uz * t, lim = reach + clr + 1e-6;
+    return dx * dx + dz * dz > lim * lim;
+  };
+  return bodyFits(w, v, at, undefined, far);
 }
 /** Combine two optional Nav masks (logical OR). */
 function combineMask(a: Uint8Array | undefined, b: Uint8Array | undefined): Uint8Array | undefined {
