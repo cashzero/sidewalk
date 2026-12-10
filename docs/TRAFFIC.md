@@ -336,7 +336,7 @@ $T tools/test/haul.test.ts tools/test/hire.test.ts tools/test/traffic.test.ts
 $T --test-name-pattern="prepared site, 40 h" tools/test/landing.test.ts
 $T --test-name-pattern="shallow pit A & B|deep pit C" tools/test/foundation.test.ts
 npm run determinism
-$T --test-name-pattern="prepared site: all pits" tools/test/lifecycle.test.ts
+$T tools/test/lifecycle-prepared.test.ts
 $T --test-name-pattern="empty lot" tools/test/lifecycle.test.ts
 ```
 

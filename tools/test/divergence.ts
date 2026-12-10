@@ -10,7 +10,7 @@ const seed = Number(process.argv[2] ?? 11), hours = Number(process.argv[3] ?? 72
 const w = seed % 2 ? newGame(seed) : greenfield({ seed });
 const rng = new Rng(seed); const r = () => rng.next();
 const pick = <T,>(a: readonly T[]) => a[Math.floor(r() * a.length)];
-// same command stream as robustness.test.ts
+// same command stream as tools/test/randomPlayer.ts (robustness-random-*.test.ts)
 const act = () => {
   const k = Math.floor(r() * 10);
   switch (k) {

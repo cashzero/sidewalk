@@ -10,7 +10,7 @@
     "simtest": "node --experimental-strip-types --no-warnings tools/simtest.ts",
     "determinism": "node --experimental-strip-types --no-warnings tools/determinism.ts",
     "commands": "node --experimental-strip-types --no-warnings tools/commands.ts",
-    "test": "node --experimental-strip-types --no-warnings --test --test-concurrency=6 tools/test/*.test.ts",
+    "test": "node --experimental-strip-types --no-warnings tools/test/run.ts",
     "check": "npm run typecheck && node --experimental-strip-types --no-warnings tools/rendertest.ts && npm run determinism && npm test",
     "test:browser": "node tools/test/loadpath.mjs && node tools/test/pickcheck.mjs && node tools/test/renderbudget.mjs && node tools/test/flicker.mjs && node tools/test/coplanar.mjs"
   },

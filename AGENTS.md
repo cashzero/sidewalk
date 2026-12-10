@@ -91,7 +91,7 @@
 
 ```bash
 npm run typecheck            # 型別檢查（src + tools）
-npm test                     # 核心回歸測試（tools/test/*.test.ts，平行約 5–6 分鐘）
+npm test                     # 核心回歸測試（tools/test/*.test.ts，同時跑 6 個檔約 27 分鐘，結尾列出各檔耗時）
 npm run check                # 型別 + 渲染邏輯 + 決定性 + 核心測試
 npm run test:browser         # 需先 npm run dev：讀檔路徑、工人點選/hover、閃爍（暫停多幀逐像素比對）
 node --experimental-strip-types tools/test/boomcheck.ts 400 green   # 布料桿/吊臂穿模量測

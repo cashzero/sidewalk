@@ -238,4 +238,7 @@ export function roundTrip(w: World, hours: number): boolean {
   return w.serialize() === c.serialize();
 }
 
+/** Deadlocks = machines waiting on a lock whose holder never changed, or not moving at all. */
+export const deadlocks = (r: RunReport) => r.stuck.filter((s) => s.includes('has not moved'));
+
 export const fmt = (r: RunReport) => [...r.violations.map((v) => 'VIOLATION ' + v), ...r.stuck.map((s) => 'STUCK ' + s)].slice(0, 25).join('\n');
