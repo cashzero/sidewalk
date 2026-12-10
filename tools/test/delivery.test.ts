@@ -96,8 +96,8 @@ test('a save from before the second blocks pad gets it, empty, the first one mov
   assert.ok(roundTrip(old, 0.5), 'and from there save / load carries on bit for bit');
 });
 
-test('a truck need not come full: with room for 6 blocks it brings 6, with room for less than half a load none', () => {
-  for (const [stock, want] of [[10, 6], [13, 0]] as const) {
+test('orders are for whole loads: with room for 6 blocks none is ordered, with room for 8 a full load comes in', () => {
+  for (const [stock, want] of [[10, 0], [8, 8]] as const) {
     const w = greenfield();
     w.settings.reorder.blocks = 0.95;   // wanting more than the yard holds, whatever is on it
     let left = stock;
@@ -107,7 +107,7 @@ test('a truck need not come full: with room for 6 blocks it brings 6, with room 
     const blocks = w.inv.orders.slice(n).filter((o) => o.material === 'blocks');
     if (!want) { assert.equal(blocks.length, 0, `room for ${16 - stock}: no order (${JSON.stringify(blocks)})`); continue; }
     assert.equal(blocks.length, 1, `room for ${16 - stock}: one order`);
-    assert.equal(blocks[0].units, want, `room for ${16 - stock}: it brings ${want}`);
+    assert.equal(blocks[0].units, want, `room for ${16 - stock}: a whole load of ${want}`);
     for (let k = 0; k < 4 * STEPS_PER_HOUR && blocks[0].state !== 'done'; k++) w.step();
     assert.equal(blocks[0].state, 'done', 'unloaded and gone');
     assert.ok(Math.abs(w.inv.yardStock('blocks') - 16) < 1e-6, `the blocks yard is full: ${w.inv.yardStock('blocks')}`);

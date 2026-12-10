@@ -47,8 +47,6 @@ const LIFT_CAP: Record<Material, number> = { rebar: 6, formwork: 4, facade: 2, m
 const TAKE_BACK = 15;
 /** Open orders of one material at a time (each material counts its own: one held back never stops another). */
 const OPEN_ORDERS = 2;
-/** The least an automatic order brings, as a share of a full truck (less, and small loads would crowd the two bays). */
-const MIN_LOAD = 0.5;
 /** Loaded mixers out to one pour at a time: one at the pump, one in the mixer bay's holding bay (ZoneDef.holdLock),
  *  one waiting off site until that is free (Mixer 'toSite'): none waits on a road (docs/TRAFFIC.md P1, P2). */
 const MIXERS_OUT = 3;
@@ -84,14 +82,15 @@ export class Logistics {
       const reorder = cap * w.settings.reorder[m];
       // demand-aware: also order when total open demand exceeds stock
       const dem = this.demands.filter((d) => d.mat === m).reduce((a, d) => a + d.units, 0);
-      // as much as fits, after everything already ordered and on its way: a truck need not come full, but at least half
-      // full (ordered with room for only part of a load, trucks stood in the bays waiting for room and no other
-      // material got in, docs/TRAFFIC.md T30; waiting for room for a whole load, the floors ran out meanwhile, T31)
-      const units = Math.min(DELIVERY_SIZE[m], Math.floor(w.inv.yardFree(m) - this.unplaced(w, m) + 1e-6));
-      if ((have < reorder || (dem > w.inv.yardStock(m) && have < cap)) && units >= Math.ceil(DELIVERY_SIZE[m] * MIN_LOAD)) {
+      // a whole load must fit, after everything already ordered and on its way (ordered with room for part of a load,
+      // the trucks stood in the bays waiting for room and no other material got in, docs/TRAFFIC.md T30). Every
+      // material's yard holds two loads, so the next is ordered while the last is still being used (T31). (Loads of
+      // as much as fits, at least half a truck, were tried 2026-12-10: a quarter more trucks on the site roads,
+      // slower work, and stalls elsewhere set off by the busier traffic; taken out the same day)
+      if ((have < reorder || (dem > w.inv.yardStock(m) && have < cap)) && w.inv.yardFree(m) - this.unplaced(w, m) >= DELIVERY_SIZE[m]) {
         if (w.gm - (this.lastOrderT[m] ?? -999) < 60) continue;
         if (w.inv.orders.filter((o) => o.state !== 'done' && o.material === m).length >= OPEN_ORDERS) continue;
-        this.order(w, m, units, true);
+        this.order(w, m, DELIVERY_SIZE[m], true);
       }
     }
   }
