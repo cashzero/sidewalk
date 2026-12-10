@@ -290,8 +290,9 @@ export class Pit {
     }
     T.markDirty(0, 0, TW - 1, TH - 1);
   }
-  /** Lowest-rank undug vertex within reach annulus of (x,z), avoiding own footprint and walls awaiting lagging. */
-  digTarget(w: World, x: number, z: number, rMin = 3.2, rMax = 7.2): number {
+  /** Lowest-rank undug vertex within reach annulus of (x,z), avoiding own footprint and walls awaiting lagging, and
+   *  (`reach`) those the excavator's bucket does not get to cleanly from there (see Excavator.digAngle). */
+  digTarget(w: World, x: number, z: number, rMin = 3.2, rMax = 7.2, reach?: (vx: number, vz: number) => boolean): number {
     const T = w.terrain;
     const standAlong = this.shallow ? (x - this.anchor.x) * this.retX + (z - this.anchor.z) * this.retZ : -Infinity;
     let fallback = -1;
@@ -302,6 +303,7 @@ export class Pit {
       const d = Math.hypot(vx - x, vz - z);
       if (d < rMin || d > rMax) continue;
       if (this.laggingBlocks(w, vx, vz, Math.max(0, -T.h[i]))) continue;
+      if (reach && !reach(vx, vz)) continue;
       if (!this.shallow) return i;
       // in shallow pits dig ahead of the stand (farther from the entrance), never carving a trench behind us
       const vAlong = (vx - this.anchor.x) * this.retX + (vz - this.anchor.z) * this.retZ;

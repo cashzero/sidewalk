@@ -80,6 +80,8 @@ const PHASES: [string, (k: string) => boolean, string][] = [
   ['收尾', (k) => k === 'scaffoldDown' || k === 'cleanup', '#b48cf0'],
 ];
 const ORDER_STATE: Record<string, string> = { scheduled: '待出貨', enroute: '運送中', unloading: '卸貨中', done: '已到' };
+/** Why an order that is due has not set off yet (Logistics.orderHold). */
+const ORDER_HOLD: Record<string, string> = { yardFull: '· 材料場沒有空位，暫緩出車', bayFull: '· 卸貨區已滿，暫緩出車' };
 const CARRY_LABEL: Record<string, string> = { scaffold: '外架', lagging: '擋土橫板' };
 const kindLabel = (e: Entity) => (e.kind === 'worker' ? display(TRADE_LABEL[(e as Worker).trade]) : display(MACHINE_LABEL[e.kind as MachineKind] ?? e.kind));
 const isRentable = (k: string) => (RENTABLE as readonly string[]).includes(k);
@@ -1043,7 +1045,7 @@ export class UI {
     const onFloors = (m: Material) => Object.values(inv.stores).filter((s) => s.kind === 'stage').reduce((a, s) => a + s.stock[m], 0);
     let h = `<div class="sec"><h4>${tr('材料在哪裡')}</h4><table class="t"><tr><th>${tr('材料')}</th><th class="n">${tr('材料場')}</th><th class="n">${tr('在途')}</th><th class="n">${tr('樓層')}</th></tr>${MATERIALS.map((m) => `<tr><td>${display(MATERIAL_LABEL[m])}</td><td class="n mono">${inv.yardStock(m).toFixed(0)}/${inv.yardCap(m)}</td><td class="n mono">${inv.inTransit(m).toFixed(0)}</td><td class="n mono">${onFloors(m).toFixed(1)}</td></tr>`).join('')}</table></div>`;
     const orders = inv.orders.filter((o) => o.state !== 'done');
-    h += `<div class="sec"><h4>${tr('訂單')}</h4>${orders.map((o) => this.row(`${display(MATERIAL_LABEL[o.material])} ${o.units}${display(MATERIAL_UNIT[o.material])}${o.auto ? ` <span class="dim">${tr('自動')}</span>` : ''}`, `${display(ORDER_STATE[o.state] ?? o.state)}${o.state === 'scheduled' && o.eta > w.gm ? ` ${tr('· {0} 後出貨', dur(o.eta - w.gm))}` : ''}`)).join('') || `<div class="tip">${tr('沒有在途訂單')}</div>`}</div>`;
+    h += `<div class="sec"><h4>${tr('訂單')}</h4>${orders.map((o) => this.row(`${display(MATERIAL_LABEL[o.material])} ${o.units}${display(MATERIAL_UNIT[o.material])}${o.auto ? ` <span class="dim">${tr('自動')}</span>` : ''}`, `${display(ORDER_STATE[o.state] ?? o.state)}${o.state === 'scheduled' && o.eta > w.gm ? ` ${tr('· {0} 後出貨', dur(o.eta - w.gm))}` : ORDER_HOLD[w.logistics.orderHold(w, o)] ? ` ${tr(ORDER_HOLD[w.logistics.orderHold(w, o)])}` : ''}`)).join('') || `<div class="tip">${tr('沒有在途訂單')}</div>`}</div>`;
     const tc = w.list.find((e) => e.kind === 'towerCrane' && !e.removed);
     if (tc) {
       const lifts = w.tasks.list().filter((x) => x.type === 'lift' && x.state === 'pending');

@@ -361,7 +361,10 @@ export class WorkerView {
         case 'rig': lean = 0.6; shL = shR = -1.3; elL = elR = -0.4; hipL = hipR = -0.7; knL = knR = 0.8; crouch = 0.1; break;
         case 'signal': shR = -2.8 + Math.sin(ph * 0.9) * 0.4; elR = -0.2; armOutR = 0.3; headP = -0.4; break;
         case 'pick': lean = 0.8; shL = shR = -1.2; hipL = hipR = -0.5; knL = knR = 0.5; crouch = 0.05; break;
-        case 'sit': crouch = 0.45; hipL = hipR = -1.5; knL = knR = 1.5; shL = shR = -0.4; elL = elR = -0.9; break;
+        // sitting on the ground, knees up, forearms on the knees; now and then a bite to eat
+        case 'sit': { crouch = 0.79; hipL = hipR = -2.1; knL = knR = 1.28; lean = -0.12; shL = -0.75; elL = -0.75;
+          const eat = Math.max(0, Math.sin(time * 0.45 + wk.id * 2.1) - 0.55) / 0.45;
+          shR = -0.75 - eat * 0.55; elR = -0.75 - eat * 1.35; headP = 0.1 - eat * 0.1; break; }
         case 'sweep': lean = 0.25; shL = shR = -0.9 + Math.sin(ph * 1.1) * 0.5; elL = elR = -0.4; break;
         case 'climb': { const s = Math.sin(ph * 1.3); hipL = -0.6 + s * 0.5; hipR = -0.6 - s * 0.5; knL = 0.9 - s * 0.4; knR = 0.9 + s * 0.4; shL = -0.5 + s * 0.3; shR = -0.5 - s * 0.3; break; }
         // up or down a vertical ladder, facing the rungs: hands over hand, feet step for step

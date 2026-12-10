@@ -42,6 +42,13 @@ const SCAF_DROPS: Record<string, [number, number][]> = {
 };
 
 const LIFT_CAP: Record<Material, number> = { rebar: 6, formwork: 4, facade: 2, mep: 2, blocks: 2 };
+/** Game minutes a truck stands in its bay with no room on the yard for what is left on the bed before it takes that
+ *  back (only loads that set off without room held for them, from older saves; docs/TRAFFIC.md T30). */
+const TAKE_BACK = 15;
+/** Open orders of one material at a time (each material counts its own: one held back never stops another). */
+const OPEN_ORDERS = 2;
+/** The least an automatic order brings, as a share of a full truck (less, and small loads would crowd the two bays). */
+const MIN_LOAD = 0.5;
 /** Loaded mixers out to one pour at a time: one at the pump, one in the mixer bay's holding bay (ZoneDef.holdLock),
  *  one waiting off site until that is free (Mixer 'toSite'): none waits on a road (docs/TRAFFIC.md P1, P2). */
 const MIXERS_OUT = 3;
@@ -59,6 +66,7 @@ export class Logistics {
 
   // ------------------------------------------------------------------ main update (2 Hz)
   update(w: World) {
+    this.holdRoom(w);
     this.procure(w);
     this.spawnDeliveries(w);
     this.planUnloads(w);
@@ -76,10 +84,14 @@ export class Logistics {
       const reorder = cap * w.settings.reorder[m];
       // demand-aware: also order when total open demand exceeds stock
       const dem = this.demands.filter((d) => d.mat === m).reduce((a, d) => a + d.units, 0);
-      if ((have < reorder || (dem > w.inv.yardStock(m) && have < cap)) && w.inv.yardFree(m) - w.inv.inTransit(m) >= DELIVERY_SIZE[m] * 0.6) {
+      // as much as fits, after everything already ordered and on its way: a truck need not come full, but at least half
+      // full (ordered with room for only part of a load, trucks stood in the bays waiting for room and no other
+      // material got in, docs/TRAFFIC.md T30; waiting for room for a whole load, the floors ran out meanwhile, T31)
+      const units = Math.min(DELIVERY_SIZE[m], Math.floor(w.inv.yardFree(m) - this.unplaced(w, m) + 1e-6));
+      if ((have < reorder || (dem > w.inv.yardStock(m) && have < cap)) && units >= Math.ceil(DELIVERY_SIZE[m] * MIN_LOAD)) {
         if (w.gm - (this.lastOrderT[m] ?? -999) < 60) continue;
-        if (w.inv.orders.filter((o) => o.state !== 'done').length >= 3) break;
-        this.order(w, m, DELIVERY_SIZE[m], true);
+        if (w.inv.orders.filter((o) => o.state !== 'done' && o.material === m).length >= OPEN_ORDERS) continue;
+        this.order(w, m, units, true);
       }
     }
   }
@@ -92,36 +104,96 @@ export class Logistics {
     w.log(`${auto ? '自動' : ''}訂購 ${MATERIAL_LABEL[m]} ${units}`, 'order');
     return true;
   }
+  /** Units of `m` ordered but with no room on a pad yet: orders not yet set off, and what is on a truck beyond the room
+   *  it holds and its unloading tasks. */
+  unplaced(w: World, m: Material): number {
+    let n = 0;
+    for (const o of w.inv.orders) {
+      if (o.material !== m || o.state === 'done') continue;
+      if (o.state === 'scheduled') { n += o.units; continue; }
+      const f = w.ent(o.truck) as Flatbed | undefined;
+      if (!f || f.removed || f.back) continue;
+      n += Math.max(0, f.units - this.unloading(w, f) - f.resv.reduce((a, r) => a + r[1], 0));
+    }
+    return n;
+  }
+  /** Units of a truck's load given an unloading task (forklift or crane). */
+  unloading(w: World, f: Flatbed): number {
+    return w.tasks.list().filter((t) => (t.type === 'unload' && t.d.truck === f.id) || (t.type === 'lift' && t.d.from.type === 'truck' && t.d.from.id === f.id)).reduce((a, t) => a + t.d.units, 0);
+  }
+  /** Room on the yard pads for all of `units` of `m`, as [pad id, units] (most room first), or null if it does not fit. */
+  roomFor(w: World, m: Material, units: number): [string, number][] | null {
+    const pads = w.inv.pads(m).map((p) => ({ p, s: w.inv.space(p, m) })).filter((x) => x.s > 1e-6)
+      .sort((a, b) => b.s - a.s || (a.p.id < b.p.id ? -1 : 1));
+    const out: [string, number][] = [];
+    let left = units;
+    for (const { p, s } of pads) { if (left <= 1e-6) break; const u = Math.min(left, s); out.push([p.id, u]); left -= u; }
+    return left > 1e-6 ? null : out;
+  }
+  /** Sum again the room trucks on their way in hold on each pad (Inventory.held): a truck gone holds none. */
+  holdRoom(w: World) {
+    const h: Record<string, number> = {};
+    for (const e of w.list) if (e instanceof Flatbed && !e.removed) for (const [id, u] of e.resv) h[id] = (h[id] ?? 0) + u;
+    w.inv.held = h;
+  }
+  /** Trucks in or bound for an unloading bay `k` (reads the locks without making them: also for the interface). */
+  private bayUse(w: World, k: string): number {
+    const l = w.locks.m['z:' + k];
+    return (l ? l.holders.length + l.queue.length : 0) + w.list.filter((e) => e instanceof Flatbed && !e.removed && e.bay === k && e.phase === 'toSite').length;
+  }
+  /** Why an order that is due has not set off: no room on the yard for the whole load, or no bay free ('' if neither). */
+  orderHold(w: World, o: { material: Material; units: number; state: string; eta: number }): '' | 'yardFull' | 'bayFull' {
+    if (o.state !== 'scheduled' || w.gm < o.eta) return '';
+    if (!this.roomFor(w, o.material, o.units)) return 'yardFull';
+    return Math.min(this.bayUse(w, 'unload'), this.bayUse(w, 'unload2')) > 0 ? 'bayFull' : '';
+  }
   spawnDeliveries(w: World) {
     for (const o of w.inv.orders) {
       if (o.state !== 'scheduled' || w.gm < o.eta) continue;
       if (!w.isDeliveryTime()) continue;
-      const f = new Flatbed();
-      f.mat = o.material; f.units = o.units; f.order = o.id;
-      const ql = (k: string) => { const l = w.locks.get('z:' + k, 1); return l.holders.length + l.queue.length + w.list.filter((e) => e instanceof Flatbed && (e as Flatbed).bay === k && (e as Flatbed).phase === 'toSite').length; };
       // the supplier holds the truck back until a bay is free: a queue inside the gate blocks the mixers
-      if (Math.min(ql('unload'), ql('unload2')) > 0) { w.stats.flag('bayFull'); break; }
-      f.bay = ql('unload') <= ql('unload2') ? 'unload' : 'unload2';
+      if (Math.min(this.bayUse(w, 'unload'), this.bayUse(w, 'unload2')) > 0) { w.stats.flag('bayFull'); break; }
+      // ... and until the whole load has room on the yard, held for it from the moment it sets off: nothing else takes
+      // that room while it drives in, and it never stands in a bay waiting for room; meanwhile the orders of other
+      // materials go ahead of it
+      const room = this.roomFor(w, o.material, o.units);
+      if (!room) { w.stats.flag('yardFull'); continue; }
+      const f = new Flatbed();
+      f.mat = o.material; f.units = o.units; f.order = o.id; f.resv = room;
+      f.bay = this.bayUse(w, 'unload') <= this.bayUse(w, 'unload2') ? 'unload' : 'unload2';
       f.name = `平板貨車（${MATERIAL_LABEL[o.material]}）`;
       w.add(f);
       f.spawnAt(w, 'WN');
       o.truck = f.id; o.state = 'enroute';
+      for (const [id, u] of room) w.inv.held[id] = (w.inv.held[id] ?? 0) + u;
     }
   }
   onFlatbedArrived(f: Flatbed) { void f; }
-  flatbedWait(f: Flatbed) { return f.units > 0 || f.parts.length > 0 ? 'unloading' : ''; }
+  flatbedWait(f: Flatbed) { return f.back ? '' : f.fullSince >= 0 ? 'yardFull' : f.units > 0 || f.parts.length > 0 ? 'unloading' : ''; }
 
   // ------------------------------------------------------------------ unloading
   planUnloads(w: World) {
     for (const e of w.list) {
-      if (!(e instanceof Flatbed) || e.phase !== 'unloading' || (!e.tanker && (e.gate < 1 || e.strapRelease < 1))) continue;
-      const committed = w.tasks.list().filter((t) => (t.type === 'unload' && t.d.truck === e.id) || (t.type === 'lift' && t.d.from.type === 'truck' && t.d.from.id === e.id)).reduce((a, t) => a + t.d.units, 0);
+      if (!(e instanceof Flatbed) || e.phase !== 'unloading' || e.back || (!e.tanker && (e.gate < 1 || e.strapRelease < 1))) continue;
+      const committed = this.unloading(w, e);
       let left = e.units - committed;
       let slot = w.tasks.countBy((t) => t.type === 'unload' && t.d.truck === e.id);
       while (left > 0.01) {
-        const pad = this.padWithSpace(w, e.mat);
-        if (!pad) { w.stats.flag('yardFull'); e.wait = 'yardFull'; break; }
-        const u = Math.min(left, e.mat === 'rebar' ? LIFT_CAP.rebar : 2, w.inv.space(pad, e.mat));
+        // the room held for this load since it set off, then any room left on the yard
+        const hold = e.resv.find((r) => r[1] > 1e-6 && w.inv.stores[r[0]]);
+        const pad = hold ? w.inv.stores[hold[0]] : this.padWithSpace(w, e.mat);
+        if (!pad) {
+          w.stats.flag('yardFull'); e.wait = 'yardFull';
+          // a load that set off without room held for it (older saves): none for a while and nothing coming off the
+          // bed, it takes the rest back rather than keep the bay from the other trucks
+          if (e.fullSince < 0) e.fullSince = w.gm;
+          else if (w.gm - e.fullSince > TAKE_BACK && committed < 0.01) this.takeBack(w, e);
+          break;
+        }
+        e.fullSince = -1;
+        const chunk = Math.min(left, e.mat === 'rebar' ? LIFT_CAP.rebar : 2);
+        const u = hold ? Math.min(chunk, hold[1]) : Math.min(chunk, w.inv.space(pad, e.mat));
+        if (hold) { hold[1] -= u; w.inv.held[pad.id] = Math.max(0, (w.inv.held[pad.id] ?? 0) - u); }
         pad.inbound[e.mat] += u;
         // long bars come off by crane while one works; without a crane the forklift takes everything
         const fork = w.list.some((x) => x.kind === 'forklift' && x.active);
@@ -133,7 +205,16 @@ export class Logistics {
         }
         left -= u;
       }
+      e.resv = e.resv.filter((r) => r[1] > 1e-6);
     }
+  }
+  /** A truck with no room on the yard for what is left on its bed takes it back (strapped down, it leaves with it);
+   *  the rest comes again on a later truck, already paid for. */
+  takeBack(w: World, f: Flatbed) {
+    f.back = 1; f.resv = []; f.fullSince = -1;
+    const o = w.inv.orders.find((q) => q.id === f.order);
+    w.inv.orders.push({ id: w.inv.nextOrder++, material: f.mat, units: f.units, eta: w.gm + 35 + w.rng.range(0, 40), truck: 0, state: 'scheduled', auto: o?.auto ?? true });
+    w.log(`材料場沒有空位，${MATERIAL_LABEL[f.mat]} ${+f.units.toFixed(2)} 載回，之後再送`, 'order', { e: f.id });
   }
   padWithSpace(w: World, m: Material): Store | null {
     let best: Store | null = null, bs = 0;

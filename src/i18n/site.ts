@@ -438,6 +438,7 @@ export const siteMessages = [
   "{0} {1}{2}|{0} · {1} {2}|{0} · {1} {2}|{0} · {1} {2}|{0} · {1} {2}|{0} {1}{2}|{0} {1}{2}",
   "自動訂購 {0} {1}|Auto order: {0} × {1}|Pedido automático: {0} × {1}|Automatisch bestellt: {0} × {1}|Commande auto : {0} × {1}|自動発注：{0}を{1}点|自动订购 {0} {1}",
   "訂購 {0} {1}|Order: {0} × {1}|Pedido: {0} × {1}|Bestellt: {0} × {1}|Commande : {0} × {1}|発注：{0}を{1}点|订购 {0} {1}",
+  "材料場沒有空位，{0} {1} 載回，之後再送|No room in the yard: {0} × {1} taken back, to come again later|Sin espacio en el patio: {0} × {1} devuelto, llegará más tarde|Kein Platz im Lager: {0} × {1} zurückgenommen, kommt später wieder|Pas de place au parc : {0} × {1} repris, reviendra plus tard|資材置場に空きなし：{0}を{1}点持ち帰り、後で再配送|材料场没有空位，{0} {1} 载回，之后再送",
   "{0}（{1}）|{0} ({1})|{0} ({1})|{0} ({1})|{0} ({1})|{0}（{1}）|{0}（{1}）",
   "材料車|Materials truck|Camión de materiales|Material-Lkw|Camion de matériaux|資材運搬車|材料车",
   "塔吊零件車|Crane parts truck|Camión de piezas de grúa|Kranteile-Lkw|Camion de pièces de grue|クレーン部品運搬車|塔吊零件车",

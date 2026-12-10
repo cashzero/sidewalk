@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newGame, greenfield, STEPS_PER_HOUR } from './kit.ts';
-import { PROPS, propFootprint, initialRoads, tileCx, tileCz, ZONES, type PropDef } from '../../src/sim/layout.ts';
+import { PROPS, propFootprint, initialRoads, initialPads, padRect, tileCx, tileCz, ZONES, type PropDef } from '../../src/sim/layout.ts';
 import { TILE } from '../../src/sim/config.ts';
 import type { Rect, V2 } from '../../src/core/math.ts';
 import { Vehicle } from '../../src/sim/vehicle.ts';
@@ -42,6 +42,26 @@ test('props: every solid prop is a nav blocker for people and vehicles', () => {
     }
   }
   assert.deepEqual(open.slice(0, 10), [], 'prop ground left passable');
+});
+
+test('props and yard pads: none stands inside another; the yard pads stand 0.4 m apart, squared to the site', () => {
+  // (stacked containers stand on one another on purpose: level v > 0)
+  const ground = solid.filter((p) => !p.v);
+  const bad: string[] = [];
+  for (let i = 0; i < ground.length; i++) for (let j = i + 1; j < ground.length; j++) {
+    const d = Math.min(...propFootprint(ground[i]).flatMap((a) => propFootprint(ground[j]).map((b) => rectDist(a, b))));
+    const overlap = propFootprint(ground[i]).some((a) => propFootprint(ground[j]).some((b) => a.x0 < b.x1 && b.x0 < a.x1 && a.z0 < b.z1 && b.z0 < a.z1));
+    if (overlap) bad.push(`${name(ground[i])} inside ${name(ground[j])} (${d.toFixed(2)})`);
+  }
+  // loose stacks of stuff (pipes, pallets, form stacks) are laid square to the site, not at odd angles
+  for (const p of PROPS) if (['pipeStack', 'pallets', 'formStack', 'cableReel', 'sandPile'].includes(p.type) && Math.abs(Math.sin(2 * p.yaw)) > 1e-6) bad.push(`${name(p)} at an odd angle (${p.yaw})`);
+  const pads = initialPads();
+  for (const p of pads) if (Math.abs(Math.sin(2 * p.yaw)) > 1e-6) bad.push(`${p.id} at an odd angle (${p.yaw})`);
+  for (let i = 0; i < pads.length; i++) for (let j = i + 1; j < pads.length; j++) {
+    const d = rectDist(padRect(pads[i], 0), padRect(pads[j], 0));
+    if (d < 0.4 - 1e-6) bad.push(`${pads[i].id} ${pads[i].material} (${pads[i].x}) and ${pads[j].id} ${pads[j].material} (${pads[j].x}) ${d.toFixed(2)} m apart`);
+  }
+  assert.deepEqual(bad, []);
 });
 
 test('props: none stands on a road or in a way into or out of a bay or work area', () => {

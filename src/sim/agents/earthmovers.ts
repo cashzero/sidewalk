@@ -8,13 +8,46 @@ import type { Pose } from '../reedsShepp.ts';
 import { angleDiff, approach, approachAngle, clamp, type Rect } from '../../core/math.ts';
 import { BUCKET_VOL, TRUCK_SOIL_CAP, LOADER_BUCKET, LOT, SOIL_FEE } from '../config.ts';
 import { TW, SURF } from '../terrain.ts';
-import { DOZER_RIPPER, EXCAVATOR, excavatorArmTip, excavatorIk, excavatorLevelCurl, excavatorTooth, excavatorToothLink,
-  vehicleGroundFrame } from '../earthmoverGeometry.ts';
+import { BUCKET, DOZER_RIPPER, EXCAVATOR, TY, TZ, excavatorArmTip, excavatorCurlFor, excavatorFront, excavatorIk, excavatorLevelCurl,
+  excavatorTooth, excavatorToothLink, vehicleGroundFrame } from '../earthmoverGeometry.ts';
 import { tileCx, tileCz, zoneById, ZONES, BUILDINGS, bRect } from '../layout.ts';
 import { LOADER_WAIT, LOADER_REACH, DRIVE_ON, SCRAPE_MAX, STOCK_FACE, takeStockFace, freeStockFace,
   PILE_BASE, PILE_MID, RAMP_TOP, BENCH_END, PUSH_HALF, REPOSE, pileEnvelope, type Pit } from '../earthworks.ts';
 
 // ===================================================================== Excavator
+/** How much deeper into the ground a front move may take it before it is held (m; numerical slack). */
+const CLIP_TOL = 0.005;
+/** Nearest the arm tip comes to the boom foot in a cut (m): a little outside the fold the arm-tip solution
+ *  (excavatorIk) is limited to, so the arm lifts out of the cut from where the cut left it. */
+const FOLD_MIN = Math.abs(EXCAVATOR.boom - EXCAVATOR.stick) + 0.32;
+/** How long the arm tip, risen over a bank, keeps that height before it may come down again (s). */
+const POSE_HOLD = 0.5;
+/** Fastest the boom and stick joints turn (rad/s). */
+const JOINT_V = 1.2;
+/** Spacing of the clearance checks along a slew (rad; about 0.8 m at the bucket). */
+const ARC_STEP = 0.12;
+/** How long the teeth may be held up by the ground in the way before that cut is given up (s). */
+const CUT_BLOCK_T = 0.35;
+/** The bucket's curl going into the ground; where that would put the bowl, stick or boom into it, other digging
+ *  angles are tried: the bucket floor this much steeper than the ground (rad). */
+const PEN_CURL = -0.2, PEN_ATTACK = 0.6;
+/** Digging angle pulling through the cut: the bucket floor this much steeper than the ground as the teeth start
+ *  along it, turning to SCOOP_ATTACK (teeth up, the mouth toward the machine: it scoops) by the time it is SCOOP_FILL
+ *  full (rad). */
+const DRAG_ATTACK = 0.25, SCOOP_ATTACK = -0.5, SCOOP_FILL = 0.3;
+/** Steepest the bucket floor may be once there is soil in it (house-plane angle, rad): its mouth no less than 0.35
+ *  rad above the horizon, so nothing spills over the cutting edge, even pulled along a slope. */
+const LOADED_FLOOR = Math.PI - 0.35 - (EXCAVATOR.mouth - Math.atan2(TY, TZ));
+/** Half the bucket's width, out to its side cutters (m). */
+const BUCKET_HALF = BUCKET.outer - 0.04;
+/** The bucket closed all the way (its curl, rad). */
+const CURL_MAX = 1.85;
+/** Highest the arm tip carries a load (m above the tracks): above it the stick swings up so far that the bucket,
+ *  closed all the way, tips its mouth toward the horizon. */
+const CARRY_TOP = 6.5;
+/** How deep into the layer being cut the bowl may go while it scoops it up (m below the teeth's allowance). */
+const BOWL_IN_CUT = 0.3;
+
 export class Excavator extends Vehicle {
   swing = 0; boom = 0.5; arm = -1.7; bucket = 0.6; fill = 0;
   pr = 5; ph = 1.0;        // arm-tip target in house plane (r, h)
@@ -26,6 +59,15 @@ export class Excavator extends Vehicle {
   lr = 4; lh = 3; ls = 0;
   /** From this sim time on it looks at its trucks' loading spot again (reviewSpot). */
   spotTry = 0;
+  /** How long the teeth have not got any nearer where the cut wants them (s), and the nearest they got (m): held up by
+   *  the ground in the way, or short of a hollow the bowl does not fit down into (see cutPose). */
+  cutBlockT = 0; cutBest = 1e9;
+  /** How much longer the arm tip keeps the height it rose to over a bank (s, see pose). */
+  poseHold = 0;
+  /** Stands moved to in a row for soil the bucket got into from none of them cleanly (select): 0 once it digs. */
+  reachMoves = 0;
+  /** This cut's bucket curl going in (digAngle) and how high above the dig point the bucket comes in (m). */
+  digCurl = -0.2; digAbove = 1.6;
   constructor() {
     super(); this.zoneLocks = false;
     this.kind = 'excavator'; this.tracked = true; this.halfL = 2.4; this.halfW = 1.6;
@@ -47,39 +89,123 @@ export class Excavator extends Vehicle {
     this.swing += this.sV * dt;
     return error;
   }
-  /** Move toward a pose; returns true when settled. */
-  private pose(dt: number, swingT: number, r: number, h: number, bucketT: number, rate = 2.4): boolean {
+  /**
+   * Move toward a pose; returns true when settled. The front never goes further into the ground, now or anywhere on
+   * the slew still to go: a move that would is replaced by one at the height it has (swinging on over a bank, the
+   * load kept up until past it), or else the slew stops and the arm tip rises straight up until the way is clear.
+   */
+  private pose(w: World, dt: number, swingT: number, r: number, h: number, bucketT: number, rate = 2.4): boolean {
+    const b0 = this.boom, a0 = this.arm;
+    const settled = this.poseStep(w, dt, swingT, r, h, bucketT, rate);
+    // (the joints turn no faster than they can: coming out of a cut folded in further than the arm-tip solution
+    // reaches, the arm unfolds to it rather than jumping)
+    if (Math.abs(this.boom - b0) <= JOINT_V * dt && Math.abs(this.arm - a0) <= JOINT_V * dt) return settled;
+    this.boom = approach(b0, this.boom, JOINT_V * dt); this.arm = approach(a0, this.arm, JOINT_V * dt);
+    const tip = excavatorArmTip(this.boom, this.arm);
+    this.pr = tip.r; this.ph = tip.h;
+    return false;
+  }
+  private poseStep(w: World, dt: number, swingT: number, r: number, h: number, bucketT: number, rate: number): boolean {
+    const s0 = this.swing, r0 = this.pr, h0 = this.ph, c0 = this.bucket, b0 = this.boom, a0 = this.arm;
     const es = this.aimSwing(dt, swingT);
     const dr = r - this.pr, dh = h - this.ph, d = Math.hypot(dr, dh);
     const st = Math.min(d, rate * dt);
     if (d > 1e-4) { this.pr += (dr / d) * st; this.ph += (dh / d) * st; }
+    // (just risen over a bank: kept up a moment rather than coming straight back down onto it)
+    if (this.poseHold > 0) { this.poseHold = Math.max(0, this.poseHold - dt); this.ph = Math.max(this.ph, h0); }
     this.bucket = approach(this.bucket, bucketT, 1.7 * dt);
     this.ik(this.pr, this.ph);
-    return Math.abs(es) < 0.03 && d < 0.06 && Math.abs(this.bucket - bucketT) < 0.04;
+    const settled = Math.abs(es) < 0.03 && d < 0.06 && Math.abs(this.bucket - bucketT) < 0.04;
+    if (this.arcClip(w, this.swing, swingT, this.boom, this.arm, this.bucket) <= CLIP_TOL) return settled;
+    for (const c of [this.bucket, c0]) {
+      if (this.arcClip(w, this.swing, swingT, b0, a0, c) > CLIP_TOL) continue;
+      this.boom = b0; this.arm = a0; this.pr = r0; this.ph = h0; this.bucket = c;
+      return false;
+    }
+    const tip0 = excavatorArmTip(b0, a0), up = excavatorIk(tip0.r, tip0.h + rate * dt, EXCAVATOR.stick);
+    const tip = excavatorArmTip(up.boom, up.arm);
+    // (at the top of its reach: no way round, go on through)
+    if (tip.h - tip0.h < 0.005) return settled;
+    // curling on as it rises if that comes no deeper (a loaded bucket closing as it lifts out of the cut)
+    const curlOn = this.arcClip(w, s0, swingT, up.boom, up.arm, this.bucket) <= Math.max(CLIP_TOL, this.arcClip(w, s0, swingT, up.boom, up.arm, c0));
+    this.swing = s0; this.sV = 0; if (!curlOn) this.bucket = c0;
+    this.boom = up.boom; this.arm = up.arm; this.pr = r0 + tip.r - tip0.r; this.ph = h0 + tip.h - tip0.h;
+    this.poseHold = POSE_HOLD;
+    return false;
   }
-  private cutPose(w: World, dt: number, swing: number, targetR: number, curl: number, depth: number) {
-    const prev = excavatorTooth(this.boom, this.arm, this.bucket);
-    const previousCurl = this.bucket, nextCurl = approach(previousCurl, curl, dt * 1.7);
-    const error = this.aimSwing(dt, swing);
+  /** Ground clearance of the front at these angles (frontClip) over the slew from `from` to `to`, looked at every
+   *  ARC_STEP rad. */
+  private arcClip(w: World, from: number, to: number, boom: number, arm: number, curl: number) {
+    const d = angleDiff(from, to), n = Math.ceil(Math.abs(d) / ARC_STEP);
+    let worst = -Infinity;
+    for (let k = 0; k <= n; k++) worst = Math.max(worst, this.frontClip(w, boom, arm, curl, 0, this.houseToWorld(w, from + (n ? d * k / n : 0))));
+    return worst;
+  }
+  /** World position of a house-plane point (reach r, height h, lateral offset s to the boom's left) at this swing,
+   *  on the chassis as it sits tilted on the ground. */
+  houseToWorld(w: World, swing = this.swing) {
     const ground = (x: number, z: number) => w.groundY(x, z);
     const { y, pitch, roll } = vehicleGroundFrame(ground, this.x, this.z, this.yaw, this.halfL, this.halfW);
     const cp = Math.cos(pitch), sp = Math.sin(pitch), cr = Math.cos(roll), sr = Math.sin(roll);
-    const cs = Math.cos(this.swing), ss = Math.sin(this.swing), cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
-    const groundPoint = (r: number, h: number) => {
-      const rx = ss * r + EXCAVATOR.x * cs, rz = cs * r - EXCAVATOR.x * ss;
+    const cs = Math.cos(swing), ss = Math.sin(swing), cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
+    return (r: number, h: number, s = 0) => {
+      const ox = EXCAVATOR.x + s, rx = ss * r + ox * cs, rz = cs * r - ox * ss;
       const tx = cr * rx - sr * h, ty = sr * rx + cr * h, tz = cp * rz - sp * ty;
       const x = this.x + cy * tx + sy * tz, z = this.z - sy * tx + cy * tz;
       return { x, z, h: y + cp * ty + sp * rz };
     };
+  }
+  /**
+   * How deep the front attachment would sink into the terrain at these joint angles (m; 0 or less: clear): the
+   * deepest of the boom, stick and bowl outline samples, checked across their width. The cutting edge and teeth
+   * may be down to `cut` m into the ground (the layer being dug) and the bowl, scooping it up, BOWL_IN_CUT below
+   * that; out of a cut the bowl only a little more than the sample spacing.
+   */
+  frontClip(w: World, boom = this.boom, arm = this.arm, curl = this.bucket, cut = 0, at = this.houseToWorld(w), bucketOnly = false): number {
+    let worst = -Infinity;
+    excavatorFront(boom, arm, curl, (r, h, part, half) => {
+      if (bucketOnly && part < 2) return;
+      const allow = part === 3 ? cut + 0.06 : part === 2 ? (cut > 0 ? cut + 0.06 + BOWL_IN_CUT : 0.06) : 0.03;
+      for (const s of [-half, 0, half]) {
+        const p = at(r, h, s);
+        const d = w.groundY(p.x, p.z) - p.h - allow;
+        if (d > worst) worst = d;
+      }
+    });
+    return worst;
+  }
+  /**
+   * The teeth `depth` m into the ground, pulled in along it toward `targetR` (reach from the slew centre), the bucket
+   * turning to `aim`: a curl, or the digging angle that sets its floor `attack` rad steeper than the ground the teeth
+   * run along toward the machine (no steeper than `maxFloor`). The bowl may go into the layer being cut, scooping it
+   * up, no deeper: turning teeth-up, the teeth rise out of the cut. The stick and boom never go into the ground.
+   */
+  private cutPose(w: World, dt: number, swing: number, targetR: number, aim: number | { attack: number, maxFloor?: number }, depth: number) {
+    const prev = excavatorTooth(this.boom, this.arm, this.bucket);
+    const previousCurl = this.bucket;
+    const s0 = this.swing, b0 = this.boom, a0 = this.arm;
+    const error = this.aimSwing(dt, swing);
+    const ground = (x: number, z: number) => w.groundY(x, z);
+    const { pitch, roll } = vehicleGroundFrame(ground, this.x, this.z, this.yaw, this.halfL, this.halfW);
+    const cp = Math.cos(pitch), cr = Math.cos(roll);
+    const groundPoint = this.houseToWorld(w);
+    // (the ground the teeth meet is the highest under the bucket's width: a step beside the line it is pulled along
+    // is cut down from the top)
     const contactHeight = (r: number) => {
       // One more sample accounts for the small horizontal offset when the chassis is tilted.
       let h = prev.h;
       for (let i = 0; i < 2; i++) {
         const tip = groundPoint(r, h);
-        h += (ground(tip.x, tip.z) - depth - tip.h) / (cp * cr);
+        h += (this.groundUnder(w, groundPoint, r, h) - depth - tip.h) / (cp * cr);
       }
       return h;
     };
+    // the ground's run toward the machine at the teeth (a bank's face is followed at most at 70 degrees)
+    const slope = clamp((contactHeight(prev.r - 0.3) - contactHeight(prev.r + 0.3)) / 0.6, -2.7, 2.7);
+    // (no further closed than the bucket is carried)
+    const curl = typeof aim === 'number' ? aim
+      : Math.min(CURL_MAX, excavatorCurlFor(prev.r, prev.h, Math.min(Math.PI + Math.atan(slope) + aim.attack, aim.maxFloor ?? Infinity), previousCurl));
+    const nextCurl = approach(previousCurl, curl, dt * 1.7);
 
     const verticalStep = dt * 2.65;
     let r = approach(prev.r, targetR, dt * 1.5);
@@ -92,14 +218,22 @@ export class Excavator extends Vehicle {
       r = prev.r + (r - prev.r) * clamp(room / Math.max(0.001, slope), 0, 1);
       desired = contactHeight(r);
     }
-    const solve = (curl: number, r: number, h: number) => {
+    const solve = (curl: number, r: number, h: number, at = groundPoint) => {
       const link = excavatorToothLink(curl);
       const minRadius = EXCAVATOR.baseZ + Math.sqrt(Math.max(0,
         (Math.abs(EXCAVATOR.boom - Math.hypot(link.r, link.h)) + 0.31) ** 2 - (h - EXCAVATOR.baseY) ** 2));
       const pose = excavatorIk(Math.max(r, minRadius), h, link.r, link.h);
-      const tooth = excavatorTooth(pose.boom, pose.arm, curl);
-      return { pose, tooth, point: groundPoint(tooth.r, tooth.h), minRadius };
+      const tooth = excavatorTooth(pose.boom, pose.arm, curl), tip = excavatorArmTip(pose.boom, pose.arm);
+      // (folded in further than the arm can be swung out of the cut from: the arm tip nearer the boom foot than its
+      // own solution goes, excavatorIk)
+      const folded = Math.hypot(tip.r - EXCAVATOR.baseZ, tip.h - EXCAVATOR.baseY) < FOLD_MIN;
+      return { pose, tooth, point: at(tooth.r, tooth.h), minRadius, folded };
     };
+    // the teeth go into the layer being cut and the bowl into what it scoops up, the stick and boom not into the ground
+    // (none of them deeper than they are now, where the slew left them)
+    const cut = depth + 0.04, held = this.houseToWorld(w, s0);
+    const clipOf = (n: ReturnType<typeof solve>, c: number, at = groundPoint) => this.frontClip(w, n.pose.boom, n.pose.arm, c, cut, at);
+    const limit = Math.max(0, this.frontClip(w, b0, a0, previousCurl, cut, held)) + CLIP_TOL;
     let h = approach(prev.h, desired, verticalStep);
     let next = solve(nextCurl, r, h);
     this.bucket = nextCurl;
@@ -111,16 +245,131 @@ export class Excavator extends Vehicle {
       h = approach(prev.h, desired, verticalStep);
       next = solve(previousCurl, prev.r, h);
     }
+    // the bowl no deeper than the layer it scoops up: the teeth come up as the bucket turns teeth-up
+    // (no faster than the teeth move up and down anyway)
+    for (let k = 0; k < 3 && h < prev.h + verticalStep; k++) {
+      const over = this.frontClip(w, next.pose.boom, next.pose.arm, this.bucket, cut, groundPoint, true);
+      if (over <= 0) break;
+      h = Math.min(h + over / (cp * cr) + 0.005, prev.h + verticalStep); desired = Math.max(desired, h);
+      next = solve(this.bucket, next.tooth.r, h);
+    }
+    let blocked = false;
+    if (next.folded || clipOf(next, this.bucket) > limit) {
+      // A shorter step may still go (the teeth settle onto the ground rather than bounce off it), or the same with the
+      // bucket held at the angle it has; the slew is held where it was when swinging on would take it into a bank. If
+      // none does, the teeth stop here and come up: going on, the bowl would dig in deeper than the cut, or the stick
+      // and boom go into the face of the bank below the edge they are pulling over. (The bucket is never turned back:
+      // a scoop would come undone.)
+      const angles = [nextCurl, previousCurl];
+      let found = false;
+      search: for (const hold of [false, true]) {
+        const at = hold ? held : groundPoint;
+        for (const f of [1, 0.5, 0.25]) {
+          for (const c of angles) {
+            const n = solve(c, prev.r + (r - prev.r) * f, prev.h + (h - prev.h) * f, at);
+            if (n.folded || Math.abs(n.tooth.r - prev.r) > 0.15 || clipOf(n, c, at) > limit) continue;
+            next = n; this.bucket = c; found = true;
+            if (hold) { this.swing = s0; this.sV = 0; }
+            break search;
+          }
+        }
+      }
+      if (!found) {
+        // the teeth come up where they are; if even that is no better, it stays as it is
+        blocked = true;
+        this.swing = s0; this.sV = 0;
+        next = { ...solve(previousCurl, prev.r, prev.h, held), pose: { boom: b0, arm: a0 }, tooth: prev };
+        this.bucket = previousCurl;
+        // (still turning the way it was going if that is clear, so a scoop closes as the teeth come up)
+        let best = limit;
+        for (const c of angles) {
+          const n = solve(c, prev.r, prev.h + verticalStep * 0.5, held), k = n.folded ? Infinity : clipOf(n, c, held);
+          if (k < best) { best = k; next = n; this.bucket = c; }
+          if (k <= limit) break;
+        }
+      }
+    }
     const { pose, tooth, point, minRadius } = next;
     this.boom = pose.boom; this.arm = pose.arm;
     const tip = excavatorArmTip(this.boom, this.arm);
     this.pr = tip.r; this.ph = tip.h;
+    // (in the cut: the teeth at the ground, or the bucket, turning teeth-up, still down in it)
+    const sunk = this.frontClip(w, this.boom, this.arm, this.bucket, 0, groundPoint, true) + 0.06;
     return {
-      x: point.x, z: point.z,
-      inCut: Math.abs(point.h - ground(point.x, point.z)) < 0.18 && Math.abs(error) < 0.2,
-      done: Math.abs(tooth.r - Math.max(targetR, minRadius)) < 0.09 && Math.abs(error) < 0.04
-        && Math.abs(this.bucket - curl) < 0.06 && Math.abs(h - desired) < 0.10,
+      x: point.x, z: point.z, blocked,
+      /** how far the teeth still are from where this step wanted them (m) */
+      off: Math.hypot(tooth.r - Math.max(targetR, minRadius), tooth.h - desired),
+      inCut: !blocked && (Math.abs(point.h - ground(point.x, point.z)) < 0.18 || sunk > 0.03) && Math.abs(error) < 0.2,
+      done: Math.abs(tooth.r - Math.max(targetR, minRadius)) < 0.09 && Math.abs(error) < 0.04 && Math.abs(h - desired) < 0.10,
+      reached: Math.abs(tooth.r - Math.max(targetR, minRadius)) < 0.09,
     };
+  }
+  /**
+   * The bucket's curl for setting the teeth into the ground at this point with the bowl, stick and boom all clear of
+   * it: PEN_CURL, or else a digging angle (the floor steeper than the ground by about PEN_ATTACK) that is; null if
+   * none is — at the foot of a bank too high to reach over from here the stick and boom would go through it.
+   */
+  digAngle(w: World, vx: number, vz: number): number | null {
+    const { swing, r } = this.rel(vx, vz);
+    const at = this.houseToWorld(w, swing), reach = r + 0.17;
+    // the house-plane height of the ground under the bucket at reach rr (on a tilted chassis a point's height in the
+    // world, and where it sits, change with its reach and height: settled in a few rounds, as cutPose does)
+    const ground = (rr: number) => {
+      let h = 0;
+      for (let i = 0; i < 3; i++) h += this.groundUnder(w, at, rr, h) - at(rr, h).h;
+      return h;
+    };
+    const h = ground(reach) - 0.04, slope = clamp((ground(reach - 0.3) - ground(reach + 0.3)) / 0.6, -2.7, 2.7);
+    const curls = [PEN_CURL, ...[0, 0.3, -0.3, 0.6].map((a) => excavatorCurlFor(reach, h, Math.PI + Math.atan(slope) + PEN_ATTACK + a, PEN_CURL))];
+    for (const c of curls) {
+      const link = excavatorToothLink(c), pose = excavatorIk(reach, h, link.r, link.h);
+      const tooth = excavatorTooth(pose.boom, pose.arm, c);
+      if (Math.hypot(tooth.r - reach, tooth.h - h) > 0.1) continue;
+      if (this.frontClip(w, pose.boom, pose.arm, c, 0.1, at) <= 0) return c;
+    }
+    return null;
+  }
+  /** How high above the dig point the bucket comes in, held open (`digCurl` - 0.3): the lowest of a few heights with
+   *  the front clear of the ground. */
+  private approachHeight(w: World, vx: number, vz: number): number {
+    const { swing, r } = this.rel(vx, vz);
+    const at = this.houseToWorld(w, swing), hv = w.groundY(vx, vz) - at(0, 0).h, c = this.digCurl - 0.3;
+    for (const above of [1.6, 2.2, 2.8, 3.6]) {
+      const { boom, arm } = excavatorIk(r + 0.5, hv + above, EXCAVATOR.stick);
+      if (this.frontClip(w, boom, arm, c, 0, at) <= 0) return above;
+    }
+    return 3.6;
+  }
+  /** Height of the ground under the bucket's width at reach `r` (world y; `at` from houseToWorld): the highest of
+   *  its middle and its two sides. */
+  private groundUnder(w: World, at: ReturnType<Excavator['houseToWorld']>, r: number, h: number) {
+    let top = -Infinity;
+    for (const s of [-BUCKET_HALF, 0, BUCKET_HALF]) { const p = at(r, h, s); top = Math.max(top, w.groundY(p.x, p.z)); }
+    return top;
+  }
+  /** Lowest height from `h` up (m, in 0.4 m steps) at which the front, the arm tip at reach `r` and the bucket at
+   *  `curl`, is clear of the ground at this swing. */
+  private clearHeight(w: World, swing: number, r: number, h: number, curl: number) {
+    const at = this.houseToWorld(w, swing);
+    for (; h < 10; h += 0.4) {
+      const { boom, arm } = excavatorIk(r, h, EXCAVATOR.stick);
+      if (this.frontClip(w, boom, arm, curl, 0, at) <= 0) break;
+    }
+    return h;
+  }
+  /** Reach (m) to lift a load to at height `h`: `r`, or the stick pulled in from there as far as the bucket, closed
+   *  all the way, needs to hold its mouth well up (a stick swung up past that tips it forward). */
+  private carryReach(r: number, h: number) {
+    for (r = Math.max(3.5, r); r > 3.5; r = Math.max(3.5, r - 0.25)) {
+      const { boom, arm } = excavatorIk(r, h, EXCAVATOR.stick);
+      if (Math.sin(boom + arm - (CURL_MAX - EXCAVATOR.bucketZero) + EXCAVATOR.mouth) > 0.6) break;
+    }
+    return r;
+  }
+  /** Count the time the teeth have not got nearer where the cut wants them (`off` m away now), nor filled the bucket. */
+  private cutProgress(off: number, filling: boolean, dt: number) {
+    if (off < this.cutBest - 0.01 || filling) { this.cutBest = Math.min(this.cutBest, off); this.cutBlockT = 0; }
+    else this.cutBlockT += dt;
   }
   private rel(px: number, pz: number) {
     const ang = Math.atan2(px - this.x, pz - this.z);
@@ -132,7 +381,7 @@ export class Excavator extends Vehicle {
     if (t && t.type === 'dig') this.dig(w, t, dt);
     else {
       this.wait = '';
-      this.pose(dt, 0, 4.2, 0.6, 1.2, 1.5);
+      this.pose(w, dt, 0, 4.2, 0.6, 1.2, 1.5);
       if (!this.arrived) this.drive(w, dt);
       this.setState('idle');
     }
@@ -167,16 +416,29 @@ export class Excavator extends Vehicle {
         return false;
       }
       case 'travel':
-        this.pose(dt, 0, 4.5, 1.2, 1.4, 1.5);
+        // (carried high enough to clear a ramp coming up in front of the tracks)
+        this.pose(w, dt, 0, 4.5, 1.7, 1.4, 1.5);
         this.setState('travel');
         if (this.drive(w, dt)) { this.phase = 'select'; t.state = 'preparing'; }
         return true;
       case 'select': {
         // (waiting for the lagging boards: looked at again every 2 s)
         if (this.wait === 'lagging' && Math.floor(this.stateT / 2) === Math.floor((this.stateT - dt) / 2)) return false;
-        this.dv = pit.digTarget(w, this.x, this.z);
+        this.dv = pit.digTarget(w, this.x, this.z, undefined, undefined, (vx, vz) => !!this.digAngle(w, vx, vz));
+        if (this.dv >= 0) this.reachMoves = 0;
+        // soil within reach of this stand, but none the bucket gets into cleanly from here (digAngle)
+        const any = this.dv < 0 ? pit.digTarget(w, this.x, this.z) : -1;
+        let alt: { x: number; z: number } | null = null;
+        if (any >= 0 && this.reachMoves < 1) {
+          // on to another stand once (bestStand counts what is in reach, not how the bucket gets to it) ...
+          alt = pit.bestStand(w, this.x, this.z, [...this.others(w, t.d.pit), { x: this.x, z: this.z }]);
+          if (alt) this.reachMoves++;
+        }
+        // ... and from there, still none: dig it at the nearest angle that works (the strip along a lagged wall:
+        // left undug, the boards could go no deeper and the excavator waited on them for good)
+        if (any >= 0 && !alt) this.dv = any;
         if (this.dv < 0) {
-          const stand = pit.bestStand(w, this.x, this.z, this.others(w, t.d.pit));
+          const stand = alt ?? pit.bestStand(w, this.x, this.z, this.others(w, t.d.pit));
           // nothing to dig from here or anywhere better, and soil left that the lagging boards are not yet down to
           // (a deep pit dug ahead of its laborers): it waits for them, keeping the job, not dropping it to be handed
           // straight back
@@ -191,6 +453,11 @@ export class Excavator extends Vehicle {
           return false;
         }
         if (this.wait === 'lagging') this.wait = '';
+        {
+          const vx = (this.dv % TW) + LOT.x0, vz = ((this.dv / TW) | 0) + LOT.z0;
+          this.digCurl = this.digAngle(w, vx, vz) ?? PEN_CURL;
+          this.digAbove = this.approachHeight(w, vx, vz);
+        }
         const cur = pit.spots[this.id];
         if (!cur || !pit.spotInReach(w, this.x, this.z, cur) || !pit.spotValid(w, cur)) {
           const spot = pit.truckSpot(w, this.x, this.z, truckWay(w, pit, this));
@@ -204,27 +471,48 @@ export class Excavator extends Vehicle {
         const hv = w.terrain.h[this.dv] - this.y;
         const { swing, r } = this.rel(vx, vz);
         this.setState('digging');
-        if (this.phase === 'toDig' && (this.pose(dt, swing, r + 0.5, hv + 1.6, -0.5) || this.stateT > 5)) { this.phase = 'penetrate'; this.stateT = 0; }
+        if (this.phase === 'toDig' && (this.pose(w, dt, swing, r + 0.5, hv + this.digAbove, this.digCurl - 0.3)
+          || (this.stateT > 8 && Math.abs(angleDiff(this.swing, swing)) < 0.15) || this.stateT > 20)) {
+          this.phase = 'penetrate'; this.stateT = 0; this.cutBlockT = 0; this.cutBest = 1e9;
+        }
         else if (this.phase === 'penetrate') {
-          const tooth = this.cutPose(w, dt, swing, r + 0.17, -0.2, 0.04);
-          if ((tooth.done && tooth.inCut) || this.stateT > 4) { this.phase = 'drag'; this.stateT = 0; }
+          const tooth = this.cutPose(w, dt, swing, r + 0.17, this.digCurl, 0.04);
+          this.cutProgress(tooth.off, false, dt);
+          if ((tooth.done && tooth.inCut) || this.stateT > 4 || this.cutBlockT > CUT_BLOCK_T) { this.phase = 'drag'; this.stateT = 0; this.cutBlockT = 0; this.cutBest = 1e9; }
         }
         else if (this.phase === 'drag') {
-          // the bucket fills progressively as it is dragged through the cut (terrain follows step by step)
-          const tooth = this.cutPose(w, dt, swing, Math.max(2.3, r - 0.86), 1.24, 0.065);
-          const done = tooth.done || this.stateT > 5.0 || this.fill >= 0.999;
+          // the bucket fills progressively as it is dragged through the cut (terrain follows step by step), turning
+          // teeth-up as it fills: it scoops
+          const tooth = this.cutPose(w, dt, swing, Math.max(2.3, r - 0.86), {
+            attack: DRAG_ATTACK + (SCOOP_ATTACK - DRAG_ATTACK) * clamp(this.fill / SCOOP_FILL, 0, 1),
+            maxFloor: this.fill > 0.15 ? LOADED_FLOOR : undefined }, 0.065);
+          const fill0 = this.fill;
+          // done at the end of the pull, where the ground stops the teeth (the edge of a bank it is pulling over), or
+          // full; with soil in it, once its mouth is turned up
+          const mouth = Math.sin(this.boom + this.arm - (this.bucket - EXCAVATOR.bucketZero) + EXCAVATOR.mouth);
+          const mouthUp = this.fill < 0.15 || mouth > 0.25;
+          const done = (tooth.done || tooth.reached || this.cutBlockT > CUT_BLOCK_T || this.fill >= 0.98) && mouthUp || this.stateT > 5.0;
           const room = BUCKET_VOL * (1 - this.fill);
-          const want = tooth.inCut ? Math.min(room, BUCKET_VOL * 0.73 * dt) : 0;
+          // (skimming with its mouth still turned down, it takes the soil in more slowly than once it scoops it up)
+          const want = tooth.inCut ? Math.min(room, BUCKET_VOL * 0.73 * dt * clamp(1 + mouth / 1.5, 0.6, 1)) : 0;
           const dx = tooth.x - vx, dz = tooth.z - vz;
           const offset = Math.min(0.72, 0.78 / Math.max(0.1, Math.hypot(dx, dz)));
           if (want > 1e-4) this.fill += w.terrain.dig(vx + dx * offset, vz + dz * offset, want, 1.35) / BUCKET_VOL;
+          this.cutProgress(tooth.off, this.fill > fill0 + 1e-4, dt);
           if (!done) return true;
           if (this.fill < 0.05) this.fill += w.terrain.dig(vx, vz, BUCKET_VOL * 0.55, 1.35) / BUCKET_VOL;
           const got = this.fill * BUCKET_VOL;
           this.phase = got > 0.05 ? 'lift' : 'select';
-          this.lr = Math.max(3.5, this.pr - 0.6); this.lh = Math.max(this.ph, 1.0) + 2.6;
+          // lifted clear of the ground it came out of (the scoop has brought the teeth up some way already), no higher
+          // than the bucket can hold its mouth up at (pose keeps it clear of a bank on the way round)
+          const at = this.houseToWorld(w), teeth = excavatorTooth(this.boom, this.arm, this.bucket), p = at(teeth.r, teeth.h);
+          this.lh = Math.max(this.ph, Math.min(CARRY_TOP, Math.max(this.ph + 0.6, w.groundY(p.x, p.z) - at(0, 0).h + 3.6, 3.6)));
+          this.lr = this.carryReach(this.pr - 0.6, this.lh);
           const spot = pit.spots[this.id];
           this.ls = spot ? this.swing + angleDiff(this.swing, this.rel(spot.x, spot.z).swing) * 0.3 : this.swing;
+          // (higher, past a bank there, if the bucket would not clear it)
+          this.lh = this.clearHeight(w, this.ls, this.lr, this.lh, CURL_MAX);
+          this.stateT = 0;
           w.stats.add('dug', got);
         }
         return true;
@@ -233,8 +521,11 @@ export class Excavator extends Vehicle {
         this.setState('digging');
         // keep the load mouth-up: while the stick is still tucked in under the machine, a full curl would tip the
         // mouth forward, so curl only as far as holds it level, reaching full curl as the stick swings out
-        const carry = clamp(excavatorLevelCurl(this.boom, this.arm), 1.0, 1.85);
-        if (this.pose(dt, this.ls, this.lr, this.lh, carry)) this.phase = 'toDump';
+        const carry = clamp(excavatorLevelCurl(this.boom, this.arm), 1.0, CURL_MAX);
+        const pr = this.pr, ph = this.ph;
+        // (or as near as the ground lets it get, swung round: no further to go)
+        if (this.pose(w, dt, this.ls, this.lr, this.lh, carry)
+          || (this.stateT > 1 && Math.abs(angleDiff(this.swing, this.ls)) < 0.03 && Math.hypot(this.pr - pr, this.ph - ph) < 1e-3)) this.phase = 'toDump';
         return true;
       }
       case 'toDump': {
@@ -243,7 +534,7 @@ export class Excavator extends Vehicle {
         const truck = tid && pit.loading[this.id] === tid ? (w.ent(tid) as DumpTruck | undefined) : undefined;
         if (!truck || !truck.active || truck.state !== 'loading') {
           this.wait = 'noTruck'; this.setState('waitTruck');
-          this.pose(dt, this.swing, this.lr, this.lh, 1.85, 1);
+          this.pose(w, dt, this.swing, this.lr, this.lh, CURL_MAX, 1);
           this.reviewSpot(w, pit);
           // if digging cut off the truck route to our loading spot, pick a fresh reachable spot
           this.reposT += dt;
@@ -273,7 +564,7 @@ export class Excavator extends Vehicle {
         const bx = truck.x - Math.sin(truck.yaw) * 1.6, bz = truck.z - Math.cos(truck.yaw) * 1.6;
         const { swing, r } = this.rel(bx, bz);
         this.setState('loading');
-        if (this.pose(dt, swing, r, truck.y - this.y + 4.1, 1.85)) this.phase = 'dump';
+        if (this.pose(w, dt, swing, r, truck.y - this.y + 4.1, CURL_MAX)) this.phase = 'dump';
         return true;
       }
       case 'dump': {
@@ -281,7 +572,7 @@ export class Excavator extends Vehicle {
         const tid = bay ? (w.locks.m['slot:' + this.id]?.holders[0] ?? 0) : pit.loading[this.id];
         const truck = tid && pit.loading[this.id] === tid ? (w.ent(tid) as DumpTruck | undefined) : undefined;
         // soil pours out once the bucket has opened past ~1.1 rad, landing in the bed as it goes
-        const done = this.pose(dt, this.swing, this.pr, this.ph, -0.9, 0.01);
+        const done = this.pose(w, dt, this.swing, this.pr, this.ph, -0.9, 0.01);
         const pour = done ? this.fill : this.bucket < 1.1 ? Math.min(this.fill, 0.85 * dt) : 0;
         if (pour > 0) { this.fill -= pour; if (truck) truck.load += pour * BUCKET_VOL; }
         if (done) {

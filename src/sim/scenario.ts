@@ -126,6 +126,7 @@ export function baseSite(seed = 20261130, o: SiteOpts = {}): World {
     if (w.roads.at(i, j) === 2) { const x = tileCx(i), z = tileCz(j); T.setSurfRect(x - 3, z - 3, x + 3, z + 3, SURF.gravel); }
   }
   T.setSurfRect(YARD_RECT.x0, YARD_RECT.z0, YARD_RECT.x1, YARD_RECT.z1 + 3, SURF.compacted);
+  T.setSurfRect(-11.4, -31.5, YARD_RECT.x0, -26.5, SURF.compacted);   // under the blocks pads west of the yard
   T.setSurfRect(38, -44, 64, -22, SURF.compacted);
   T.setSurfRect(-30, -42, -10, -26, SURF.compacted);
   T.setSurfRect(53, 14, 64, 44, SURF.soil);

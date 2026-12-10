@@ -197,3 +197,33 @@ test('up to six queued workers board and disembark together in one wave instead 
   assert.ok(maxSimultaneousBoarding >= 4, `workers boarded simultaneously (peak=${maxSimultaneousBoarding})`);
   assert.ok(departed && finished, 'all 6 workers rode up and disembarked together quickly');
 });
+
+test('a call from the top floor is answered while the floors below keep calling (no starvation)', () => {
+  const w = greenfield();
+  const lift = w.hoistFor('A')!;
+  const place = (wk: Worker, from: number, to: number, lane: number) => {
+    wk.mode = 'b'; wk.bId = 'A'; wk.level = from;
+    wk.steps = [{ k: 'v', b: 'A', to }];
+    wk.x = lift.x + HOIST.exitX; wk.z = lift.z + lane;
+    wk.updateY(w);
+    lift.request(wk.id, from, to, w.t);
+  };
+  const mk = () => { const wk = new Worker(); w.add(wk); wk.onSite = true; return wk; };
+  // two people shuttling between 0 and 1, each calling again as soon as they are off: someone gets on wherever
+  // someone got off, so the car is never empty
+  const shuttle = [{ wk: mk(), from: 0, to: 1, lane: -HOIST.queueLane }, { wk: mk(), from: 1, to: 0, lane: HOIST.queueLane }];
+  for (const s of shuttle) place(s.wk, s.from, s.to, s.lane);
+  const top = mk();
+  place(top, 3, 0, -HOIST.queueLane);
+  let rodeAt = -1;
+  for (let tick = 0; tick < 600 / SIM_DT; tick++) {
+    w.t += SIM_DT;
+    lift.update(w, SIM_DT);
+    for (const s of shuttle) if (!s.wk.inHoist && !lift.reqs.some((r) => r.w === s.wk.id)) place(s.wk, s.from, s.to, s.lane);
+    if (rodeAt < 0 && top.inHoist) rodeAt = w.t;
+    if (top.level === 0 && !top.inHoist) break;
+  }
+  assert.ok(rodeAt >= 0, 'the top-floor caller got a ride within 10 minutes');
+  assert.ok(rodeAt < 240, `picked up within 4 minutes of calling (${rodeAt.toFixed(0)} s)`);
+  assert.equal(top.level, 0, 'and was taken down');
+});

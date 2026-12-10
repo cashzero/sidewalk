@@ -327,9 +327,16 @@ export function initialPads(): PadDef[] {
   // two rows facing a shared 4.6 m forklift aisle (formwork worked from the north, the rest from the south);
   // room is left for forklifts working beside trucks in both delivery bays (east of x 12, north of z -27.6)
   for (const x of [-4.4, -1.3, 1.8, 4.9, 8.0, 11.1]) add('formwork', x, -35.9, 5);
-  add('blocks', -6.6, -28.8, 8);
+  // (each pad stands 0.4 m or more off the next: the blocks pad used to butt onto the first facade pad, x -5.4)
+  add('blocks', -7.0, -28.8, 8);
   for (const x of [-3.8, -0.2, 3.4]) add('facade', x, -28.8, 4);
   for (const x of [6.8, 9.6]) add('mep', x, -28.8, 6);
+  // a second blocks pad, west of the first (2026-12-10): one held a single truckload, and the blocks ran out on the
+  // floors while the next was on its way (docs/TRAFFIC.md T31); every material's yard now holds two loads or more.
+  // Last in the list, so the pads above keep the ids saves know them by (World.load adds it to older saves); pad17,
+  // as saves from before 2026-12-07 have pad15 and pad16 for the two pads of laydown B (since taken out)
+  n = 17;
+  add('blocks', -9.8, -28.8, 8);
   return pads;
 }
 export const PAD_SIZE: Record<Material, [number, number]> = {
@@ -360,12 +367,13 @@ P('generator', 33, -40.5, 0);
 // Rebar workshop
 P('rebarShed', -21, -34, 0, 16, 10, 5.5);
 // Pipe stacks / misc materials
-P('pipeStack', -40, -38, 0); P('pipeStack', -45, -38, 0.1); P('pipeStack', -50, -38.5, -0.05);
+// (stacks squared to the site and in line, each clear of the next: the two cable reels used to stand inside each other)
+P('pipeStack', -40, -38, 0); P('pipeStack', -45, -38, 0); P('pipeStack', -50, -38, 0);
 // (props stand off the roads and clear of every vehicle's way, tools/test/props.test.ts: the second skip used to stand
 // in R4's eastbound lane, where every mixer bound for pump B drove through it; the open ground north of R2 west of the
 // rebar shed is where mixers turn round)
-P('pallets', -55, -38, 0); P('pallets', -58, -34, 0.3); P('skip', -60, -40, Math.PI / 2); P('skip', -33.5, -31, 0);   // beside the rebar shed (offcuts)
-P('sandPile', -40, -31, 0); P('cableReel', -46, -31, 0); P('cableReel', -47.5, -31.4, 0);
+P('pallets', -55, -38, 0); P('pallets', -58, -34, 0); P('skip', -60, -40, Math.PI / 2); P('skip', -33.5, -31, 0);   // beside the rebar shed (offcuts)
+P('sandPile', -40, -31, 0); P('cableReel', -46, -31, 0); P('cableReel', -48.2, -31, 0);
 P('formStack', -56, -29, 0); P('formStack', -56, -25, 0);
 // light towers face the middle of the site; each stands clear of the roads' corner sweeps, of where trucks turn round
 // and of the ways in and out of the bays and work areas (at (-62, -12) mixers turning off R2 onto R5 clipped one, at
@@ -374,7 +382,9 @@ P('formStack', -56, -29, 0); P('formStack', -56, -25, 0);
 for (const [x, z] of [[-62.5, -27], [62.5, 6], [-17, -26], [11, 17], [24, -5]]) P('lightTower', x, z, Math.atan2(-x, -z));
 P('guardHouse', 28.9, -42, 0); // the one guard house, at the one gate
 P('wheelWash', WHEEL_WASH.x, WHEEL_WASH.z, 0);
-P('jersey', 33.8, -44 + 0.6, 0); P('jersey', 14.2, -44 + 0.6, 0);
+// (the west barrier stops short of the wheel wash's spray rail, the sign board stands clear east of the east barrier:
+// they used to stand inside each other)
+P('jersey', 33.8, -44 + 0.6, 0); P('jersey', 13.8, -44 + 0.6, 0);
 // Cones only mark parking bays 1–3: a row along each bay's far side (away from the road), clear of
 // the approach and exit sweeps and of a pump's tail swing pulling out. Derived from the bay
 // definitions, so the markers follow the bays. (Loose rows at the road edge used to stand where
@@ -386,9 +396,8 @@ for (const id of ['park1', 'park2', 'park3']) {
   const side = Math.sign((p.x - a.x) * rx + (p.z - a.z) * rz) || 1;   // the bay's side of the road
   P('cones', p.x + rx * side * BAY_MARK_OFF, p.z + rz * side * BAY_MARK_OFF, p.yaw - Math.PI / 2);
 }
-P('signBoard', 32, -43.3, 0);
+P('signBoard', 38.7, -43.3, 0);
 P('canteen', 60.5, -27, Math.PI / 2, 2.44, 9.1, 2.6);
-P('bench', 56.5, -28, Math.PI / 2);
 P('meetingArea', 54, -27, 0);
 export const REST_POINT: V2 = { x: 55, z: -28.5 };
 

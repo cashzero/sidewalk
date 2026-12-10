@@ -32,6 +32,9 @@ export class Inventory {
   formworkOwned = 0;
   orders: Order[] = [];
   nextOrder = 1;
+  /** Room on each yard pad (by store id) held for the loads of trucks on their way in, not yet given an unloading
+   *  task (Flatbed.resv; summed again on every logistics update, Logistics.holdRoom). Nothing else takes it. */
+  held: Record<string, number> = {};
   spent: Record<string, number> = {};
   /** Spending per day (key: days since the scenario's first day, as a string) and category. */
   daily: Record<string, Record<string, number>> = {};
@@ -50,10 +53,10 @@ export class Inventory {
   }
   total(s: Store): number { let n = 0; for (const m of MATERIALS) n += s.stock[m]; return n; }
   totalIn(s: Store): number { let n = 0; for (const m of MATERIALS) n += s.inbound[m]; return n; }
-  /** Free space accounting for inbound commitments. */
+  /** Free space accounting for inbound commitments and room held for trucks on their way in. */
   space(s: Store, m: Material): number {
     if (s.kind !== 'stage' && s.material !== m) return 0;
-    return s.cap - this.total(s) - this.totalIn(s);
+    return s.cap - this.total(s) - this.totalIn(s) - (this.held[s.id] ?? 0);
   }
   available(s: Store, m: Material): number { return s.stock[m] - s.reserved[m]; }
   pads(m?: Material, kind: StoreKind = 'pad'): Store[] {

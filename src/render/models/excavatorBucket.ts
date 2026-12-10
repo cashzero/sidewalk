@@ -1,8 +1,10 @@
 import * as THREE from 'three';
-import { EXCAVATOR } from '../../sim/earthmoverGeometry.ts';
+import { BUCKET, EXCAVATOR, TY, TZ, UY, UZ, bucketSection, bucketYZ } from '../../sim/earthmoverGeometry.ts';
 
 /**
- * Backhoe bucket section shared by the Blender asset (tools/blender/excavator.py) and the procedural fallback.
+ * Backhoe bucket section shared by the Blender asset (tools/blender/excavator.py), the procedural fallback and the
+ * simulation's terrain-clearance checks: the bowl itself (`BUCKET`, `bucketYZ`, `bucketSection`) is defined in
+ * src/sim/earthmoverGeometry.ts.
  *
  * Bucket frame: origin on the stick pin, +z along the stick and +y toward the link pin at zero curl.
  * The bowl is laid out in its own (f, u) frame: f runs along the floor out to the teeth, u rises from the floor
@@ -10,40 +12,7 @@ import { EXCAVATOR } from '../../sim/earthmoverGeometry.ts';
  * the bucket scoops toward the machine, holds its load mouth-up while carrying and faces down at full dump.
  * The tooth tips stay on the simulated tooth point (`EXCAVATOR.toothY/toothZ`).
  */
-export const BUCKET = {
-  tooth: 0.26,                 // tooth length beyond the cutting edge
-  shell: 0.05,                 // wrap plate thickness
-  inner: 0.60, outer: 0.66,    // cheek half widths (inside / outside faces)
-  floor: 0.38, heel: 0.48,     // flat floor length, heel radius
-  back: 0.86, corner: 0.14,    // back plate distance from the cutting edge, top corner radius
-  top: 1.0, front: 0.30,       // top plate height above the floor, its front edge behind the cutting edge
-} as const;
-
-const DIR_Y = -0.877, DIR_Z = -0.485, DIR_L = Math.hypot(DIR_Y, DIR_Z);
-const TY = DIR_Y / DIR_L, TZ = DIR_Z / DIR_L;   // floor / tooth direction
-const UY = -TZ, UZ = TY;                        // floor normal, into the bowl
-const EDGE_Y = EXCAVATOR.toothY - BUCKET.tooth * TY, EDGE_Z = EXCAVATOR.toothZ - BUCKET.tooth * TZ;
-
-/** Bucket-frame (y, z) of a point given in the bowl's own (f, u) frame. */
-export function bucketYZ(f: number, u: number): [number, number] {
-  return [EDGE_Y + f * TY + u * UY, EDGE_Z + f * TZ + u * UZ];
-}
-
-/** Bowl section (f, u) from the cutting edge round the heel and back plate to the top front edge, offset d outward. */
-export function bucketSection(d: number): [number, number][] {
-  const b = BUCKET, out: [number, number][] = [[0, -d], [-b.floor, -d]];
-  for (let k = 1; k <= 5; k++) {
-    const a = ((-90 - 18 * k) * Math.PI) / 180;
-    out.push([-b.floor + (b.heel + d) * Math.cos(a), b.heel + (b.heel + d) * Math.sin(a)]);
-  }
-  const cf = -b.back + b.corner, cu = b.top - b.corner;
-  for (let k = 0; k <= 3; k++) {
-    const a = ((180 - 30 * k) * Math.PI) / 180;
-    out.push([cf + (b.corner + d) * Math.cos(a), cu + (b.corner + d) * Math.sin(a)]);
-  }
-  out.push([-b.front, b.top + d]);
-  return out;
-}
+export { BUCKET, bucketSection, bucketYZ };
 
 /** Outward mouth normal in the (f, u) frame: perpendicular to the chord from the cutting edge to the top front edge. */
 const MOUTH_L = Math.hypot(BUCKET.top, BUCKET.front);

@@ -120,6 +120,8 @@ export const detailMessages = [
   "在途|In transit|En tránsito|Unterwegs|En transit|輸送中|在途",
   "自動|Auto|Auto|Auto|Auto|自動|自动",
   "· {0} 後出貨|· dispatches in {0}|· sale en {0}|· Versand in {0}|· départ dans {0}|・{0}後に出荷|· {0} 后出货",
+  "· 材料場沒有空位，暫緩出車|· held back: no room in the yard|· retenido: sin espacio en el patio|· zurückgehalten: kein Platz im Lager|· retenu : pas de place au parc|・資材置場に空きがないため出荷保留|· 材料场没有空位，暂缓出车",
+  "· 卸貨區已滿，暫緩出車|· held back: unloading bays full|· retenido: zonas de descarga ocupadas|· zurückgehalten: Entladeplätze belegt|· retenu : aires de déchargement occupées|・荷下ろし場が埋まっているため出荷保留|· 卸货区已满，暂缓出车",
   "沒有在途訂單|No incoming orders|No hay pedidos en camino|Keine offenen Lieferungen|Aucune livraison en cours|納入予定の注文はありません|没有在途订单",
   "訂單|Orders|Pedidos|Bestellungen|Commandes|注文|订单",
   "{0} 等候頂升|Climb pending: {0}|Pendientes de trepado: {0}|Warten auf Klettern: {0}|En attente de télescopage : {0}|{0}件がせり上げ待ち|{0} 等候顶升",

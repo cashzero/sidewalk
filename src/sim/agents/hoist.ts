@@ -3,7 +3,10 @@ import { Entity } from '../entity.ts';
 import type { World } from '../world.ts';
 import type { Worker } from './worker.ts';
 
-interface Req { w: number; from: number; to: number }
+/** How long (sim s) a caller waits before an empty car goes to them first (Hoist.pickNext). */
+const HOIST_AGE = 90;
+/** A call: who, from and to which floor, and when (sim s; older saves have none). */
+interface Req { w: number; from: number; to: number; t?: number }
 
 // Fill from the back on either side of the central aisle. Spacing fits the workers' standing width.
 const RIDER_SLOTS = [.54, 0, -.54].flatMap((dx) => [-HOIST.queueLane, HOIST.queueLane].map((z) => ({ x: HOIST.carX + dx, z })));
@@ -43,9 +46,9 @@ export class Hoist extends Entity {
     delete this.riderSlots[wid];
     if (this.boarding === wid) this.boarding = this.boardingIds[0] ?? 0;
   }
-  request(wid: number, from: number, to: number) {
+  request(wid: number, from: number, to: number, t = 0) {
     if (from === to) return;
-    if (!this.reqs.find((r) => r.w === wid)) this.reqs.push({ w: wid, from, to });
+    if (!this.reqs.find((r) => r.w === wid)) this.reqs.push({ w: wid, from, to, t });
   }
 
   override update(w: World, dt: number) {
@@ -122,12 +125,29 @@ export class Hoist extends Entity {
   private moveRiders(w: World, dt: number) {
     this.clearing = 0;
     if (this.exiting.length) {
-      // Everyone alighting at this floor steps straight out together along their own lane.
-      for (const id of this.exiting.slice()) {
+      // Everyone alighting at this floor steps out through the middle of the doorway, between the two rows of people
+      // waiting at the sides (Worker.rideHoist), one after another: nobody steps on while someone in front of them
+      // — getting off before them or already out on the landing — is within a step.
+      const ex = this.x + HOIST.exitX, ez = this.z;
+      const order = this.exiting.slice().sort((a, b) => (w.ent(a)?.x ?? 0) - (w.ent(b)?.x ?? 0) || a - b);
+      for (const id of order) {
         const r = w.ent(id) as Worker | undefined;
         if (!r) { this.cancel(id); continue; }
-        if (this.walk(r, this.x + HOIST.exitX, r.z, dt)) {
-          r.inHoist = false;
+        const dx = ex - r.x, dz = ez - r.z, d = Math.hypot(dx, dz) || 1, before = order.slice(0, order.indexOf(id));
+        // (or whom the next step would close in on: two side by side both making for the middle of the doorway)
+        const k = Math.min(1, (1.35 * dt) / d), nx = r.x + dx * k, nz = r.z + dz * k;
+        const blocked = w.workers().some((o) => {
+          if (o === r || !o.onSite || o.mode !== r.mode || o.bId !== r.bId || Math.abs(o.y - r.y) >= 1) return false;
+          if (this.exiting.includes(o.id) && !before.includes(o.id)) return false;
+          const od = Math.hypot(o.x - r.x, o.z - r.z), nd = Math.hypot(o.x - nx, o.z - nz);
+          if (nd < 0.55 && nd < od) return true;
+          return od < 0.62 && ((o.x - r.x) * dx + (o.z - r.z) * dz) / d > 0.05 && Math.abs(((o.x - r.x) * dz - (o.z - r.z) * dx) / d) < 0.45;
+        });
+        // (someone who will not move off the landing: step past them after a while)
+        if (blocked && (r.crowdT += dt) < 4) continue;
+        if (blocked && r.crowdT - dt < 4) w.stats.count('hoistExitPush');
+        if (this.walk(r, ex, ez, dt)) {
+          r.inHoist = false; r.crowdT = 0;
           r.level = this.target;
           this.cancel(r.id);
         }
@@ -185,17 +205,24 @@ export class Hoist extends Entity {
    *  still walking to the landing are only visited when nobody is waiting anywhere — otherwise one
    *  slow (or stuck) caller kept the car cycling its doors on that floor. */
   private pickNext(w: World, b: { levelY(k: number): number }): number | null {
-    const stops = new Set<number>();
+    const stops = new Set<number>(), old = this.aged(w);
     for (const id of this.riders) { const rq = this.reqs.find((r) => r.w === id); if (rq) stops.add(rq.to); }
     if (this.hasRoom()) {
       for (const r of this.reqs) {
         if (this.riders.includes(r.w) || !this.atLanding(w, r)) continue;
         const rd = Math.sign(r.to - r.from);
-        if (!this.riders.length || rd === this.sweep) stops.add(r.from);
+        if ((!this.riders.length || rd === this.sweep) && this.onTheWay(r, old)) stops.add(r.from);
       }
     }
     if (!stops.size) for (const r of this.reqs) if (!this.riders.includes(r.w)) stops.add(r.from);
     if (!stops.size) return null;
+    // an empty car goes first to whoever has waited longest, once that is over HOIST_AGE: nearest-first alone left the
+    // top floor waiting for good while the floors below kept calling
+    if (old && !this.riders.length) {
+      const dy = hoistStopY(b, old.from) - this.carY;
+      if (Math.abs(dy) > 0.05) this.sweep = Math.sign(dy);
+      return old.from;
+    }
     // don't reopen on this floor when nobody here boards or alights and there is somewhere else to go
     if (stops.size > 1 && Math.abs(hoistStopY(b, this.target) - this.carY) < 0.05 && !this.busyHere(w)) stops.delete(this.target);
     let best: number | null = null, bd = Infinity;
@@ -208,14 +235,31 @@ export class Hoist extends Entity {
     if (best !== null) { const dy = hoistStopY(b, best) - this.carY; if (Math.abs(dy) > 0.05) this.sweep = Math.sign(dy); }
     return best;
   }
+  /** The call waiting longest, once that is over HOIST_AGE, with its caller at the landing (not yet riding). */
+  private aged(w: World): Req | null {
+    let old: Req | null = null;
+    for (const r of this.reqs) {
+      if (this.riders.includes(r.w) || w.t - (r.t ?? 0) <= HOIST_AGE || !this.atLanding(w, r)) continue;
+      if (!old || (r.t ?? 0) < (old.t ?? 0)) old = r;
+    }
+    return old;
+  }
+  /** With `old` waiting (aged), only riders getting off on the way to its floor get on: otherwise, with someone
+   *  getting on wherever someone got off, the car never came empty and never went to it. */
+  private onTheWay(r: Req, old: Req | null): boolean {
+    if (!old || r.from === old.from) return true;
+    return (r.to - r.from) * (old.from - r.from) > 0 && Math.abs(r.to - r.from) <= Math.abs(old.from - r.from);
+  }
   private busyHere(w: World): boolean {
     const lvl = this.target;
-    return this.riders.some((id) => this.reqs.find((r) => r.w === id)?.to === lvl) || this.reqs.some((r) => r.from === lvl && !this.riders.includes(r.w) && this.atLanding(w, r));
+    const old = this.aged(w);
+    return this.riders.some((id) => this.reqs.find((r) => r.w === id)?.to === lvl) || this.reqs.some((r) => r.from === lvl && !this.riders.includes(r.w) && this.atLanding(w, r) && this.onTheWay(r, old));
   }
   private board(w: World) {
     if (!this.hasRoom()) return false;
+    const old = this.aged(w);
     const waiting = this.reqs
-      .filter((r) => r.from === this.target && !this.riders.includes(r.w) && this.atLanding(w, r))
+      .filter((r) => r.from === this.target && !this.riders.includes(r.w) && this.atLanding(w, r) && this.onTheWay(r, old))
       .map((r) => ({ r, e: w.ent(r.w) as Worker }))
       .sort((a, b) => b.e.x - a.e.x || a.r.w - b.r.w);
     let admitted = 0;

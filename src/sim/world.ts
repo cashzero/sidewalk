@@ -5,7 +5,7 @@ import {
   SIM_DT, TS, START_MIN, WORK_START_MIN, WORK_END_MIN, LUNCH_START_MIN, LUNCH_END_MIN, WAGE_PER_DAY, NIGHT_WAGE_FACTOR, MIN_RENT_MIN, MACHINE_RENT,
   type Material, MATERIALS, LOT, MAP, TILE, MACHINE_DEPLOY_FEE, MACHINE_LABEL, RECRUIT_FEE, TRADE_LABEL, MATERIAL_LABEL, type Trade,
 } from './config.ts';
-import { BUILDINGS, PAD_SIZE, RETIRED_EAST_GATE, padRect } from './layout.ts';
+import { BUILDINGS, PAD_SIZE, RETIRED_EAST_GATE, initialPads, padRect } from './layout.ts';
 import { defaultSite, legacySite, type SiteConfig } from './craneSite.ts';
 import { updateCraneWorks } from './craneWorks.ts';
 import { Terrain } from './terrain.ts';
@@ -340,6 +340,15 @@ export class World {
       if (bd.navBlocked) this.construction.blockBuilding(this, b);
     }
     Object.assign(this.inv, d.inv);
+    this.inv.held = d.inv.held ?? {};   // saves from before trucks held their room on the yard pads
+    // saves from before a pad was added to the site's own yard (the second blocks pad): it is there, empty; and from
+    // before a pad was moved (the first blocks pad, 0.4 m west off the facade pad it butted onto): it goes where the
+    // layout has it, load and all, as the ground it stands on is blocked by the layout (staticBlockers)
+    for (const p of initialPads()) {
+      const s = this.inv.stores[p.id];
+      if (!s) this.inv.addPad(p);
+      else if (s.kind === 'pad' && s.material === p.material && (s.x !== p.x || s.z !== p.z)) { s.x = p.x; s.z = p.z; }
+    }
     // saves from before the cost-only economy: a budget and progress-payment income, no total or daily record
     const inv = this.inv as Inventory & { budget?: number; earned?: number };
     delete inv.budget; delete inv.earned;

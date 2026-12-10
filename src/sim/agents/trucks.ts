@@ -472,6 +472,14 @@ export class Flatbed extends Vehicle {
   /** Outbound crane-part haul-out mode (P4 dismantling): arrives empty, loads dismantled parts onto the bed, then leaves. */
   pickup = false;
   pickupDone = false;
+  /** Room held on the yard pads for its load from the moment it set off ([pad id, units], for the units not yet given
+   *  an unloading task): it never drives in to wait in a bay for room (Logistics.spawnDeliveries, planUnloads). */
+  resv: [string, number][] = [];
+  /** Game minute it first found no room on the yard for what is still on the bed (-1: there is room). */
+  fullSince = -1;
+  /** Taking what is left on the bed back (no room for it, from an older save): gates up, strapped down again, and it
+   *  leaves with it; the rest comes on a later truck (Logistics.planUnloads). */
+  back = 0;
   constructor() {
     super();
     this.kind = 'flatbed'; this.halfL = 5.0; this.halfW = 1.25; this.maxV = 7.5; this.turnR = 8; this.wheelR = 0.5; this.wheelBase = 5.4;
@@ -509,14 +517,16 @@ export class Flatbed extends Vehicle {
         this.wait = this.pickup ? 'loading' : w.logistics.flatbedWait(this);
         const unloadPending = this.pickup
           ? (!this.pickupDone || w.tasks.countBy((t) => t.type === 'lift' && t.d.to?.type === 'truck' && t.d.to.id === this.id) > 0)
-          : (this.units > 0.01 || this.parts.length > 0 || w.tasks.countBy((t) =>
+          : ((this.units > 0.01 && !this.back) || this.parts.length > 0 || w.tasks.countBy((t) =>
             (t.type === 'unload' && t.d.truck === this.id) ||
             (t.type === 'lift' && t.d.from?.type === 'truck' && t.d.from.id === this.id)) > 0);
         if (!this.tanker && this.speed <= 0.05) this.gate = approach(this.gate, unloadPending ? 1 : 0, dt / 3);
         if (!this.tanker && unloadPending && this.gate >= 0.5 && this.speed <= 0.05) {
           this.strapRelease = Math.min(1, this.strapRelease + dt / 2.2);
         }
-        if (!unloadPending && this.gate === 0) this.depart(w);
+        // taking the load back: strapped down again before it leaves
+        if (this.back && !unloadPending && this.speed <= 0.05) this.strapRelease = Math.max(0, this.strapRelease - dt / 2.2);
+        if (!unloadPending && this.gate === 0 && (!this.back || this.strapRelease <= 0)) this.depart(w);
         break;
       }
       case 'leave':
@@ -527,7 +537,7 @@ export class Flatbed extends Vehicle {
     this.j[2] = MAT_CODE(this.mat); this.j[3] = this.units; this.j[4] = this.gate; this.j[5] = this.strapRelease;
   }
   depart(w: World) {
-    this.dock = null; this.phase = 'leave';
+    this.dock = null; this.phase = 'leave'; this.resv = [];
     const o = w.inv.orders.find((q) => q.id === this.order); if (o) o.state = 'done';
     this.plan(w, { port: 'WN' });
   }

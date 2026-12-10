@@ -368,6 +368,17 @@ function order(w: World, op: CraneOp, role: number, go: Station, act = 'idle') {
   if (JSON.stringify(t.d.go) !== JSON.stringify(go)) { t.d.go = go; t.d.at = 0; }
   t.d.act = act;
 }
+/** Send `role` to a spot on the ground; another of the crew still standing there (or sent there) from the step
+ *  before goes back to their waiting spot: two people never share a spot. (The rigger slinging a part where an erector
+ *  pinned the jib sections; the second erector carrying a piece down to where the first put theirs.) */
+function orderClear(w: World, op: CraneOp, role: number, at: { x: number; z: number; yaw: number }, act = 'idle') {
+  order(w, op, role, { s: 'g', x: at.x, z: at.z, yaw: at.yaw }, act);
+  for (const r of [ROLE.A, ROLE.B, ROLE.G]) {
+    if (r === role) continue;
+    const t = crewTaskOf(w, op.crew[r]), go = t?.d.go as Station | undefined;
+    if (go?.s === 'g' && Math.hypot(go.x - at.x, go.z - at.z) < 0.8) order(w, op, r, { s: 'wait' }, 'idle');
+  }
+}
 function arrived(w: World, op: CraneOp, role: number) { const t = crewTaskOf(w, op.crew[role]); return !!t && t.d.at === 1; }
 function act(w: World, op: CraneOp, role: number, a: string) { const t = crewTaskOf(w, op.crew[role]); if (t) t.d.act = a; }
 
@@ -1243,7 +1254,7 @@ function liftSection(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: 
     });
     op.lift = t.id; op.ph = 1;
     const rs = rigSpot(w, tc, p);
-    order(w, op, ROLE.G, { s: 'g', x: rs.x, z: rs.z, yaw: rs.yaw }, 'idle');
+    orderClear(w, op, ROLE.G, rs);
     void s;
   }
   const L = opLift(w, op);
@@ -1346,7 +1357,7 @@ function liftTiePart(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: 
     });
     op.lift = t.id; op.ph = 1;
     const rs = rigSpot(w, tc, p);
-    order(w, op, ROLE.G, { s: 'g', x: rs.x, z: rs.z, yaw: rs.yaw }, 'idle');
+    orderClear(w, op, ROLE.G, rs);
   }
   const L = opLift(w, op);
   if (L && tc.taskId === L.id && tc.lift.phase === 'held') { tc.pullYaw = L.d.pullYaw; return R(true); }
@@ -1533,7 +1544,7 @@ function erectPartStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done
     });
     op.lift = t.id; op.ph = 1;
     const rs = rigSpot(w, tc, p);
-    order(w, op, ROLE.G, { s: 'g', x: rs.x, z: rs.z, yaw: rs.yaw }, 'idle');
+    orderClear(w, op, ROLE.G, rs);
   }
   const L = opLift(w, op);
   return R(!!L && mc.taskId === L.id && mc.lift.phase === 'held');
@@ -1628,7 +1639,7 @@ function liftClimbPart(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done
     });
     op.lift = t.id; op.ph = 1;
     const rs = rigSpot(w, tc, p);
-    order(w, op, ROLE.G, { s: 'g', x: rs.x, z: rs.z, yaw: rs.yaw }, 'idle');
+    orderClear(w, op, ROLE.G, rs);
   }
   const L = opLift(w, op);
   if (L && tc.taskId === L.id && tc.lift.phase === 'held') { tc.pullYaw = L.d.pullYaw; return R(true); }
@@ -1822,7 +1833,7 @@ function haulPadStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done: 
   p.op = op.id; p.bed = loaded;
   s.grp = g0; s.loaded = loaded + 1;
   const rs = rigSpot(w, tc, p);
-  order(w, op, ROLE.G, { s: 'g', x: rs.x, z: rs.z, yaw: rs.yaw }, 'idle');
+  orderClear(w, op, ROLE.G, rs);
   const t = w.tasks.add(w, {
     type: 'lift', prio: 30, kinds: byMobile ? ['mobileCrane'] : ['towerCrane'], fixed: byMobile ? mc!.id : tc.id,
     x: p.x, z: p.z, zone: '', b: '', label: `裝車清運 ${PART[p.k].label}`,
@@ -1900,7 +1911,7 @@ function liftRoofCraneStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { 
     });
     op.lift = t.id; op.ph = 1;
     const rs = rigSpot(w, tc, p);
-    order(w, op, ROLE.G, { s: 'g', x: rs.x, z: rs.z, yaw: rs.yaw }, 'idle');
+    orderClear(w, op, ROLE.G, rs);
   }
   const L = opLift(w, op);
   return R(!!L && tc.taskId === L.id && tc.lift.phase === 'held');
@@ -1993,7 +2004,9 @@ function rcCarryDownStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { do
     if (!arrived(w, op, role)) return R(false);
     if (wk) { wk.carry = 'scaffold'; wk.carryAmt = 1; }
     op.ph = 1;
-    order(w, op, role, { s: 'g', x: pad.x, z: pad.z + CRANE_PAD.d / 2 + 0.6, yaw: Math.PI }, 'idle');
+    // (put down past the end of the row the crew waits in beside the pad, waitSpot: in the middle of it the carrier
+    // had to stand where the second erector waits)
+    orderClear(w, op, role, { x: pad.x + 2.6, z: pad.z + CRANE_PAD.d / 2 + 0.6, yaw: Math.PI });
     return R(false);
   }
   if (!arrived(w, op, role)) return R(false);
@@ -2033,7 +2046,7 @@ function liftHmastStep(w: World, tc: TowerCrane, op: CraneOp, s: OpStep): { done
     });
     op.lift = t.id; op.ph = 1;
     const rs = rigSpot(w, tc, p);
-    order(w, op, ROLE.G, { s: 'g', x: rs.x, z: rs.z, yaw: rs.yaw }, 'idle');
+    orderClear(w, op, ROLE.G, rs);
   }
   const L = opLift(w, op);
   return R(!!L && tc.taskId === L.id && tc.lift.phase === 'held');
@@ -2211,6 +2224,12 @@ export function crewTask(w: World, wk: Worker, t: Task, dt: number) {
   // a new station while walking on the ground: give up the old route (not a hoist ride or stairs under way)
   const gk = JSON.stringify(go);
   if (wk.moving && t.d.gk !== gk && wk.steps[0]?.k === 'g' && wk.mode === 'g') wk.steps = [];
+  // held up by a machine within a few cm of where it stands by: it stands by there (the arrival check below; a
+  // slow dozer pushing soil beyond the spot kept resetting the walker's own give-up time, Worker.move pauseT)
+  if (wk.moving && go.s === 'wait' && wk.mode === 'g' && wk.pauseT > 1 && wk.steps.length === 1 && wk.steps[0].k === 'g') {
+    const p = waitSpot(w, tc, (t.d.role as number) ?? 0);
+    if (Math.hypot(wk.x - p.x, wk.z - p.z) < 0.35) { wk.steps = []; wk.pauseT = 0; }
+  }
   if (wk.moving) { wk.move(w, dt); t.d.at = 0; return; }
   t.d.gk = gk;
   const ap = L2W(tc, 0, LADDER.approachZ);
@@ -2235,7 +2254,9 @@ export function crewTask(w: World, wk: Worker, t: Task, dt: number) {
       return;
     case 'g': case 'wait': {
       const p = go.s === 'g' ? go : { ...waitSpot(w, tc, (t.d.role as number) ?? 0), yaw: tc.jackDir + Math.PI };
-      if (wk.mode !== 'b' && Math.hypot(wk.x - p.x, wk.z - p.z) < 0.05) {
+      // (standing by needs no exact spot: the last few cm there could be held up for hours by a machine working
+      // beyond it, src/sim/traffic.ts pedestrianCheck; a spot to work from does)
+      if (wk.mode !== 'b' && Math.hypot(wk.x - p.x, wk.z - p.z) < (go.s === 'wait' ? 0.35 : 0.05)) {
         wk.yaw = p.yaw; wk.anim = t.d.act || 'idle'; wk.speed = 0; t.d.at = 1; return;
       }
       t.d.at = 0;

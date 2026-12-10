@@ -9,9 +9,10 @@ import { approach, clamp } from '../../core/math.ts';
 import { HOIST, hoistStopY } from '../hoistGeometry.ts';
 import { stairFlightWaypoints } from '../interior.ts';
 import type { Elevator } from './elevator.ts';
+import { asideSpot, detourPast, keepRightOnStair, outranks, passed, stairAhead, steer, walker, PASS_STILL } from '../crowd.ts';
 
 export type Loc = { mode: 'g'; x: number; z: number } | { mode: 'b'; b: string; level: number; x: number; z: number };
-type Step =
+export type Step =
   | { k: 'g'; pts: number[] }
   | { k: 'b'; x: number; z: number }
   | { k: 'enter'; b: string }
@@ -39,10 +40,72 @@ export function pickWorkerName(rng: { int(a: number, b: number): number }, trade
 }
 
 const WALK = 1.35;
+/** Lunch on the ground (Worker.restSeat): middle of the first group, under the meeting area canopy (layout.ts). */
+const REST_CENTRE = { x: 54, z: -27 };
+/** People to a group, radius of its ring and distance between groups (m). */
+const REST_N = 5, REST_R = 1.0, REST_PITCH = 3.4;
+/** Distance from a group's middle at which people walk up to their place (m): outside the ring, clear of the next. */
+const REST_OUT = 1.7;
 const LABOR_WAIT = { x: -12.5, z: -24 };
 /** True if (x, z) is on a road tile or within `m` m of one (inside vehicle lateral overhang). */
 function nearRoad(w: World, x: number, z: number, m = 1.5): boolean {
   return w.isRoadAt(x, z) || w.isRoadAt(x + m, z) || w.isRoadAt(x - m, z) || w.isRoadAt(x, z + m) || w.isRoadAt(x, z - m);
+}
+
+/** The groups people sit in at lunch (Worker.restSeat), nearest the canopy first: the middle of each and its REST_N
+ *  places in a ring of REST_R facing the middle. Only groups whose ring, middle, feet and way in (REST_OUT from the
+ *  middle) are all on open ground, off the roads and the material yard. */
+function restGroups(w: World): { x: number; z: number; seats: { x: number; z: number; yaw: number }[] }[] {
+  const cs: { x: number; z: number; d: number; k: number }[] = [];
+  for (let i = 0; i <= 4; i++) for (let j = -1; j <= 1; j++) {
+    const x = REST_CENTRE.x - i * REST_PITCH, z = REST_CENTRE.z + j * REST_PITCH;
+    cs.push({ x, z, d: Math.hypot(x - REST_CENTRE.x, z - REST_CENTRE.z), k: cs.length });
+  }
+  cs.sort((a, b) => a.d - b.d || a.k - b.k);
+  const open = (x: number, z: number) => w.nav.passable(x, z, 0) && !nearRoad(w, x, z, 1.6) && !w.traffic.inVehicle(x, z, 0.7)
+    && !(x > YARD_RECT.x0 - 1 && x < YARD_RECT.x1 + 1 && z > YARD_RECT.z0 - 1 && z < YARD_RECT.z1 + 1);
+  const out: { x: number; z: number; seats: { x: number; z: number; yaw: number }[] }[] = [];
+  for (const c of cs) {
+    const seats: { x: number; z: number; yaw: number }[] = [];
+    for (let k = 0; k < REST_N; k++) {
+      const a = c.k * 0.7 + (k * Math.PI * 2) / REST_N, x = c.x + Math.sin(a) * REST_R, z = c.z + Math.cos(a) * REST_R;
+      seats.push({ x, z, yaw: Math.atan2(c.x - x, c.z - z) });
+    }
+    if (!open(c.x, c.z) || !seats.every((q) => open(q.x, q.z) && open(q.x + Math.sin(q.yaw) * 0.67, q.z + Math.cos(q.yaw) * 0.67)
+      && open(q.x - Math.sin(q.yaw) * (REST_OUT - REST_R), q.z - Math.cos(q.yaw) * (REST_OUT - REST_R)))) continue;
+    out.push({ x: c.x, z: c.z, seats });
+  }
+  return out;
+}
+/** Where on the exterior stair tower a person at height `y` stands, in the tower's own frame (lx across, lz along;
+ *  src/render/buildingView.ts 'extStair'): each storey has a first flight at lx -0.36 rising toward +lz to the half
+ *  landing and a second at lx +0.36 rising back; the walker crosses each landing over the last / first 6 % of a
+ *  flight's rise. */
+export function extStairLocal(b: Building, y: number): { lx: number; lz: number } {
+  let lv = 1;
+  while (lv < b.top && y > b.levelY(lv)) lv++;
+  const yS = b.levelY(lv - 1), t = clamp((y - yS) / Math.max(0.1, b.levelY(lv) - yS), 0, 1);
+  const E = 0.06, A = 1.25, L = 0.36;
+  const lz = t < 0.5 ? -A + 4 * A * t : A - 4 * A * (t - 0.5);
+  let lx = t < 0.5 ? -L : L;
+  if (Math.abs(t - 0.5) < E) lx = -L + L * (t - 0.5 + E) / E;
+  else if (t < E && lv > 1) lx = -L * (t + E) / (2 * E) + L * (E - t) / (2 * E);
+  else if (t > 1 - E) lx = L - L * (t - 1 + E) / E;
+  return { lx, lz };
+}
+/** Someone on the exterior stair tower of `b` coming the other way somewhere between y0 and y1: the flights are
+ *  single file, so `p` waits at the landing until they are off. */
+function extStairBusy(w: World, p: Worker, b: Building, y0: number, y1: number): boolean {
+  const lo = Math.min(y0, y1), hi = Math.max(y0, y1), dir = Math.sign(y1 - y0);
+  return w.workers().some((o) => {
+    if (o === p || !o.climbing || o.bId !== b.id || o.stairPts.length > 0 || !o.onSite) return false;
+    const st = o.steps[0];
+    if (st?.k !== 'v') return false;
+    const oTo = b.levelY(st.to), oDir = Math.sign(oTo - o.vY0);
+    if (oDir === dir) return false;
+    const oLo = Math.min(o.y, oTo), oHi = Math.max(o.y, oTo);
+    return oHi > lo + 0.05 && oLo < hi - 0.05;
+  });
 }
 
 export class Worker extends Entity {
@@ -81,6 +144,15 @@ export class Worker extends Entity {
   skill = 1;
   pauseT = 0;
   evadeT = 0;
+  /** Waiting for someone walking in the way (src/sim/crowd.ts): who (0 = nobody) and for how long (s). */
+  crowdBlk = 0; crowdT = 0;
+  /** Last resort after waiting long for someone who does not move off: walking on past them regardless (0 = nobody). */
+  passBy = 0;
+  /** 1 after turning off the planned way to pass someone (or giving way): the straight line back to the next point
+   *  of the path is checked before walking it (props, sheds, pits), and the leg found again if it is blocked. */
+  offPath = 0;
+  /** Giving way to someone walking past: who (0 = nobody), the spot beside their line stood at, and for how long. */
+  yieldTo = 0; yieldX = 0; yieldZ = 0; yieldT = 0;
   constructor() { super(); this.kind = 'worker'; this.halfL = 0.3; this.halfW = 0.3; }
 
   /** Dismissed: finishing up and walking off site for good. */
@@ -89,6 +161,8 @@ export class Worker extends Entity {
   paidDay = -1; paidNight = -1;
   /** Standing spot claimed at a waiting / rest area ('' = none), so crews there never stand inside each other. */
   spotK = ''; spotX = 0; spotZ = 0;
+  /** Facing at the claimed spot (lunch: toward the middle of the group sat in). */
+  spotYaw = 0;
   /** Step ladder set up for high rebar work: 1 while it stands at ladX / ladY (floor) / ladZ facing ladYaw; ladT times
    *  setting it up / folding it. */
   lad = 0; ladX = 0; ladY = 0; ladZ = 0; ladYaw = 0; ladT = 0;
@@ -179,17 +253,34 @@ export class Worker extends Entity {
     // A reassigned worker may be walking a new route after giving up a hoist or elevator request.
     if (!this.inHoist && st?.k !== 'v') this.hoistReq = false;
     if (!this.inElev && st?.k !== 'v') this.elevReq = 0;
+    if (!st || (st.k !== 'g' && st.k !== 'b')) { this.crowdBlk = 0; this.crowdT = 0; this.yieldTo = 0; this.passBy = 0; }
+    // (walking on past them until they are behind, not just one step: from 1.2 m off the next step would stop again)
+    if (this.passBy) {
+      const o = w.ent(this.passBy), dx = o ? o.x - this.x : 0, dz = o ? o.z - this.z : 0, d = Math.hypot(dx, dz);
+      if (!o || d > 2.5 || (d > 1.2 && dx * Math.sin(this.yaw) + dz * Math.cos(this.yaw) < 0)) this.passBy = 0;
+    }
     if (!st) return true;
     const sp = WALK * w.workFactor() * (this.carry ? 0.85 : 1);
     if (st.k === 'g' || st.k === 'b') {
+      if (this.yieldTo && this.giveWay(w, sp, dt)) return false;
+      if (st.k === 'g' && this.offPath) this.rejoin(w, st);
       let tx: number, tz: number;
       if (st.k === 'g') { tx = st.pts[this.pi * 2]; tz = st.pts[this.pi * 2 + 1]; }
       else { tx = st.x; tz = st.z; }
-      const dx = tx - this.x, dz = tz - this.z, d = Math.hypot(dx, dz);
+      let dx = tx - this.x, dz = tz - this.z;
+      const d = Math.hypot(dx, dz);
       if (d > 0.02) {
+        // other people in the way: turn to pass them, follow, or wait / give way (src/sim/crowd.ts)
+        const gx = st.k === 'g' ? st.pts[st.pts.length - 2] : st.x, gz = st.k === 'g' ? st.pts[st.pts.length - 1] : st.z;
+        const gd = Math.hypot(gx - this.x, gz - this.z);
+        const c = this.evadeT > 0 ? null : steer(w, this, dx / d, dz / d, sp, gd, gx, gz);
+        if (c && c.sp <= 0 && this.waitCrowd(w, c.blk, c.follow, gd, dt)) return false;
+        if (c && c.sp > 0) { this.crowdBlk = 0; this.crowdT = 0; }
+        const turned = !!c && c.turned;
+        if (turned) { dx = c.ux * d; dz = c.uz * d; this.offPath = 1; }
         const yaw = Math.atan2(dx, dz);
         this.yaw = yaw;
-        const ns = Math.min(d, sp * dt);
+        const ns = Math.min(d, (c && c.sp > 0 ? c.sp : sp) * dt);
         const nx = this.x + (dx / d) * ns, nz = this.z + (dz / d) * ns;
         if (this.evadeT > 0) this.evadeT = Math.max(0, this.evadeT - dt);
         const blk = st.k === 'g'
@@ -263,8 +354,10 @@ export class Worker extends Entity {
         } else this.pauseT = 0;
         const s = ns;
         this.x += (dx / d) * s; this.z += (dz / d) * s;
-        this.speed = sp;
+        this.speed = s / dt;
         this.anim = this.carry ? 'carry' : 'walk';
+        // (turned aside past someone: a point on the way is passed once beside it)
+        if (turned && st.k === 'g' && this.pi < st.pts.length / 2 - 1 && Math.hypot(tx - this.x, tz - this.z) < 0.45) this.pi++;
       }
       if (d <= sp * dt + 0.02) {
         if (st.k === 'g' && this.pi < st.pts.length / 2 - 1) this.pi++;
@@ -287,6 +380,80 @@ export class Worker extends Entity {
     }
     return true;
   }
+  /** Held up by `blk` (src/sim/crowd.ts): give way to a walker with the right of way; short of a goal someone is at
+   *  work on, stop there; as a last resort walk on. Returns true while waiting. */
+  private waitCrowd(w: World, blk: number, follow: boolean, goalD: number, dt: number): boolean {
+    const o = w.ent(blk) as Worker | undefined;
+    this.crowdBlk = blk; this.crowdT += dt;
+    this.speed = 0; this.anim = 'idle';
+    if (!follow && o) {
+      if (walker(o) && !outranks(this, o) && this.crowdT >= 0.25) {
+        const a = asideSpot(w, this, o);
+        if (a) { this.yieldTo = o.id; this.yieldX = a.x; this.yieldZ = a.z; this.yieldT = 0; this.crowdBlk = 0; this.crowdT = 0; return true; }
+      }
+      // (the spot to go to taken by someone at work there: stand by them)
+      if (!walker(o) && o.state !== 'idle' && goalD < 0.8 && this.crowdT > 2.5) {
+        this.crowdBlk = 0; this.crowdT = 0; this.steps.shift(); this.pi = 0; this.updateY(w, dt);
+        return true;
+      }
+      // (someone standing or sitting still in the way, or giving way but with no room to: walk round them, rejoining
+      // the way beyond them)
+      const st = this.steps[0];
+      const stuck = !walker(o) || (outranks(this, o) && o.crowdBlk === this.id && !o.yieldTo && o.crowdT > 1);
+      if (stuck && this.crowdT > 1.5 && Math.floor(this.crowdT / 1.5) !== Math.floor((this.crowdT - dt) / 1.5) && (st.k === 'g' || st.k === 'b')) {
+        let k = st.k === 'g' ? this.pi : 0, tx = st.k === 'g' ? st.pts[k * 2] : st.x, tz = st.k === 'g' ? st.pts[k * 2 + 1] : st.z;
+        if (st.k === 'g') while (k < st.pts.length / 2 - 1 && Math.hypot(tx - o.x, tz - o.z) < 1.0) { k++; tx = st.pts[k * 2]; tz = st.pts[k * 2 + 1]; }
+        const c = Math.hypot(tx - o.x, tz - o.z) >= PASS_STILL ? detourPast(w, this, o, tx, tz) : null;
+        if (c) {
+          if (st.k === 'g') { st.pts.splice(this.pi * 2, (k - this.pi) * 2, c.x, c.z, tx, tz); }
+          else this.steps.unshift({ k: 'b', x: c.x, z: c.z });
+          this.crowdBlk = 0; this.crowdT = 0;
+          return true;
+        }
+      }
+    }
+    if (this.crowdT <= 10) { this.updateY(w, dt); return true; }
+    w.stats.count('crowdPush');
+    this.crowdT = 0; this.crowdBlk = 0; this.passBy = blk;
+    return false;
+  }
+  /** Giving way: step to the spot beside the line of the one with the right of way and stand there, facing them, until
+   *  they are past. Returns true while still giving way. */
+  /** Back on the planned way after turning off it: walk straight to the next point if nothing stands between (nav
+   *  grid: props, sheds, pits, building walls), otherwise find the way to that point again. */
+  private rejoin(w: World, st: Extract<Step, { k: 'g' }>) {
+    const nx = st.pts[this.pi * 2], nz = st.pts[this.pi * 2 + 1];
+    this.offPath = 0;
+    if (nx === undefined || w.nav.los(this.x, this.z, nx, nz, 0)) return;
+    // (round machines and round the people standing or sitting about, e.g. the groups at lunch, if there is a way)
+    const still = w.workers().filter((o) => o !== this && o.onSite && o.mode === 'g' && !walker(o) && Math.hypot(o.x - this.x, o.z - this.z) < 30);
+    const m = w.nav.bodyMask(still.map((o) => ({ ax: o.x, az: o.z, bx: o.x, bz: o.z, r: -0.45 })), 0), v = w.traffic.workerMask(w);
+    for (let i = 0; i < m.length; i++) if (v[i]) m[i] = 1;
+    for (const [x, z] of [[this.x, this.z], [nx, nz]]) { const [cx, cz] = w.nav.cellOf(x, z); m[w.nav.ci(cx, cz)] = 0; }
+    const path = w.nav.find(this.x, this.z, nx, nz, 0, 14000, m) ?? w.nav.find(this.x, this.z, nx, nz, 0, 14000, v) ?? w.nav.find(this.x, this.z, nx, nz, 0);
+    if (!path?.length) return;
+    const flat: number[] = [];
+    for (const q of path) flat.push(q.x, q.z);
+    st.pts.splice(this.pi * 2, 2, ...flat);
+  }
+
+  private giveWay(w: World, sp: number, dt: number): boolean {
+    const o = w.ent(this.yieldTo) as Worker | undefined;
+    this.yieldT += dt;
+    if (passed(w, this, o)) { this.yieldTo = 0; this.yieldT = 0; return false; }
+    const ax = this.yieldX - this.x, az = this.yieldZ - this.z, ad = Math.hypot(ax, az);
+    if (ad > 0.02) {
+      const ns = Math.min(ad, sp * dt);
+      this.x += (ax / ad) * ns; this.z += (az / ad) * ns; this.offPath = 1;
+      this.speed = ns / dt; this.anim = this.carry ? 'carry' : 'walk';
+      this.yaw = Math.atan2(ax, az);
+    } else {
+      this.speed = 0; this.anim = 'idle';
+      if (o) this.yaw = Math.atan2(o.x - this.x, o.z - this.z);
+    }
+    this.updateY(w, dt);
+    return true;
+  }
   /** Walk continuously along the building's permanent double-flight RC stairwell (AGENTS.md rule 2). */
   private climbInterior(w: World, b: Building, to: number, dt: number): boolean {
     const st = b.core.stair;
@@ -301,7 +468,8 @@ export class Worker extends Entity {
         for (const p of pts) flat.push(p.x, p.y, p.z);
       }
       flat.push(st.outsideX, b.levelY(to), st.outsideZ);
-      this.stairPts = flat;
+      // (up and down keep to the right of the flight, so they pass each other)
+      this.stairPts = keepRightOnStair(flat);
       this.stairIdx = 0;
       this.climbing = true;
     }
@@ -311,6 +479,8 @@ export class Worker extends Entity {
     const dx = tx - this.x, dy = ty - this.y, dz = tz - this.z;
     const d = Math.hypot(dx, dy, dz);
     const sp = 1.05 * w.workFactor() * (this.carry ? 0.85 : 1);
+    // (someone just ahead going the same way: keep back)
+    if (stairAhead(w, this, dx, dy, dz)) { this.speed = 0; this.anim = 'idle'; return false; }
     if (d <= sp * dt + 0.02) {
       this.x = tx; this.y = ty; this.z = tz;
       this.stairIdx++;
@@ -364,28 +534,42 @@ export class Worker extends Entity {
     this.updateY(w, dt);
     return false;
   }
+  /** Up or down the exterior stair tower (B / C / D): its flights are single file, so the climb starts only when
+   *  nobody on the way is coming the other way, and keeps back behind anyone just ahead going the same way. The
+   *  walker follows the flights as drawn (src/render/buildingView.ts 'extStair'): walks from the tower centre to the
+   *  foot of the flight, up / down it and across each landing, and steps off at the end of the last flight. */
   private climb(w: World, b: Building, to: number, dt: number): boolean {
-    const y0 = b.levelY(this.level), y1 = b.levelY(to);
-    if (!this.climbing) { this.climbing = true; this.vY0 = y0; this.vT = 0; }
-    const dir = Math.sign(y1 - y0);
-    this.vT += dt * 0.42 * w.workFactor();
+    const y0 = b.levelY(this.level), y1 = b.levelY(to), dir = Math.sign(y1 - y0), acc = b.def.access;
+    const alongX = !(acc.side === 'e' || acc.side === 'w');
+    const at = (y: number) => { const q = extStairLocal(b, y); return alongX ? { x: acc.x + q.lz, z: acc.z - q.lx } : { x: acc.x + q.lx, z: acc.z + q.lz }; };
+    if (!this.climbing) {
+      if (extStairBusy(w, this, b, y0, y1)) { this.anim = 'idle'; this.speed = 0; return false; }
+      this.climbing = true; this.vY0 = y0; this.vT = 0;
+    }
     const total = Math.abs(y1 - y0);
-    const p = Math.min(this.vT, total);
-    this.y = y0 + dir * p;
-    // zig-zag along the stair flights
-    const flightH = 1.8;
-    const f = Math.floor(p / flightH), fr = (p / flightH) - f;
-    const acc = b.def.access;
-    const along = ((f % 2 === 0) ? fr : 1 - fr) * 2.6 - 1.3;
-    const lat = (f % 2 === 0 ? -0.45 : 0.45);
-    const alongX = acc.side === 'e' || acc.side === 'w' ? 0 : 1;
-    this.x = acc.x + (alongX ? along : lat); this.z = acc.z + (alongX ? lat : along);
-    this.yaw = alongX ? (((f % 2 === 0) === dir > 0) ? Math.PI / 2 : -Math.PI / 2) : (((f % 2 === 0) === dir > 0) ? 0 : Math.PI);
+    // (to the foot / head of the first flight)
+    if (this.vT === 0) {
+      const s0 = at(y0 + dir * 1e-3), dx = s0.x - this.x, dz = s0.z - this.z, d = Math.hypot(dx, dz);
+      if (d > 0.02) {
+        const ns = Math.min(d, WALK * w.workFactor() * dt);
+        this.x += (dx / d) * ns; this.z += (dz / d) * ns; this.yaw = Math.atan2(dx, dz);
+        this.speed = ns / dt; this.anim = this.carry ? 'carry' : 'walk';
+        return false;
+      }
+    }
+    const q0 = at(this.y);
+    if (stairAhead(w, this, q0.x - this.x, dir * 0.3, q0.z - this.z)) { this.anim = 'idle'; this.speed = 0; return false; }
+    this.vT = Math.min(total, this.vT + dt * 0.42 * w.workFactor());
+    this.y = y0 + dir * this.vT;
+    const q = at(this.y), n = at(this.y + dir * 0.02);
+    const mx = q.x - this.x, mz = q.z - this.z;
+    this.x = q.x; this.z = q.z;
+    if (Math.hypot(n.x - q.x, n.z - q.z) > 1e-4) this.yaw = Math.atan2(n.x - q.x, n.z - q.z);
+    this.speed = Math.hypot(mx, mz) / dt;
     this.anim = 'climb';
     if (this.vT >= total) {
       this.level = to; this.climbing = false; this.steps.shift();
-      this.x = acc.x; this.z = acc.z; this.updateY(w);
-      return false;
+      this.updateY(w);
     }
     return false;
   }
@@ -406,7 +590,7 @@ export class Worker extends Entity {
     if (this.inHoist) { this.anim = 'idle'; this.wait = ''; return false; }
     if (!hoist.reqs.some((r) => r.w === this.id && r.to === to)) {
       hoist.cancel(this.id);
-      hoist.request(this.id, this.level, to);
+      hoist.request(this.id, this.level, to, w.t);
     }
     this.hoistReq = true;
     // Queue to either side of the doors, keeping the middle of the landing clear for exiting riders.
@@ -477,6 +661,13 @@ export class Worker extends Entity {
           const oncoming = w.traffic.approachingVehicle(this.x, this.z);
           if (oncoming) { this.makeWay(w, oncoming); break; }
         }
+        // a walker held up by us: step out of their way (src/sim/crowd.ts)
+        const by = w.workers().find((o) => o.crowdBlk === this.id && o.crowdT > 0.2 && o.moving);
+        if (by && this.mode !== 'c') {
+          const a = asideSpot(w, this, by);
+          // (a short step straight there: goTo leaves out steps this short)
+          if (a) { this.steps = [this.mode === 'b' ? { k: 'b', x: a.x, z: a.z } : { k: 'g', pts: [a.x, a.z] }]; this.pi = 0; this.idleT = 0; break; }
+        }
         // never stand inside another person or a parked vehicle: step aside if someone or a vehicle is here
         if (this.idleT < dt * 1.5 || this.idleT % 3 < dt) this.stepAside(w);
         this.idleT += dt;
@@ -506,6 +697,8 @@ export class Worker extends Entity {
       }
       case 'lunch':
         if (this.moving) { this.move(w, dt); break; }
+        // (sitting on the ground facing the group, when at the place claimed)
+        if (this.spotK === 'rest' && Math.hypot(this.x - this.spotX, this.z - this.spotZ) < 0.6) this.yaw = this.spotYaw;
         this.anim = 'sit';
         if (!w.isLunch()) { this.setState('idle'); this.idleT = 30; this.spotK = ''; }
         break;
@@ -658,9 +851,44 @@ export class Worker extends Entity {
     this.spotK = key; this.spotX = base.x; this.spotZ = base.z;
     return { x: base.x, z: base.z };
   }
+  /**
+   * A place to sit on the ground at lunch: groups of REST_N sit in a ring of REST_R facing each other, the groups
+   * REST_PITCH apart around the meeting area canopy (nearest first), so there is a clear way (at least 1.4 m)
+   * between groups to walk to a place. Null when every place is taken.
+   */
+  restSeat(w: World): { x: number; z: number; yaw: number } | null {
+    const taken = w.workers().filter((o) => o !== this && o.onSite && o.spotK === 'rest');
+    for (const g of restGroups(w)) for (const q of g.seats) {
+      if (taken.some((o) => Math.hypot(o.spotX - q.x, o.spotZ - q.z) < 0.3)) continue;
+      this.spotK = 'rest'; this.spotX = q.x; this.spotZ = q.z; this.spotYaw = q.yaw;
+      return q;
+    }
+    return null;
+  }
   startLunch(w: World) {
-    const p = this.claimSpot(w, 'rest', REST_POINT, 1.1);
-    this.goTo(w, { mode: 'g', x: p.x, z: p.z });
+    const seat = this.restSeat(w);
+    if (seat) {
+      // (to the outside of the ring first, then straight in to the place: not through the group already sat down)
+      const ox = seat.x - Math.sin(seat.yaw) * (REST_OUT - REST_R), oz = seat.z - Math.cos(seat.yaw) * (REST_OUT - REST_R);
+      this.goTo(w, { mode: 'g', x: ox, z: oz });
+      // (and along the gaps between the groups people have places in, not through them)
+      const k = this.steps.findIndex((st) => st.k === 'g'), leg = this.steps[k];
+      if (leg?.k === 'g') {
+        const acc = this.mode === 'b' ? w.bmap[this.bId]?.def.access : undefined, sx = k === 0 || !acc ? this.x : acc.x, sz = k === 0 || !acc ? this.z : acc.z;
+        const held = w.workers().filter((o) => o.onSite && o.spotK === 'rest');
+        const groups = restGroups(w).filter((g) => g.seats.some((q) => held.some((o) => Math.hypot(o.spotX - q.x, o.spotZ - q.z) < 0.3)));
+        const m = w.nav.bodyMask(groups.map((g) => ({ ax: g.x, az: g.z, bx: g.x, bz: g.z, r: REST_R - 0.65 })), 0);
+        const v = w.traffic.workerMask(w);
+        for (let i = 0; i < m.length; i++) if (v[i]) m[i] = 1;
+        for (const [x, z] of [[sx, sz], [ox, oz]]) { const [cx, cz] = w.nav.cellOf(x, z); m[w.nav.ci(cx, cz)] = 0; }
+        const path = w.nav.find(sx, sz, ox, oz, 0, 14000, m);
+        if (path?.length) { const pts: number[] = []; for (const q of path) pts.push(q.x, q.z); leg.pts = pts; }
+      }
+      this.steps.push({ k: 'g', pts: [seat.x, seat.z] });
+    } else {
+      const p = this.claimSpot(w, 'rest', REST_POINT, 1.1);
+      this.goTo(w, { mode: 'g', x: p.x, z: p.z });
+    }
     this.setState('lunch');
   }
   startLeave(w: World) {
