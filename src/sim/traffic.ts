@@ -6,6 +6,11 @@ import { Vehicle } from './vehicle.ts';
 import { EDGE_PORTS } from './layout.ts';
 
 const CELL = 10;
+/** The spatial hash's cells over the map and a margin round it (x −120…120, z −100…100) are kept in an array, any
+ *  further out in a map: the same cells, met in the same order. */
+const GX0 = -12, GZ0 = -10, GW = 24, GH = 20;
+/** Bodies further than a threshold by more than this are not looked at more closely (rounding is far smaller). */
+const CULL = 1e-3;
 
 function segDist(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const vx = bx - ax, vz = bz - az;
@@ -15,8 +20,64 @@ function segDist(px: number, pz: number, ax: number, az: number, bx: number, bz:
   return Math.hypot(px - (ax + vx * t), pz - (az + vz * t));
 }
 
+/** A spatial hash of bodies in CELL-sized cells: those of the map and a margin round it in an array, any further out in
+ *  a map. `near` meets cells column by column and, within one, bodies in the order they were added. */
+class Grid {
+  private cells: Entity[][] = Array.from({ length: GW * GH }, () => []);
+  private used: number[] = [];
+  private far = new Map<number, Entity[]>();
+  clear() {
+    for (const c of this.used) this.cells[c].length = 0;
+    this.used.length = 0;
+    this.far.clear();
+  }
+  private at(cx: number, cz: number, make: boolean): Entity[] | undefined {
+    const i = cx - GX0, j = cz - GZ0;
+    if (i >= 0 && i < GW && j >= 0 && j < GH) {
+      const c = i * GH + j, arr = this.cells[c];
+      if (make && !arr.length) this.used.push(c);
+      return arr;
+    }
+    const k = (cx + 50) * 1000 + (cz + 50);
+    let arr = this.far.get(k);
+    if (!arr && make) { arr = []; this.far.set(k, arr); }
+    return arr;
+  }
+  add(e: Entity) { this.at(Math.floor(e.x / CELL), Math.floor(e.z / CELL), true)!.push(e); }
+  near(x: number, z: number, r: number, out: Entity[]) {
+    out.length = 0;
+    const c0 = Math.floor((x - r) / CELL), c1 = Math.floor((x + r) / CELL);
+    const d0 = Math.floor((z - r) / CELL), d1 = Math.floor((z + r) / CELL);
+    for (let cx = c0; cx <= c1; cx++) for (let cz = d0; cz <= d1; cz++) {
+      const arr = this.at(cx, cz, false); if (arr) for (let i = 0; i < arr.length; i++) out.push(arr[i]);
+    }
+    return out;
+  }
+}
+
+/** Bounding box [x0, z0, x1, z1] of the points of `P` (x, z first in each record of `stride`, from record `from` on),
+ *  grown by `grow`, written into `out`. */
+function box(P: number[], stride: number, grow: number, out: number[], from = 0): number[] {
+  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+  for (let k = from; k + 1 < P.length; k += stride) {
+    const x = P[k], z = P[k + 1];
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  out[0] = x0 - grow; out[1] = z0 - grow; out[2] = x1 + grow; out[3] = z1 + grow;
+  return out;
+}
+/** Gap between box `b` and the box (x0, z0)–(x1, z1) along the axis they are furthest apart on (0 if they overlap):
+ *  never more than the distance between any point of one and any point of the other. */
+function gapTo(b: number[], x0: number, z0: number, x1: number, z1: number): number {
+  return Math.max(0, x0 - b[2], b[0] - x1, z0 - b[3], b[1] - z1);
+}
+const BOX_S = [0, 0, 0, 0], BOX_R = [0, 0, 0, 0], BOX_O = [0, 0, 0, 0], BOX_U = [0, 0, 0, 0];
+
 export class Traffic {
-  private grid = new Map<number, Entity[]>();
+  /** Every body; the vehicles among them alone (added in the same order: near() of it is near() of all of them
+   *  without the rest, for the checks that look at vehicles only). */
+  private bodies = new Grid();
+  private vehicles = new Grid();
   private samp = new Map<number, number[]>();
   private pool: number[][] = [];
   carTarget = 12;
@@ -26,15 +87,15 @@ export class Traffic {
 
   /** Called at the start of each tick: rebuild hash & publish intents. */
   prepare(w: World) {
-    this.grid.clear();
+    this.bodies.clear(); this.vehicles.clear();
     for (const a of this.samp.values()) this.pool.push(a);
     this.samp.clear();
     w.roads.load.fill(0);
     for (const e of w.list) {
       if (!e.active || e.removed) continue;
       if (!this.isBody(e)) continue;
-      const k = this.key(Math.floor(e.x / CELL), Math.floor(e.z / CELL));
-      let arr = this.grid.get(k); if (!arr) { arr = []; this.grid.set(k, arr); } arr.push(e);
+      this.bodies.add(e);
+      if (e instanceof Vehicle) this.vehicles.add(e);
       if (e instanceof Vehicle && !e.arrived) {
         const s = this.pool.pop() ?? [];
         const look = Math.max(7, (e.speed * e.speed) / (2 * e.decel) + 7);
@@ -52,15 +113,7 @@ export class Traffic {
     if (e.kind === 'towerCrane' || e.kind === 'hoist') return false;
     return true;
   }
-  near(x: number, z: number, r: number, out: Entity[]) {
-    out.length = 0;
-    const c0 = Math.floor((x - r) / CELL), c1 = Math.floor((x + r) / CELL);
-    const d0 = Math.floor((z - r) / CELL), d1 = Math.floor((z + r) / CELL);
-    for (let cx = c0; cx <= c1; cx++) for (let cz = d0; cz <= d1; cz++) {
-      const arr = this.grid.get(this.key(cx, cz)); if (arr) for (const e of arr) out.push(e);
-    }
-    return out;
-  }
+  near(x: number, z: number, r: number, out: Entity[]) { return this.bodies.near(x, z, r, out); }
   private tmp: Entity[] = [];
   private rPose: number[] = [];
 
@@ -83,7 +136,7 @@ export class Traffic {
   }
   /** Active vehicle whose body (grown by `m` m) contains ground point (x, z), or null. */
   inVehicle(x: number, z: number, m = 0.55): Vehicle | null {
-    const near = this.near(x, z, 10, this.tmp);
+    const near = this.vehicles.near(x, z, 10, this.tmp);
     for (const o of near) {
       if (!(o instanceof Vehicle) || o.removed || !o.active || o.offsite || o.kind === 'towerCrane' || o.kind === 'hoist') continue;
       const fx = Math.sin(o.yaw), fz = Math.cos(o.yaw), dx = x - o.x, dz = z - o.z;
@@ -94,7 +147,7 @@ export class Traffic {
   }
   /** Moving vehicle whose imminent path (within 8 m ahead) sweeps through ground point (x, z), or null. */
   approachingVehicle(x: number, z: number, margin = 0.85): Vehicle | null {
-    const near = this.near(x, z, 14, this.tmp);
+    const near = this.vehicles.near(x, z, 14, this.tmp);
     for (const o of near) {
       if (!(o instanceof Vehicle) || o.removed || !o.active || o.offsite || o.kind === 'car' || Math.abs(o.speed) < 0.25) continue;
       const S = this.samp.get(o.id);
@@ -116,6 +169,16 @@ export class Traffic {
     // tight-radius rail sweep (forklift in yard, T23): check exact planned poses up to S's lookahead instead of
     // coarse forward circles that falsely catch vehicles parked beside a short arc
     const rEnd = v.poseR() > 0 && v.poseR() <= 3 ? v.railPoses(this.rPose, Math.max(4, S[S.length - 1])) : 0;
+    // the boxes round the samples and the rail's poses: a body further from a box than a check's threshold cannot
+    // meet that check, which is then skipped (the same bodies in the same order, so the same gap and blocker)
+    const sb = box(S, 3, 0, BOX_S);
+    const vlead0 = rEnd > 0 ? (v.route[v.ci]?.rev ? -Math.max(0, v.rearExtent() - v.halfW) : Math.max(0, v.halfL - v.halfW)) : 0;
+    const rb = rEnd > 0 ? box(this.rPose, 4, Math.abs(vlead0), BOX_R) : BOX_R;
+    // both boxes in one, and how far from the vehicle a worker can be caught by the check of its front and sides
+    const ub = BOX_U;
+    ub[0] = sb[0]; ub[1] = sb[1]; ub[2] = sb[2]; ub[3] = sb[3];
+    if (rEnd > 0) { ub[0] = Math.min(ub[0], rb[0]); ub[1] = Math.min(ub[1], rb[1]); ub[2] = Math.max(ub[2], rb[2]); ub[3] = Math.max(ub[3], rb[3]); }
+    const frontR = Math.abs(v.moveDir) === 1 ? Math.max(v.rearExtent(), v.halfL) + 1.0 + v.halfW + 0.85 + CULL : Infinity;
     const near = this.near(v.x, v.z, look + 12, this.tmp);
     for (const o of near) {
       if (o === v || o.id === v.ignoreId || (o as any).ignoreId === v.id) continue;
@@ -123,10 +186,17 @@ export class Traffic {
       const isW = o.kind === 'worker';
       const oR = isW ? 0.45 : o.halfW;
       const thr = v.halfW + oR + 0.25;
-      const fx = Math.sin(o.yaw), fz = Math.cos(o.yaw);
       const hl = isW ? 0 : Math.max(0, o.halfL - o.halfW);
       const rear = o instanceof Vehicle ? Math.max(0, o.rearExtent() - o.halfW) : hl;
+      // a first look from the body's middle (all of it lies within e of it each way): far from both boxes by more
+      // than the larger threshold, out of reach of the front check, and not a moving vehicle to cross paths with
+      const e = Math.max(hl, rear);
+      if (gapTo(ub, o.x - e, o.z - e, o.x + e, o.z + e) >= thr + CULL
+        && !(isW && Math.abs(o.x - v.x) < frontR && Math.abs(o.z - v.z) < frontR)
+        && (isW || !(o instanceof Vehicle) || o.speed < 0.4 || !this.samp.get(o.id))) continue;
+      const fx = Math.sin(o.yaw), fz = Math.cos(o.yaw);
       const ax = o.x - fx * rear, az = o.z - fz * rear, bx = o.x + fx * hl, bz = o.z + fz * hl;
+      const ox0 = Math.min(ax, bx), ox1 = Math.max(ax, bx), oz0 = Math.min(az, bz), oz1 = Math.max(az, bz);
       // static body check: for workers, also check the vehicle's own front/side sweep (long vehicles' mid-body
       // swings inward on turns and S[0] begins at the leading bumper halfL ahead of centre)
       if (isW) {
@@ -139,7 +209,7 @@ export class Traffic {
       }
       // planned rail vs vehicle (docs/TRAFFIC.md T23): check swept leading + centre circles along exact planned poses
       // instead of coarse forward extrapolation so a turning forklift does not falsely brake for a flatbed beside its arc
-      if (!isW && rEnd > 0 && o instanceof Vehicle) {
+      if (!isW && rEnd > 0 && o instanceof Vehicle && gapTo(rb, ox0, oz0, ox1, oz1) < v.halfW + o.halfW + 0.08 + CULL) {
         const ch = v.route[v.ci];
         const vlead = ch?.rev ? -Math.max(0, v.rearExtent() - v.halfW) : Math.max(0, v.halfL - v.halfW);
         const thrR = v.halfW + o.halfW + 0.08;
@@ -154,7 +224,7 @@ export class Traffic {
           }
         }
       }
-      for (let k = 0; k < S.length; k += 3) {
+      if (gapTo(sb, ox0, oz0, ox1, oz1) < thr + CULL) for (let k = 0; k < S.length; k += 3) {
         if (S[k + 2] >= gap) break;
         if (!isW && rEnd > 0 && S[k + 2] <= rEnd) continue;
         const hit = segDist(S[k], S[k + 1], ax, az, bx, bz) < thr
@@ -174,6 +244,7 @@ export class Traffic {
       const R = this.samp.get(o.id);
       if (!R) continue;
       const thr2 = v.halfW + o.halfW + 0.3;
+      if (R.length > 3) { const ob = box(R, 3, 0, BOX_O, 3); if (gapTo(sb, ob[0], ob[1], ob[2], ob[3]) >= thr2 + CULL) continue; }
       let hit = false;
       for (let k = 0; k < S.length && !hit; k += 3) {
         if (S[k + 2] >= gap) break;
@@ -199,7 +270,7 @@ export class Traffic {
     const fx = Math.sin(yaw), fz = Math.cos(yaw);
     const nx1 = x + fx * 0.35, nz1 = z + fz * 0.35;
     const nx2 = x + fx * 0.85, nz2 = z + fz * 0.85;
-    const near = this.near(x, z, 18, this.tmp);
+    const near = this.vehicles.near(x, z, 18, this.tmp);
     for (const o of near) {
       if (o.id === selfId || !(o instanceof Vehicle) || o.removed || !o.active || o.offsite || o.kind === 'towerCrane' || o.kind === 'hoist') continue;
       const ofx = Math.sin(o.yaw), ofz = Math.cos(o.yaw), m = 0.55;

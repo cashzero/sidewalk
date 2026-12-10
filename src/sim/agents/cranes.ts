@@ -8,7 +8,7 @@ import { liftRefusal, partById, partLiftEnds, runOp, towerCrane, type ClimbRec, 
 import { angleDiff, approach, clamp, wrapAngle } from '../../core/math.ts';
 import { MATERIALS, type Material, WIND_CRANE_LIMIT, TS } from '../config.ts';
 import { BED, CRANE_HOOK, STAGE_SLOTS, UNIT_GEOM, bedUnit, craneLoadDrop, padUnit, stageUnit, topOfLastStack } from '../cargo.ts';
-import { craneJibTop, skylineProfile, structTop } from '../skyline.ts';
+import { craneJibTop, skylineProfile, skylineScope, structTop } from '../skyline.ts';
 import { liftLandingsOpen } from '../landing.ts';
 
 /** Longest telescopic boom extension (m). */
@@ -569,7 +569,7 @@ export class MobileCrane extends Vehicle {
     let holdSlew = false;
     let holdHook = false;
     let minHy = -Infinity;
-    if (w) {
+    if (w) skylineScope(() => {
       // clearance at the destination and along the slewing arc: raise the boom (and hook) first, then slew over
       tipH = Math.max(tipH, this.clearTip(w, this.yaw + tS, r) - c.y);
       const h0 = this.hookWorld();
@@ -608,7 +608,7 @@ export class MobileCrane extends Vehicle {
       }
       const overTarget = Math.abs(eS) <= 0.02 && Math.hypot(h0.x - tx, h0.z - tz) < 0.5;
       if (arcHook > -1e6) minHy = arcHook + (overTarget ? 0.2 : Math.abs(eS) > 0.02 ? 1.5 : 1.0);
-    }
+    });
     const r0 = Math.cos(this.luff) * this.boom;
     const rEff = holdSlew ? Math.min(r0, r) : r;
     const len = clamp(Math.hypot(rEff, tipH) + 0.5, 11, MC_BOOM_MAX);

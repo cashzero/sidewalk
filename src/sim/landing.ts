@@ -100,19 +100,37 @@ export const DECK_EMPTY = 1e-3;
  */
 export function deckHold(w: World, s: Store): 'pour' | 'setting' | null {
   if (s.kind !== 'stage') return null;
-  const b = w.bmap[s.b];
-  const ix = landingElems(b, s.level);
+  const pours = landingPours(w, w.bmap[s.b], s.level);
   let hold: 'pour' | 'setting' | null = null;
+  for (let k = 0; k < pours.length; k += 2) {
+    const wp = w.wps[pours[k]];
+    if (wp.state === 'locked') continue;
+    if (wp.state !== 'done') return 'pour';
+    if (pours[k + 1] >= 0 && w.wps[pours[k + 1]].state !== 'done') hold = 'setting';
+  }
+  return hold;
+}
+/** The flat pours covering a floor landing, [pour, its setting (−1: none)] work package ids one after the other: their
+ *  kinds, levels, elements and dependencies never change, so found once per building and level (the work packages are
+ *  all made with the site, before anything asks). */
+const poursCache = new WeakMap<Building, { n: number; at: Map<number, number[]> }>();
+function landingPours(w: World, b: Building, level: number): number[] {
+  let c = poursCache.get(b);
+  if (!c || c.n !== b.wps.length) { c = { n: b.wps.length, at: new Map() }; poursCache.set(b, c); }
+  let out = c.at.get(level);
+  if (out) return out;
+  const ix = landingElems(b, level);
+  out = [];
   for (const id of b.wps) {
     const wp = w.wps[id];
     const set = SET_AFTER[wp.kind];
-    if (!set || wp.state === 'locked' || WPS[wp.kind].stand(wp.lv, b.base, b.top) !== s.level) continue;
+    if (!set || WPS[wp.kind].stand(wp.lv, b.base, b.top) !== level) continue;
     if (!wp.items.some((i) => ix.deck.includes(i))) continue;
-    if (wp.state !== 'done') return 'pour';
     const cure = b.wps.map((c) => w.wps[c]).find((c) => c.kind === set && c.deps.includes(wp.id));
-    if (cure && cure.state !== 'done') hold = 'setting';
+    out.push(wp.id, cure ? cure.id : -1);
   }
-  return hold;
+  c.at.set(level, out);
+  return out;
 }
 /** Material on a floor landing, or on its way there. */
 export const deckLoad = (w: World, s: Store) => w.inv.total(s) + w.inv.totalIn(s);

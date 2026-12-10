@@ -24,8 +24,44 @@ const PACE_GAP = 40, PACE_MAX = 200;
 export interface Chunk { p: number[]; rev: boolean; vmax: number; ev: LockEv[]; len: number; san?: boolean; yaw?: number[]; s?: number; off?: number[]; goal?: number[]; ahead?: boolean }
 
 /** Remove short stubs that reverse direction (cusps) — they make pursuit controllers orbit. */
+/** Vehicle.pointAt(ch, s) of a chunk's points `P` (no next chunk), written to out[0], out[1], its walk along the
+ *  segments taken up at segment `cur[c]` with arc length `cur[c + 1]` up to it: where the walk for a smaller `s` of
+ *  the same points stopped, or a segment pointAt starts from (0, 0, or the vehicle's own with the length up to it,
+ *  for an `s` past that). The same sums in the same order, so the same point. Leaves the cursor where it stopped. */
+function walkAt(P: number[], s: number, cur: number[], c: number, out: number[]) {
+  let acc = cur[c + 1], k = cur[c];
+  for (; k < P.length / 2 - 1; k++) {
+    const ax = P[k * 2], az = P[k * 2 + 1], bx = P[k * 2 + 2], bz = P[k * 2 + 3];
+    const l = Math.hypot(bx - ax, bz - az);
+    if (acc + l >= s) { const t = l > 0 ? (s - acc) / l : 0; cur[c] = k; cur[c + 1] = acc; out[0] = ax + (bx - ax) * t; out[1] = az + (bz - az) * t; return; }
+    acc += l;
+  }
+  cur[c] = k; cur[c + 1] = acc;
+  const m = P.length;
+  const ex = P[m - 2], ez = P[m - 1], fx = P[m - 4] ?? ex, fz = P[m - 3] ?? ez;
+  const l = Math.hypot(ex - fx, ez - fz) || 1;
+  const over = Math.min(2, s - acc);
+  out[0] = ex + ((ex - fx) / l) * over; out[1] = ez + ((ez - fz) / l) * over;
+}
+/** walkAt's cursors and point (Vehicle.samples and drive: one at a time, nothing in between calls them). */
+const WALK = [0, 0, 0, 0, 0, 0], PT = [0, 0];
+/** Arc length up to each point of a chunk's points (keyed by the array): cum[k] = segments 0 … k−1 summed one by one
+ *  from the first, as Vehicle.drive summed them every step. Points are changed in place only by sanitizeChunk, which
+ *  drops the entry; other changes add points (a longer array: the sums so far still hold). */
+const CUM = new WeakMap<number[], number[]>();
+function cumTo(P: number[], k: number): number {
+  let c = CUM.get(P);
+  if (!c) { c = [0]; CUM.set(P, c); }
+  for (let i = c.length - 1; i < k; i++) c.push(c[i] + Math.hypot(P[i * 2 + 2] - P[i * 2], P[i * 2 + 3] - P[i * 2 + 1]));
+  return c[k];
+}
+/** The livelock guard's key (Vehicle.orbKey) of a vehicle's last step and what it was made of: the same parts, the
+ *  same string, not formatted again. */
+const ORB = new WeakMap<object, { ci: number; n: number; len: number; key: string }>();
+
 export function sanitizeChunk(ch: Chunk, x: number, z: number) {
   const P = ch.p;
+  CUM.delete(P);
   if (P.length < 6) { ch.san = true; return; }
   let changed = true;
   while (changed && P.length >= 6) {
@@ -689,8 +725,7 @@ export class Vehicle extends Entity {
     let acqS = Infinity;
     for (const ev of ch.ev) if (ev.acq && !ev.done && ev.s < acqS) acqS = ev.s;
     const hasPendingAcq = acqS < Infinity;
-    let s0 = 0;
-    for (let k = 0; k < this.si; k++) s0 += Math.hypot(P[k * 2 + 2] - P[k * 2], P[k * 2 + 3] - P[k * 2 + 1]);
+    const s0 = this.si > 0 ? cumTo(P, this.si) : 0;
     // projection: nearest segment within a small look-ahead window (robust to stubs and cusps,
     // and never jumping past an undone lock acquisition on a fold-back)
     let t = 0, segLen = 0, cum = s0;
@@ -758,10 +793,17 @@ export class Vehicle extends Entity {
         vs += l2;
       }
     }
-    let tp = this.pointAt(ch, Math.min(sCur + Ld, maxS), !hasPendingAcq && next && !stopAtEnd ? next : undefined, this.si, cum);
+    const nxt = !hasPendingAcq && next && !stopAtEnd ? next : undefined;
+    let tp = this.pointAt(ch, Math.min(sCur + Ld, maxS), nxt, this.si, cum);
+    // (pointAt(ch, s, nxt, si, cum) of growing s: three walks, each going on from where it stopped — along the next
+    // chunk, along this one from its first point (s not past cum), along it from the vehicle's own segment)
+    const cur = WALK, q = PT;
+    cur[0] = this.si; cur[1] = cum; cur[2] = 0; cur[3] = 0; cur[4] = 0; cur[5] = 0;
     for (let s2 = Math.max(0, sCur) + 0.5; s2 < sCur + Ld + 14; s2 += 0.5) {
-      const q = this.pointAt(ch, Math.min(s2, maxS), !hasPendingAcq && next && !stopAtEnd ? next : undefined, this.si, cum);
-      if (Math.hypot(q.x - this.x, q.z - this.z) >= Ld || s2 >= maxS) { tp = q; break; }
+      const s = Math.min(s2, maxS);
+      if (s >= ch.len && nxt) walkAt(nxt.p, s - ch.len, cur, 4, q);
+      else walkAt(P, s, cur, s > cum ? 0 : 2, q);
+      if (Math.hypot(q[0] - this.x, q[1] - this.z) >= Ld || s2 >= maxS) { tp = { x: q[0], z: q[1] }; break; }
     }
     const rev = ch.rev;
     const desired = rev ? Math.atan2(this.x - tp.x, this.z - tp.z) : Math.atan2(tp.x - this.x, tp.z - this.z);
@@ -961,7 +1003,12 @@ export class Vehicle extends Entity {
     // orbiting a target inside our turning circle. Close to the end: accept it. Otherwise back
     // off a few metres (opposite to the current direction) and approach again.
     let forced = false;
-    const key = `${this.ci}:${this.route.length}:${ch.len.toFixed(2)}`;
+    let orb = ORB.get(this);
+    if (!orb || orb.ci !== this.ci || orb.n !== this.route.length || orb.len !== ch.len) {
+      orb = { ci: this.ci, n: this.route.length, len: ch.len, key: `${this.ci}:${this.route.length}:${ch.len.toFixed(2)}` };
+      ORB.set(this, orb);
+    }
+    const key = orb.key;
     if (key !== this.orbKey) { this.orbKey = key; this.orbBest = -1e9; this.orbSpin = 0; }
     if (sCur > this.orbBest + 0.5) { this.orbBest = sCur; this.orbSpin = 0; }
     else if (Math.abs(this.speed) > 0.2) this.orbSpin += Math.abs(rate) * dt;
@@ -1042,16 +1089,17 @@ export class Vehicle extends Entity {
     let ci = this.ci, n = 0, d = 0;
     const stopOf = (c: Chunk) => { let lim = c.len; for (const ev of c.ev) if (ev.acq && !ev.done && ev.s < lim) lim = ev.s; return lim; };
     let lim = stopOf(ch);
+    // (the arc lengths asked of one chunk only grow: each walk goes on from the segment the last one stopped at)
+    const cur = WALK, q = PT; cur[0] = 0; cur[1] = 0;
     while (d <= look && n < 12) {
       if (s > lim) {
-        if (lim < ch.len) { const p = this.pointAt(ch, lim); out.push(p.x, p.z, d); n++; break; }
+        if (lim < ch.len) { walkAt(ch.p, lim, cur, 0, q); out.push(q[0], q[1], d); n++; break; }
         const nx = this.route[ci + 1];
-        if (!nx || nx.rev !== ch.rev) { const p = this.pointAt(ch, ch.len); out.push(p.x, p.z, d); n++; break; }
-        s -= ch.len; ci++; ch = nx; lim = stopOf(ch);
-        if (s > lim) { const p = this.pointAt(ch, lim); out.push(p.x, p.z, d); n++; break; }
+        if (!nx || nx.rev !== ch.rev) { walkAt(ch.p, ch.len, cur, 0, q); out.push(q[0], q[1], d); n++; break; }
+        s -= ch.len; ci++; ch = nx; lim = stopOf(ch); cur[0] = 0; cur[1] = 0;
+        if (s > lim) { walkAt(ch.p, lim, cur, 0, q); out.push(q[0], q[1], d); n++; break; }
       }
-      const p = this.pointAt(ch, s);
-      out.push(p.x, p.z, d); n++;
+      walkAt(ch.p, s, cur, 0, q); out.push(q[0], q[1], d); n++;
       s += step; d += step;
     }
     return n;

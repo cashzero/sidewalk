@@ -137,23 +137,27 @@ export class Excavator extends Vehicle {
    *  ARC_STEP rad. */
   private arcClip(w: World, from: number, to: number, boom: number, arm: number, curl: number) {
     const d = angleDiff(from, to), n = Math.ceil(Math.abs(d) / ARC_STEP);
+    // (the chassis sits the same way all along the slew: its frame found once)
+    const frame = vehicleGroundFrame((x: number, z: number) => w.groundY(x, z), this.x, this.z, this.yaw, this.halfL, this.halfW);
     let worst = -Infinity;
-    for (let k = 0; k <= n; k++) worst = Math.max(worst, this.frontClip(w, boom, arm, curl, 0, this.houseToWorld(w, from + (n ? d * k / n : 0))));
+    for (let k = 0; k <= n; k++) worst = Math.max(worst, this.frontClip(w, boom, arm, curl, 0, this.houseToWorld(w, from + (n ? d * k / n : 0), frame)));
     return worst;
   }
   /** World position of a house-plane point (reach r, height h, lateral offset s to the boom's left) at this swing,
    *  on the chassis as it sits tilted on the ground. */
-  houseToWorld(w: World, swing = this.swing) {
+  houseToWorld(w: World, swing = this.swing, frame?: { y: number; pitch: number; roll: number }): HouseAt {
     const ground = (x: number, z: number) => w.groundY(x, z);
-    const { y, pitch, roll } = vehicleGroundFrame(ground, this.x, this.z, this.yaw, this.halfL, this.halfW);
+    const { y, pitch, roll } = frame ?? vehicleGroundFrame(ground, this.x, this.z, this.yaw, this.halfL, this.halfW);
     const cp = Math.cos(pitch), sp = Math.sin(pitch), cr = Math.cos(roll), sr = Math.sin(roll);
     const cs = Math.cos(swing), ss = Math.sin(swing), cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
-    return (r: number, h: number, s = 0) => {
+    const at: HouseAt = (r: number, h: number, s = 0) => {
       const ox = EXCAVATOR.x + s, rx = ss * r + ox * cs, rz = cs * r - ox * ss;
       const tx = cr * rx - sr * h, ty = sr * rx + cr * h, tz = cp * rz - sp * ty;
       const x = this.x + cy * tx + sy * tz, z = this.z - sy * tx + cy * tz;
       return { x, z, h: y + cp * ty + sp * rz };
     };
+    at.of = this; at.F = [y, cp, sp, cr, sr, cs, ss, cy, sy];
+    return at;
   }
   /**
    * How deep the front attachment would sink into the terrain at these joint angles (m; 0 or less: clear): the
@@ -161,8 +165,26 @@ export class Excavator extends Vehicle {
    * may be down to `cut` m into the ground (the layer being dug) and the bowl, scooping it up, BOWL_IN_CUT below
    * that; out of a cut the bowl only a little more than the sample spacing.
    */
-  frontClip(w: World, boom = this.boom, arm = this.arm, curl = this.bucket, cut = 0, at = this.houseToWorld(w), bucketOnly = false): number {
+  frontClip(w: World, boom = this.boom, arm = this.arm, curl = this.bucket, cut = 0, at: HouseAt = this.houseToWorld(w), bucketOnly = false): number {
     let worst = -Infinity;
+    const F = at.of === this ? at.F : undefined;
+    if (F) {
+      // (at's own sums written out: the same points, without an object for each)
+      const y = F[0], cp = F[1], sp = F[2], cr = F[3], sr = F[4], cs = F[5], ss = F[6], cy = F[7], sy = F[8];
+      excavatorFront(boom, arm, curl, (r, h, part, half) => {
+        if (bucketOnly && part < 2) return;
+        const allow = part === 3 ? cut + 0.06 : part === 2 ? (cut > 0 ? cut + 0.06 + BOWL_IN_CUT : 0.06) : 0.03;
+        for (let i = 0; i < 3; i++) {
+          const s = i === 0 ? -half : i === 1 ? 0 : half;
+          const ox = EXCAVATOR.x + s, rx = ss * r + ox * cs, rz = cs * r - ox * ss;
+          const tx = cr * rx - sr * h, ty = sr * rx + cr * h, tz = cp * rz - sp * ty;
+          const x = this.x + cy * tx + sy * tz, z = this.z - sy * tx + cy * tz;
+          const d = w.groundY(x, z) - (y + cp * ty + sp * rz) - allow;
+          if (d > worst) worst = d;
+        }
+      });
+      return worst;
+    }
     excavatorFront(boom, arm, curl, (r, h, part, half) => {
       if (bucketOnly && part < 2) return;
       const allow = part === 3 ? cut + 0.06 : part === 2 ? (cut > 0 ? cut + 0.06 + BOWL_IN_CUT : 0.06) : 0.03;
@@ -1754,6 +1776,9 @@ const inStockWork = (x: number, z: number) => x > 52 && x < 64 && z > 7 && z < 4
 /** Ground where the stockpile may lie, and the open ground south of it where the loader turns and loads trucks:
  *  the loader keeps off soil it cannot drive on there (DRIVE_ON). */
 const nearStock = (x: number, z: number) => x > 52 && x < 64 && z > 0 && z < 44;
+/** Excavator.houseToWorld's point of a house-plane position; `of`, `F`: whose it is and the frame it turns with
+ *  (y, cos/sin pitch, roll, swing, yaw), for frontClip to do the same sums without an object per point. */
+type HouseAt = ((r: number, h: number, s?: number) => { x: number; z: number; h: number }) & { of?: object; F?: number[] };
 const inRect = (r: Rect, x: number, z: number) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1;
 /**
  * Where a site machine parked with nothing to do (`self`: where it finished its last job) goes to get out of the way
@@ -1862,19 +1887,36 @@ const segDist = (x: number, z: number, ax: number, az: number, bx: number, bz: n
 export function parkedInWay(w: World, v: Vehicle, x: number, z: number, m: number, areas = w.earth.workAreas(w)): string {
   const c = v.halfL + m;
   for (let k = 0; k <= 8; k++) { const a = (k * Math.PI) / 4, r = k === 8 ? 0 : c; if (w.isRoadAt(x + Math.sin(a) * r, z + Math.cos(a) * r)) return 'road'; }
-  if (areas.some((r) => inRect({ x0: r.x0 - c, z0: r.z0 - c, x1: r.x1 + c, z1: r.z1 + c }, x, z))) return 'workArea';
+  // (inRect of each rectangle grown by c, written out: the same comparisons without an object for each)
+  if (areas.some((r) => x >= r.x0 - c && x <= r.x1 + c && z >= r.z0 - c && z <= r.z1 + c)) return 'workArea';
   for (const zn of ZONES) {
     const fx = Math.sin(zn.pose.yaw), fz = Math.cos(zn.pose.yaw), dx = x - zn.pose.x, dz = z - zn.pose.z;
     if (!zn.inner && Math.abs(dx * fx + dz * fz) < 6 + c && Math.abs(dx * fz - dz * fx) < 1.5 + c) return `bay:${zn.id}`;
-    for (const e of [...zn.entries, ...zn.exits]) for (let k = 1; k < e.pts.length; k++) if (segDist(x, z, e.pts[k - 1].x, e.pts[k - 1].z, e.pts[k].x, e.pts[k].z) < 1.5 + c) return `way:${zn.id}`;
-    if (zn.inner && inRect({ x0: zn.inner.x0 - c, z0: zn.inner.z0 - c, x1: zn.inner.x1 + c, z1: zn.inner.z1 + c }, x, z)) return `area:${zn.id}`;
+    // (the ways' segments only if (x, z) is near enough the box round all their points: no farther from a segment)
+    const wb = wayBox(zn), lim = 1.5 + c + 1e-3;
+    if (x > wb[0] - lim && x < wb[2] + lim && z > wb[1] - lim && z < wb[3] + lim) {
+      for (const e of zn.entries) for (let k = 1; k < e.pts.length; k++) if (segDist(x, z, e.pts[k - 1].x, e.pts[k - 1].z, e.pts[k].x, e.pts[k].z) < 1.5 + c) return `way:${zn.id}`;
+      for (const e of zn.exits) for (let k = 1; k < e.pts.length; k++) if (segDist(x, z, e.pts[k - 1].x, e.pts[k - 1].z, e.pts[k].x, e.pts[k].z) < 1.5 + c) return `way:${zn.id}`;
+    }
+    const n = zn.inner;
+    if (n && x >= n.x0 - c && x <= n.x1 + c && z >= n.z0 - c && z <= n.z1 + c) return `area:${zn.id}`;
   }
   for (const b of BUILDINGS) {
     const p = b.pit, r = bRect(b);
-    if (p && inRect({ x0: p.x0 - c, z0: p.z0 - c, x1: p.x1 + c, z1: p.z1 + c }, x, z)) return `pit:${b.id}`;
-    if (inRect({ x0: r.x0 - c - 2, z0: r.z0 - c - 2, x1: r.x1 + c + 2, z1: r.z1 + c + 2 }, x, z)) return `building:${b.id}`;
+    if (p && x >= p.x0 - c && x <= p.x1 + c && z >= p.z0 - c && z <= p.z1 + c) return `pit:${b.id}`;
+    if (x >= r.x0 - c - 2 && x <= r.x1 + c + 2 && z >= r.z0 - c - 2 && z <= r.z1 + c + 2) return `building:${b.id}`;
   }
   return '';
+}
+/** Box [x0, z0, x1, z1] round every point of a zone's ways in and out (the zones are the site's fixed layout). */
+const wayBoxes = new WeakMap<object, number[]>();
+function wayBox(zn: (typeof ZONES)[number]): number[] {
+  let b = wayBoxes.get(zn);
+  if (b) return b;
+  b = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const e of [...zn.entries, ...zn.exits]) for (const p of e.pts) { b[0] = Math.min(b[0], p.x); b[1] = Math.min(b[1], p.z); b[2] = Math.max(b[2], p.x); b[3] = Math.max(b[3], p.z); }
+  wayBoxes.set(zn, b);
+  return b;
 }
 /** Parked with nothing to do where it is in the way (parkedInWay: on a bay or a way in, in an area where another
  *  machine is at work or is to work, by a pit or a building), once it has stood there a few seconds: off to the

@@ -123,6 +123,8 @@ export const CURE_TIME: Partial<Record<WPKind, number>> = { blindingCure: CURE_B
 /** Size of an internal-climbing slab opening (the plug filling it later). */
 export const PLUG = 2.6;
 
+const NONE: Elem[] = [];
+
 export class Building {
   def: BuildingDef;
   id: string;
@@ -150,6 +152,21 @@ export class Building {
     this.core = planBuildingCore(def);
   }
   get rect() { return bRect(this.def); }
+  /** Slabs and rafts of `elems`, in its order: `deck` by level (both kinds), `slab` by level, `raft` all of them.
+   *  Derived from `elems` (an element's kind and level never change) and built again when the array is another or
+   *  longer (World load replaces it; generateElements adds to it). Not saved: nothing but `elems` decides it. */
+  private ix: { of: Elem[]; n: number; deck: Map<number, Elem[]>; slab: Map<number, Elem[]>; raft: Elem[] } | null = null;
+  private slabIndex() {
+    const E = this.elems;
+    if (this.ix && this.ix.of === E && this.ix.n === E.length) return this.ix;
+    const deck = new Map<number, Elem[]>(), slab = new Map<number, Elem[]>(), raft: Elem[] = [];
+    const put = (m: Map<number, Elem[]>, e: Elem) => { const a = m.get(e.lv); if (a) a.push(e); else m.set(e.lv, [e]); };
+    for (const e of E) {
+      if (e.t === 'slab') { put(deck, e); put(slab, e); }
+      else if (e.t === 'raft') { put(deck, e); raft.push(e); }
+    }
+    return (this.ix = { of: E, n: E.length, deck, slab, raft });
+  }
   /** Top-of-slab elevation for slab level k (levels above `top` rise by the rooftop penthouse height). */
   levelY(k: number): number {
     const d = this.def;
@@ -163,10 +180,10 @@ export class Building {
     if (x < r.x0 - 0.5 || x > r.x1 + 0.5 || z < r.z0 - 0.5 || z > r.z1 + 0.5) {
       return k === this.base ? (this.structureTop() >= this.base ? lvY : groundY) : lvY;
     }
+    const ix = this.slabIndex();
     if (k === this.base) {
       let best: Elem | undefined, bd = Infinity;
-      for (const e of this.elems) {
-        if (e.t !== 'raft') continue;
+      for (const e of ix.raft) {
         const d = Math.max(0, Math.abs(x - e.x) - e.w / 2) + Math.max(0, Math.abs(z - e.z) - e.d / 2);
         if (d < bd) { bd = d; best = e; if (d === 0) break; }
       }
@@ -177,8 +194,7 @@ export class Building {
       return groundY;
     }
     let best: Elem | undefined, bd = Infinity;
-    for (const e of this.elems) {
-      if (e.t !== 'slab' || e.lv !== k) continue;
+    for (const e of ix.slab.get(k) ?? NONE) {
       const d = Math.max(0, Math.abs(x - e.x) - e.w / 2) + Math.max(0, Math.abs(z - e.z) - e.d / 2);
       if (d < bd) { bd = d; best = e; if (d === 0) break; }
     }
@@ -194,10 +210,14 @@ export class Building {
   }
   /** Highest slab level whose concrete is placed everywhere. */
   structureTop(): number {
+    const deck = this.slabIndex().deck;
     let top = this.base - 1;
     for (let k = this.base; k <= this.top; k++) {
-      const all = this.elems.filter((e) => (e.t === 'slab' || e.t === 'raft') && e.lv === k);
-      if (all.length && all.every((e) => e.st & F.CONC)) top = k; else break;
+      const all = deck.get(k);
+      if (!all) break;
+      let cast = true;
+      for (const e of all) if (!(e.st & F.CONC)) { cast = false; break; }
+      if (cast) top = k; else break;
     }
     return top;
   }

@@ -11,7 +11,8 @@ import { pointInHoles } from './interior.ts';
 const PAD = 2;           // index margin around the footprint (scaffold sits ~1 m outside)
 const NONE = -Infinity;
 
-interface Index { x0: number; z0: number; nx: number; nz: number; cells: number[][] }
+/** `seen`/`top`: a cell's highest point as last found and in which skylineProfile call (see `query`). */
+interface Index { x0: number; z0: number; nx: number; nz: number; cells: number[][]; seen: Float64Array; top: Float64Array }
 const indexes = new WeakMap<Building, Index>();
 
 /** Plan-view footprint of an element (x0, z0, x1, z1), or null for elements that never obstruct. */
@@ -63,7 +64,7 @@ function indexOf(b: Building): Index {
     const k0 = Math.max(0, Math.floor(f[1] - z0)), k1 = Math.min(nz - 1, Math.floor(f[3] - z0 - 1e-6));
     for (let k = k0; k <= k1; k++) for (let i = i0; i <= i1; i++) cells[k * nx + i].push(e.id);
   }
-  ix = { x0, z0, nx, nz, cells };
+  ix = { x0, z0, nx, nz, cells, seen: new Float64Array(nx * nz), top: new Float64Array(nx * nz) };
   indexes.set(b, ix);
   return ix;
 }
@@ -150,6 +151,16 @@ export function structTop(w: World, x: number, z: number, tc = standingCrane(w))
   return Math.max(craneTop(w, x, z, tc), builtTop(w, x, z));
 }
 
+/** Number of the skylineScope under way: a building cell's top found in it holds for the rest of it; 0 outside one. */
+let query = 0, queries = 0;
+/** Run `fn`, in which buildings do not change (a boom's clearance being worked out, its profiles taken), with each
+ *  building cell's highest point found once (builtTop). Inside another, it is part of that one. */
+export function skylineScope<T>(fn: () => T): T {
+  if (query) return fn();
+  query = ++queries;
+  try { return fn(); } finally { query = 0; }
+}
+
 /** Highest built point over ground point (x, z) across all buildings (no crane); -Infinity where nothing stands. */
 export function builtTop(w: World, x: number, z: number): number {
   let top = NONE;
@@ -157,10 +168,16 @@ export function builtTop(w: World, x: number, z: number): number {
     const ix = indexOf(b);
     const i = Math.floor(x - ix.x0), k = Math.floor(z - ix.z0);
     if (i < 0 || k < 0 || i >= ix.nx || k >= ix.nz) continue;
-    for (const id of ix.cells[k * ix.nx + i]) {
-      const t = elemTop(b, b.elems[id]);
-      if (t > top) top = t;
+    const c = k * ix.nx + i;
+    let t: number;
+    if (query && ix.seen[c] === query) t = ix.top[c];
+    else {
+      t = NONE;
+      for (const id of ix.cells[c]) { const e = elemTop(b, b.elems[id]); if (e > t) t = e; }
+      if (query) { ix.seen[c] = query; ix.top[c] = t; }
     }
+    // (the highest of each building's cell, then of them all: the same highest point)
+    if (t > top) top = t;
   }
   return top;
 }
@@ -171,12 +188,14 @@ export function skylineProfile(w: World, ox: number, oz: number, heading: number
   const out = new Float64Array(n);
   const sx = Math.sin(heading), sz = Math.cos(heading);
   const tc = standingCrane(w);
-  for (let k = 0; k < n; k++) {
-    const s = s0 + k * ds, x = ox + sx * s, z = oz + sz * s;
-    // the boom is ~0.5 m wide: take the higher of the two edges
-    const t = Math.max(structTop(w, x + sz * 0.3, z - sx * 0.3, tc), structTop(w, x - sz * 0.3, z + sx * 0.3, tc));
-    out[k] = Math.max(t, w.terrain.heightAt(x, z));
-  }
+  skylineScope(() => {
+    for (let k = 0; k < n; k++) {
+      const s = s0 + k * ds, x = ox + sx * s, z = oz + sz * s;
+      // the boom is ~0.5 m wide: take the higher of the two edges
+      const t = Math.max(structTop(w, x + sz * 0.3, z - sx * 0.3, tc), structTop(w, x - sz * 0.3, z + sx * 0.3, tc));
+      out[k] = Math.max(t, w.terrain.heightAt(x, z));
+    }
+  });
   return out;
 }
 

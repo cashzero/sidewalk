@@ -292,7 +292,16 @@ export class World {
     let s = 0; for (const b of this.buildings) s += this.construction.progress(this, b);
     return this.buildings.length ? s / this.buildings.length : 0;
   }
-  workers(): Worker[] { return this.list.filter((e) => e.kind === 'worker') as Worker[]; }
+  /** The workers of `list`, in its order (callers read it, never change it). The same as filtering it every call:
+   *  `list` only grows (add) or is made again (filter, load: which drops this), and an entity's kind never changes. */
+  workers(): Worker[] {
+    const m = this.workerMemo;
+    if (m && m.of === this.list && m.n === this.list.length) return m.out;
+    const out = this.list.filter((e) => e.kind === 'worker') as Worker[];
+    this.workerMemo = { of: this.list, n: this.list.length, out };
+    return out;
+  }
+  private workerMemo: { of: Entity[]; n: number; out: Worker[] } | null = null;
 
   // ------------------------------------------------------------------ serialization
   serialize(): string {
@@ -331,7 +340,7 @@ export class World {
       if (e instanceof TowerCrane && ed.sections === undefined) e.restoreLegacy();
       this.list.push(e); this.map.set(e.id, e);
     }
-    this.list.sort((a, b) => a.id - b.id);
+    this.list.sort((a, b) => a.id - b.id); this.workerMemo = null;
     this.tasks.tasks = d.tasks.tasks; this.tasks.nextId = d.tasks.nextId;
     this.wps = d.wps;
     for (const bd of d.buildings) {

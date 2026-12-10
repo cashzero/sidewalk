@@ -9,7 +9,7 @@ import { angleDiff, approach, clamp, inRect } from '../../core/math.ts';
 import type { Material } from '../config.ts';
 import { MAT_CODE } from './cranes.ts';
 import type { Store } from '../inventory.ts';
-import { craneJibCeiling, skylineProfile } from '../skyline.ts';
+import { craneJibCeiling, skylineProfile, skylineScope } from '../skyline.ts';
 import { BED, FORK_CAP, FORK_LOAD_DY, FORK_REACH, bedUnit, padUnit, padSide, topOfLastStack, type UnitPos } from '../cargo.ts';
 import { PAD_SIZE, zoneById } from '../layout.ts';
 
@@ -169,8 +169,9 @@ export class PumpTruck extends Vehicle {
   /** Boom-plane obstacle profile (absolute heights) along an absolute heading from the turret. */
   private profile(w: World, heading: number) { const t = this.turret(); return skylineProfile(w, t.x, t.z, heading, PS0, PS1, PDS); }
   /** Sum of squared penetration of the boom below the clearance line or above the crane-jib ceiling (0 = clear). */
-  penetration(w: World, a = this.a, slew = this.slew): number {
-    return boomPen(a, this.profile(w, this.yaw + slew), this.turret().y, this.ceiling(w)).sum;
+  penetration(w: World, a = this.a, slew = this.slew, prof?: (heading: number) => Float64Array): number {
+    const h = this.yaw + slew;
+    return boomPen(a, prof ? prof(h) : this.profile(w, h), this.turret().y, this.ceiling(w)).sum;
   }
   /** True when the placing boom (or stationary line) is positioned at the current pour target and ready to flow. */
   atPourTarget(p: { x: number; y: number; z: number } | null): boolean {
@@ -213,9 +214,11 @@ export class PumpTruck extends Vehicle {
     const ceil = this.ceiling(w);
     const ref = this.ikP[1] > -1e8 ? this.ik : this.highPose(w);
     const nearMove = keep && this.ikOk && Math.hypot(p.x - this.ikP[0], p.y - this.ikP[1], p.z - this.ikP[2]) < 1.2;
-    const s = solveBoom(Math.hypot(p.x - t.x, p.z - t.z), p.y + PUMP_OUTLET_DROP - t.y, this.profile(w, head), t.y, ref, nearMove, ceil);
+    const [s, oldClean] = skylineScope(() => [
+      solveBoom(Math.hypot(p.x - t.x, p.z - t.z), p.y + PUMP_OUTLET_DROP - t.y, this.profile(w, head), t.y, ref, nearMove, ceil),
+      keep && this.ikOk && boomPen(this.ik, this.profile(w, this.yaw + this.ikS), t.y, ceil).max < 0.3,
+    ] as const);
     const clean = !!s && s.max < 0.3;
-    const oldClean = keep && this.ikOk && boomPen(this.ik, this.profile(w, this.yaw + this.ikS), t.y, ceil).max < 0.3;
     if (clean || !oldClean) {
       if (s) { this.ik = s.a; this.ikS = angleDiff(this.yaw, head); }
       this.ikOk = clean;
@@ -233,20 +236,23 @@ export class PumpTruck extends Vehicle {
     const sCand = this.slew + clamp(angleDiff(this.slew, slewT), -dt * 0.22, dt * 0.22);
     const atRest = span < 0.004 && Math.abs(angleDiff(this.slew, slewT)) < 0.004;
     if (!atRest && !gate) { this.a = cand; this.slew = sCand; this.stall = 0; }
-    else if (!atRest) {
-      const p0 = this.penetration(w) + 1e-4;
-      if (this.penetration(w, cand, sCand) <= p0) { this.a = cand; this.slew = sCand; this.stall = 0; }
+    else if (!atRest) skylineScope(() => {
+      // (the obstacle profile of a heading, found once in here: nothing changes while the poses are tried)
+      const seen: number[] = [], profs: Float64Array[] = [];
+      const prof = (h: number) => { const i = seen.indexOf(h); if (i >= 0) return profs[i]; const p = this.profile(w, h); seen.push(h); profs.push(p); return p; };
+      const p0 = this.penetration(w, this.a, this.slew, prof) + 1e-4;
+      if (this.penetration(w, cand, sCand, prof) <= p0) { this.a = cand; this.slew = sCand; this.stall = 0; }
       else {
         let moved = false;
         for (let k = 0; k < 4; k++) {
           const tr = [...this.a]; tr[k] = cand[k];
-          if (tr[k] !== this.a[k] && this.penetration(w, tr) <= p0) { this.a = tr; moved = true; }
+          if (tr[k] !== this.a[k] && this.penetration(w, tr, this.slew, prof) <= p0) { this.a = tr; moved = true; }
         }
-        if (sCand !== this.slew && this.penetration(w, this.a, sCand) <= p0) { this.slew = sCand; moved = true; }
+        if (sCand !== this.slew && this.penetration(w, this.a, sCand, prof) <= p0) { this.slew = sCand; moved = true; }
         this.stall = moved ? 0 : this.stall + dt;
         if (force && this.stall > 3) { this.a = cand; this.slew = sCand; this.stall = 0; }
       }
-    }
+    });
     let err = 0; for (let k = 0; k < 4; k++) err = Math.max(err, Math.abs(target[k] - this.a[k]));
     return err < 0.01 && Math.abs(angleDiff(this.slew, slewT)) < 0.01;
   }
