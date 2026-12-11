@@ -437,15 +437,19 @@ export class Excavator extends Vehicle {
         } else this.phase = 'select';
         return false;
       }
-      case 'travel':
-        // (carried high enough to clear a ramp coming up in front of the tracks)
-        this.pose(w, dt, 0, 4.5, 1.7, 1.4, 1.5);
+      case 'travel': {
+        // (carried high enough to clear a ramp coming up in front of the tracks; raised before it sets off, not on the
+        // way: from a dig the front is down at the ground, and driven on so the stick dragged through the ground coming
+        // up ahead, excavator-clip.test.ts; at most 3 s)
+        const up = this.pose(w, dt, 0, 4.5, 1.7, 1.4, 1.5);
         this.setState('travel');
+        if (!up && this.stateT < 3) return true;
         if (this.drive(w, dt)) { this.phase = 'select'; t.state = 'preparing'; }
         return true;
+      }
       case 'select': {
-        // (waiting for the lagging boards: looked at again every 2 s)
-        if (this.wait === 'lagging' && Math.floor(this.stateT / 2) === Math.floor((this.stateT - dt) / 2)) return false;
+        // (waiting for the lagging boards, or boxed in: looked at again every 2 s)
+        if ((this.wait === 'lagging' || this.wait === 'boxed') && Math.floor(this.stateT / 2) === Math.floor((this.stateT - dt) / 2)) return false;
         this.dv = pit.digTarget(w, this.x, this.z, undefined, undefined, (vx, vz) => !!this.digAngle(w, vx, vz));
         if (this.dv >= 0) this.reachMoves = 0;
         // soil within reach of this stand, but none the bucket gets into cleanly from here (digAngle)
@@ -466,7 +470,24 @@ export class Excavator extends Vehicle {
           // straight back
           const here = !stand || Math.hypot(stand.x - this.x, stand.z - this.z) < 0.8;
           if (here && pit.laggingHolds(w)) { this.wait = 'lagging'; this.setState('waitLagging'); this.reposT = 0; return false; }
+          const boxedFor = this.state === 'waitBoxed' ? this.stateT : 0;
           this.wait = '';
+          if (!stand && pit.firstUndug(w) >= 0 && !w.nav.find(this.x, this.z, pit.entry.x, pit.entry.z, 2)) {
+            // boxed in: soil left, but no stand it can get to, nor even a way off to the pit's entry (cuts too steep for
+            // it all round). It keeps the job, waiting, rather than dropping it to be handed straight back; after
+            // BOXED_CLIMB it climbs over a cut of up to 1.5 m, as tracked machines do (GroundNav.climb, for this plan only)
+            this.wait = 'boxed'; this.setState('waitBoxed');
+            if (boxedFor > BOXED_CLIMB) {
+              let ok = false;
+              w.nav.climb = true;
+              try {
+                const out = pit.bestStand(w, this.x, this.z, this.others(w, t.d.pit));
+                ok = !!out && this.plan(w, { zone: pit.zone, target: out });
+              } finally { w.nav.climb = false; }
+              if (ok) { w.stats.count('excClimb'); this.wait = ''; delete pit.spots[this.id]; this.phase = 'travel'; this.setState('reposition'); t.state = 'travelling'; }
+            }
+            return false;
+          }
           if (!stand) { w.tasks.complete(w, t); return false; }
           if (Math.hypot(stand.x - this.x, stand.z - this.z) < 0.8) { this.reposT += dt; if (this.reposT > 5) { w.tasks.complete(w, t); } return false; }
           this.reposT = 0;
@@ -1797,6 +1818,8 @@ const BED_BACK = 1.6, TRUCK_SIDE = 4.0;
 /** How long a loader with a full bucket waits for a way lined up onto the truck's side before it takes one as near as it
  *  gets (sim s; Loader holdLoad): never a standstill. */
 const LOAD_HOLD_MAX = 60;
+/** How long an excavator boxed in by cuts too steep for it all round waits before it climbs down one (sim s; 'boxed'). */
+const BOXED_CLIMB = 60;
 /** How far it backs out of where it worked (the face, a truck, the pit edge) before its nose has to be clear (m). */
 const BACK_OUT = 2.4;
 /** How far it may back straight out of where it worked before it turns (m): out of a cut in the face. */

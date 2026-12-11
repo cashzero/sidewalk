@@ -7,7 +7,7 @@ export const WAIT_LABEL: Record<string, string> = {
   craneBusy: '等待吊車', noRigger: '等待吊掛手', hoist: '等待施工電梯', elevator: '等待建物電梯', traffic: '交通壅塞', queue: '排隊等候', weather: '天候停工', night: '夜間停工', curing: '混凝土養護',
   loading: '裝載中', unloading: '卸貨中', route: '路線受阻', plan: '規劃路線中', gate: '門禁檢查', gateway: '大門轉彎：等前一台轉完，或街上車流讓出空檔', junction: '場內路口：等前一台通過，或路口另一側讓出停車空間', waitPump: '等待泵送', formwork: '模板不足', excavator: '等待挖土機', landing: '等待吊料口吊運完成',
   deckClear: '澆置面清空中：剩料移出後才開始澆置',
-  noSoil: '土堆無土可鏟，等候購土進場', standTaken: '作業站位被其他車輛佔用，等它移開', lagging: '擋土橫板還沒裝到開挖深度，等候普工安裝',
+  noSoil: '土堆無土可鏟，等候購土進場', standTaken: '作業站位被其他車輛佔用，等它移開', lagging: '擋土橫板還沒裝到開挖深度，等候普工安裝', boxed: '四周都是挖開的陡坎，找不到能開下去的路；等滿 60 秒後慢慢爬下 1.5 m 以內的坎',
   stockFull: '堆置區坡腳沒有卸土位，等裝載機鏟走或推土機推上堆',
   goRound: '場外繞行：在路上排隊時擋到要通過的車，先開出工地繞一圈，回來再排',
   // tower crane works (docs/TOWER_CRANE.md): the crane's own waits and why lifts are not dispatched to it
@@ -20,7 +20,7 @@ export const WAIT_LABEL: Record<string, string> = {
 export const STATE_LABEL: Record<string, string> = {
   idle: '待命', travel: '移動中', task: '作業中', digging: '開挖中', loading: '裝載中', hauling: '運土中', dumping: '傾卸中', offsite: '場外運輸', offsiteWait: '場外等候', fetching: '出場購土', enRoute: '前往工地', docking: '就位中',
   waitPour: '等待澆置', discharging: '卸料中', washout: '清洗中', leaving: '離場', packing: '收機準備離場', unloading: '卸貨中', setup: '架設中', pumping: '泵送中', waitMixer: '等待預拌車', fold: '收臂',
-  forkAlign: '對正貨叉', ripping: '鬆土中', pushing: '推土中', compacting: '壓實中', toPile: '前往土堆', scooping: '鏟裝中', waitSoil: '等待土方', waitStand: '等候站位淨空', waitLagging: '等候擋土橫板', carrying: '搬運中', reposition: '移位中', waitTruck: '等待砂石車', toLoad: '前往裝載點', waitSlot: '等候裝載位',
+  forkAlign: '對正貨叉', ripping: '鬆土中', pushing: '推土中', compacting: '壓實中', toPile: '前往土堆', scooping: '鏟裝中', waitSoil: '等待土方', waitStand: '等候站位淨空', waitLagging: '等候擋土橫板', waitBoxed: '四周是陡坎，困住了', carrying: '搬運中', reposition: '移位中', waitTruck: '等待砂石車', toLoad: '前往裝載點', waitSlot: '等候裝載位',
   ready: '已架設待命', stow: '收車', windHold: '強風停機', toPick: '移往吊點', lowerPick: '下降吊鉤', rigWait: '等待掛鉤', rigging: '掛鉤中', hoist: '起吊', toDrop: '吊運中', lowerDrop: '落鉤',
   release: '卸鉤', clear: '收鉤', arrive: '進場', lunch: '午休', leave: '下班', off: '離場', move: '運行中', doors: '開門上下', climb: '上下樓',
   craneOp: '塔吊作業中',

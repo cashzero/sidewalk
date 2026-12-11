@@ -27,6 +27,12 @@ const STOCK_WORK = { x0: 53, z0: 8, x1: 63, z1: 43 };
 /** Angle of repose of loose spoil, as the height difference between neighbouring 1 m grid points (≈ 37°): what
  *  the face slumps back to as its toe is cut away. */
 export const REPOSE = 0.75;
+/** Shallow pits, lane retreat (Pit.setLanes, laneStand): the widest lane (m); how far behind the farthest soil left in
+ *  its lane the excavator stands, and at least how far back it moves each time along a lane; how far outside the edge
+ *  the trucks come in over it goes to dig the last strip along it; how far ahead of its stand soil must lie for it to
+ *  dig it (never behind it: that is what cut it off on islands of its own making), and the nearest it digs (lifting
+ *  out of a ground-beam trench closer than that, the stick grazed the edge: excavator-clip.test.ts). */
+const LANE_MAX = 10, STAND_BACK = 4.6, STAND_STEP = 4.0, OUT_MAX = 4.5, AHEAD_MIN = 0.8, LANE_RMIN = 3.6;
 /** Soil thinner than this the loader drives on (m): the stand and the way in to the face may be on it. */
 export const DRIVE_ON = 0.3;
 /**
@@ -141,6 +147,18 @@ export class Pit {
   entry: { x: number; z: number };
   retX = 1;
   retZ = 0;
+  /** Shallow pits, lane retreat (all set up from the layout, not saved): `along` is measured from the edge the
+   *  trucks come in over (`edgeA`, in metres along `retX`/`retZ`), into the pit; the lanes run along it, `laneN`
+   *  of them `laneW` wide from `laneP0` across it; `laneOrder[lane]` is the order they are dug in. */
+  edgeA = 0;
+  laneN = 1;
+  laneW = 1;
+  laneP0 = 0;
+  laneOrder: number[] = [0];
+  /** Shallow pit dug in lanes (lane retreat, setLanes): its trucks turn round outside it and back straight in. False:
+   *  a pit the trucks drive into to turn round in, dug in bands across it from the far side back to where they come
+   *  in (lanes beside the one they come in on leave them no room to turn: docs/EARTHWORK.md §1). */
+  lanes = false;
   rampZ = 0;   // centre line of the access ramp (0 = no ramp)
   /** Deep-pit soldier piles and timber lagging bays (empty for shallow pits). */
   piles: RetainingPile[] = [];
@@ -168,6 +186,13 @@ export class Pit {
       const dx = cx - this.anchor.x, dz = cz - this.anchor.z, len = Math.hypot(dx, dz) || 1;
       this.retX = dx / len; this.retZ = dz / len;
     }
+    if (this.shallow) {
+      // (lanes where the trucks stop outside the pit, at its anchor; bands where they drive in to it to turn round)
+      const a = this.anchor;
+      this.lanes = !(a.x > p.x0 && a.x < p.x1 && a.z > p.z0 && a.z < p.z1);
+      if (this.lanes) this.setLanes(p);
+      else this.edgeA = a.x * this.retX + a.z * this.retZ;
+    }
     const T = w.terrain;
     const br = bRect(def);
     const xs: number[] = [def.x0]; for (const bx of def.bayX) xs.push(xs[xs.length - 1] + bx);
@@ -189,14 +214,16 @@ export class Pit {
           const onZ = zs.slice(1, -1).some((gz) => Math.abs(z - gz) <= 0.51);
           if (onX || onZ) f -= 0.32;
         }
-        if (this.shallow) {
-          // retreat excavation in serpentine bands (~2.5 m wide) from the far side back toward the
-          // entrance: keeps undug ground one connected region (no islands) without crawling back
-          // across the full pit width on every 1 m slice
-          const along = (x - this.anchor.x) * this.retX + (z - this.anchor.z) * this.retZ;
-          const perp = -(x - this.anchor.x) * this.retZ + (z - this.anchor.z) * this.retX;
-          const band = Math.floor(along / 2.5);
+        if (this.shallow && !this.lanes) {
+          // bands (~2.5 m) across the pit from the far side back toward the entrance, serpentine: undug ground stays one
+          // connected region without crawling back across the full width on every 1 m slice
+          const along = this.alongOf(x, z), perp = this.perpOf(x, z), band = Math.floor(along / 2.5);
           r = -band * 100 + ((band & 1) ? -perp : perp);
+        } else if (this.shallow) {
+          // lane retreat: lane by lane (the trucks' own lane last), each from its far end back to the edge the
+          // trucks come in over; across a lane, its middle first
+          const lane = this.laneAt(this.perpOf(x, z));
+          r = this.groupOf(x, z) * 10000 - this.alongOf(x, z) * 10 + Math.abs(this.perpOf(x, z) - this.laneMid(lane)) * 0.01;
         } else r = Math.hypot(x - this.anchor.x, z - this.anchor.z);
       }
       T.floor[i] = f;
@@ -298,8 +325,26 @@ export class Pit {
    *  (`reach`) those the excavator's bucket does not get to cleanly from there (see Excavator.digAngle). */
   digTarget(w: World, x: number, z: number, rMin = 3.2, rMax = 7.2, reach?: (vx: number, vz: number) => boolean): number {
     const T = w.terrain;
-    const standAlong = this.shallow ? (x - this.anchor.x) * this.retX + (z - this.anchor.z) * this.retZ : -Infinity;
-    let fallback = -1;
+    if (this.shallow && !this.lanes) {
+      // (bands: only ahead of the stand, farther from the entrance, never behind it: digging round itself, from a
+      // stand with nothing left ahead, left it on an island it then could not get off, docs/EARTHWORK.md §9)
+      const sa = this.alongOf(x, z);
+      for (let k = 0; k < this.verts.length; k++) {
+        const i = this.verts[k];
+        if (T.h[i] - T.floor[i] <= 0.03) continue;
+        const vx = (i % TW) + LOT.x0, vz = ((i / TW) | 0) + LOT.z0, d = Math.hypot(vx - x, vz - z);
+        if (d < rMin || d > rMax || (reach && !reach(vx, vz))) continue;
+        if (this.alongOf(vx, vz) >= sa - 1.5) return i;
+      }
+      return -1;
+    }
+    const standAlong = this.shallow ? this.alongOf(x, z) : 0, cur = this.shallow ? this.curLane(w) : 0;
+    if (this.shallow) rMin = Math.max(rMin, LANE_RMIN);
+    // (standing on the lane being dug: only ahead of it; beside it, on another lane, anything in reach)
+    const sp = this.shallow ? this.perpOf(x, z) : 0;
+    const onCur = this.shallow && sp > this.laneP0 && sp < this.laneP0 + this.laneN * this.laneW && this.laneOrder[this.laneAt(sp)] === cur;
+    // (and only from a stand next to the farthest soil left in it: from farther back it goes there first, see laneStand)
+    const near = !onCur || standAlong >= this.laneFront(w, cur) - STAND_BACK - STAND_STEP - 0.5;
     for (let k = 0; k < this.verts.length; k++) {
       const i = this.verts[k];
       if (T.h[i] - T.floor[i] <= 0.03) continue;
@@ -309,12 +354,135 @@ export class Pit {
       if (this.laggingBlocks(w, vx, vz, Math.max(0, -T.h[i]))) continue;
       if (reach && !reach(vx, vz)) continue;
       if (!this.shallow) return i;
-      // in shallow pits dig ahead of the stand (farther from the entrance), never carving a trench behind us
-      const vAlong = (vx - this.anchor.x) * this.retX + (vz - this.anchor.z) * this.retZ;
-      if (vAlong >= standAlong - 1.5) return i;
-      if (fallback < 0) fallback = i;
+      // shallow pit, lane retreat: crumbs left in a lane already dug from wherever they are in reach; none of a lane
+      // still to come (the trucks' ground); in the lane being dug, from a stand on it only what lies ahead of the
+      // stand, never behind it
+      const o = this.groupOf(vx, vz);
+      if (o < cur) return i;
+      if (o === cur && (!onCur || (near && this.alongOf(vx, vz) >= standAlong + AHEAD_MIN))) return i;
     }
-    return fallback;
+    return -1;
+  }
+  /** Shallow pit: the lanes it is dug in (lane retreat). The retreat axis is square to the pit edge the trucks come in
+   *  over (the edge nearest the anchor), pointing into the pit; across it the pit is cut into lanes at most LANE_MAX
+   *  wide. The lane the trucks' way in and out runs on (its points inside the pit, else the anchor) is dug last, the
+   *  others farthest from it first: until then it is the ground they come in and load on. */
+  private setLanes(p: { x0: number; z0: number; x1: number; z1: number }) {
+    const a = this.anchor;
+    const d = [Math.abs(a.x - p.x0), Math.abs(p.x1 - a.x), Math.abs(a.z - p.z0), Math.abs(p.z1 - a.z)];
+    const m = d.indexOf(Math.min(...d));
+    [this.retX, this.retZ, this.edgeA] = m === 0 ? [1, 0, p.x0] : m === 1 ? [-1, 0, -p.x1] : m === 2 ? [0, 1, p.z0] : [0, -1, -p.z1];
+    const ps = [this.perpOf(p.x0, p.z0), this.perpOf(p.x1, p.z1)];
+    this.laneP0 = Math.min(...ps);
+    const W = Math.max(...ps) - this.laneP0;
+    this.laneN = Math.max(1, Math.ceil(W / LANE_MAX - 1e-6));
+    this.laneW = W / this.laneN;
+    const zd = zoneById.get(this.zone);
+    let sp = 0, n = 0;
+    for (const l of [...(zd?.entries ?? []), ...(zd?.exits ?? [])]) for (const q of l.pts) {
+      if (q.x > p.x0 && q.x < p.x1 && q.z > p.z0 && q.z < p.z1) { sp += this.perpOf(q.x, q.z); n++; }
+    }
+    const own = this.laneAt(n ? sp / n : this.perpOf(a.x, a.z));
+    const lanes = Array.from({ length: this.laneN }, (_, k) => k).sort((u, v) => Math.abs(v - own) - Math.abs(u - own) || u - v);
+    this.laneOrder = new Array(this.laneN).fill(0);
+    lanes.forEach((l, k) => { this.laneOrder[l] = k; });
+  }
+  /** Shallow pit dug in lanes: the order its lane of (x, z) is dug in. */
+  groupOf(x: number, z: number): number { return this.laneOrder[this.laneAt(this.perpOf(x, z))]; }
+  /** Shallow pit: how far (x, z) is into the pit from the edge the trucks come in over (negative: outside it). */
+  alongOf(x: number, z: number): number { return x * this.retX + z * this.retZ - this.edgeA; }
+  /** Shallow pit: where (x, z) is across the retreat axis. */
+  perpOf(x: number, z: number): number { return -x * this.retZ + z * this.retX; }
+  laneAt(perp: number): number { return Math.max(0, Math.min(this.laneN - 1, Math.floor((perp - this.laneP0) / this.laneW))); }
+  laneMid(lane: number): number { return this.laneP0 + (lane + 0.5) * this.laneW; }
+  /** The point `along` into the pit and `perp` across it. */
+  atAP(along: number, perp: number): { x: number; z: number } {
+    const s = along + this.edgeA;
+    return { x: s * this.retX - perp * this.retZ, z: s * this.retZ + perp * this.retX };
+  }
+  /** Shallow pit: the dig group (groupOf) being dug: the first with soil left to speak of. Crumbs left in a
+   *  lane already dug do not hold the work there: they are taken from wherever they are in reach (digTarget). -1: all dug. */
+  curLane(w: World): number {
+    const T = w.terrain, vol = new Array(this.laneN).fill(0);
+    let first = -1;
+    for (const i of this.verts) {
+      const h = T.h[i] - T.floor[i];
+      if (h <= 0.03) continue;
+      const o = this.groupOf((i % TW) + LOT.x0, ((i / TW) | 0) + LOT.z0);
+      vol[o] += h;
+      if (first < 0 || o < first) first = o;
+    }
+    for (let o = 0; o < vol.length; o++) if (vol[o] > 0.3) return o;
+    return first;
+  }
+  /** Shallow pit: how far into the pit the farthest soil left in dig group `group` (groupOf) lies; -1e9: none. */
+  laneFront(w: World, group: number): number {
+    const T = w.terrain;
+    let maxA = -1e9;
+    for (const i of this.verts) {
+      if (T.h[i] - T.floor[i] <= 0.03) continue;
+      const vx = (i % TW) + LOT.x0, vz = ((i / TW) | 0) + LOT.z0;
+      if (this.groupOf(vx, vz) === group) maxA = Math.max(maxA, this.alongOf(vx, vz));
+    }
+    return maxA;
+  }
+  /** Shallow pit, lane retreat: where the excavator stands next. On the middle of the lane being dug, on ground not yet
+   *  dug, STAND_BACK behind the farthest soil left in that lane, and when it already works that lane at least
+   *  STAND_STEP back from where it is. It digs only what lies ahead of it (digTarget), so the ground behind it, out to
+   *  the edge the trucks come in over, stays one piece: its way out and the trucks' ground. The last strip along that
+   *  edge is dug from outside the pit. Where its own lane has no stand (the trucks' holding bay beside that strip), it
+   *  stands beside it on a lane still to be dug and reaches across. Null: no stand at all; bestStand looks anywhere. */
+  private laneStand(w: World, fromX: number, fromZ: number, exclude: { x: number; z: number }[], holdPts: { x: number; z: number; r: number }[]): { x: number; z: number } | null {
+    const cur = this.curLane(w);
+    if (cur < 0) return null;
+    const lane = this.laneOrder.indexOf(cur), T = w.terrain;
+    const maxA = this.laneFront(w, cur);
+    if (maxA < -1e8) return null;
+    const mid = this.laneMid(lane), ca = this.alongOf(fromX, fromZ);
+    const onLane = Math.abs(this.perpOf(fromX, fromZ) - mid) < 2.5;
+    let a = maxA - STAND_BACK;
+    if (onLane && ca >= a && ca - a < STAND_STEP) a = ca - STAND_STEP;
+    a = Math.max(a, -OUT_MAX);
+    const r = this.rect, cands: { x: number; z: number; s: number }[] = [], half = this.laneW / 2;
+    const add = (ap: number, pp: number, s: number, side: boolean) => {
+      const { x, z } = this.atAP(ap, pp);
+      if (exclude.some((e) => Math.hypot(e.x - x, e.z - z) < 6)) return;
+      if (holdPts.some((h) => Math.hypot(h.x - x, h.z - z) < h.r)) return;
+      if (!w.nav.passable(x, z, 2)) return;
+      let hmin = 1e9, hmax = -1e9, dug = false;
+      for (let k = 0; k < 8; k++) {
+        const px = x + Math.cos(k * Math.PI / 4) * 1.5, pz = z + Math.sin(k * Math.PI / 4) * 1.5;
+        const h = T.heightAt(px, pz);
+        hmin = Math.min(hmin, h); hmax = Math.max(hmax, h);
+        if (h < -0.15 && px > r.x0 && px < r.x1 && pz > r.z0 && pz < r.z1) dug = true;
+      }
+      if (hmax - hmin > 1.05 || (side && dug)) return;
+      cands.push({ x, z, s: s + (dug ? 50 : 0) });
+    };
+    // on its lane: about `a` along it (moving back along it: at least 1 m back from where it stands)
+    for (const da of [0, -0.75, 0.5, -1.5, 1.0, -2.25, -3]) for (const dp of [0, 1, -1, 2, -2, 3, -3]) {
+      const ap = a + da;
+      if (ap < -OUT_MAX - 0.01 || Math.abs(dp) > half + 0.5) continue;
+      if (onLane && ca >= a && ap > ca - 1.0) continue;
+      add(ap, mid + dp, Math.abs(da) * 2 + Math.abs(dp) * 1.5, false);
+    }
+    // beside it, level with the soil left: on a lane still to be dug (not at the edge the trucks come in over), or
+    // outside the pit's side
+    const far = Math.max(this.alongOf(r.x0, r.z0), this.alongOf(r.x1, r.z1));
+    for (const da of [0, -1, 1, -2, 2, -3, 3]) for (const sgn of [1, -1]) for (const off of [1.5, 3, 4.5, 6]) {
+      const ap = maxA + da, pp = mid + sgn * (half + off);
+      const inPit = pp > this.laneP0 && pp < this.laneP0 + this.laneN * this.laneW;
+      if (ap < -OUT_MAX - 0.01 || ap > far - 1 || (inPit && ap < 1.5)) continue;
+      add(ap, pp, 10 + off + Math.abs(da) * 2, true);
+    }
+    cands.sort((u, v) => u.s - v.s);
+    let tries = 0;
+    for (const c of cands) {
+      if (this.digTarget(w, c.x, c.z) < 0) continue;
+      if (w.nav.find(fromX, fromZ, c.x, c.z, 2, 8000)) return c;
+      if (++tries >= 8) break;
+    }
+    return null;
   }
   firstUndug(w: World): number {
     const T = w.terrain;
@@ -352,7 +520,7 @@ export class Pit {
     const r = this.rect;
     const ramp = this.rampPhase(w);
     const f0 = this.verts[k0];
-    const f0Along = this.shallow ? (((f0 % TW) + LOT.x0 - this.anchor.x) * this.retX + (((f0 / TW) | 0) + LOT.z0 - this.anchor.z) * this.retZ) : 0;
+    const f0Along = this.shallow ? this.alongOf((f0 % TW) + LOT.x0, ((f0 / TW) | 0) + LOT.z0) : 0;
     const frontAlong = this.shallow ? (Math.floor(f0Along / 2.5) + 1) * 2.5 : 0;
     // keep excavator stands clear of this pit's truck holding bay(s) and immediate ramp approach
     const holdPts: { x: number; z: number; r: number }[] = [];
@@ -363,6 +531,11 @@ export class Pit {
         if (en.hold > 0) holdPts.push({ x: en.pts[en.hold - 1].x, z: en.pts[en.hold - 1].z, r: 5.0 });
         for (let k = en.hold + 1; k <= Math.min(en.hold + 3, en.pts.length - 1); k++) holdPts.push({ x: en.pts[k].x, z: en.pts[k].z, r: 3.6 });
       }
+    }
+    if (this.shallow && this.lanes) {
+      const s = this.laneStand(w, fromX, fromZ, exclude, holdPts);
+      if (s) return s;
+      w.stats.count('laneStandMiss');
     }
     for (let x = r.x0 - 3; x <= r.x1 + 3; x += 1.5) for (let z = r.z0 - 3; z <= r.z1 + 3; z += 1.5) {
       if (exclude.some((e) => Math.hypot(e.x - x, e.z - z) < 6)) continue;
@@ -401,7 +574,7 @@ export class Pit {
       const inPit = x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1;
       const high = !this.shallow && !ramp && inPit && T.heightAt(x, z) > -this.depth + 0.6;
       const dugShallow = this.shallow && T.heightAt(x, z) < -0.15;
-      const pastFront = this.shallow && ((x - this.anchor.x) * this.retX + (z - this.anchor.z) * this.retZ) > frontAlong + 0.5;
+      const pastFront = this.shallow && this.alongOf(x, z) > frontAlong + 0.5;
       cands.push({ x, z, s: (best - k0) * 4 - count * 0.6 + Math.hypot(x - fromX, z - fromZ) * 0.15 + (high ? 60 : 0) + (dugShallow ? 120 : 0) + (pastFront ? 80 : 0) });
     }
     cands.sort((a, b) => a.s - b.s);

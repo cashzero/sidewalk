@@ -47,6 +47,9 @@ class Heap {
 /** A search that runs out within this many cells stands in a pocket (GroundNav.find), left over at most POCKET_OUT
  *  cells of ground fit to drive on (pocketExit). */
 const POCKET_CELLS = 16, POCKET_OUT = 8;
+/** The steepest cut (m across a cell) a tracked machine boxed in by cuts climbs over, once it has waited, and how far
+ *  (cells) its way out may run (GroundNav.climb). */
+const CLIMB_MAX = 1.5, CLIMB_OUT = 30;
 export class GroundNav {
   stat = new Uint8Array(NW * NH);     // bit0 worker block, bit1 vehicle block
   /** `stat` but for the storage pads (Blocker.pad): see passableBare. */
@@ -62,6 +65,10 @@ export class GroundNav {
   private heap = new Heap(NW * NH * 4);
   version = 0;
   terrain: Terrain;
+  /** Set for one search only, by a tracked machine boxed in by cuts too steep for it all round (Excavator, wait 'boxed'):
+   *  its way out of the pocket (pocketExit) may then go down or up a cut of up to CLIMB_MAX, as tracked machines do. Never
+   *  left set: not saved, not read by anything else. */
+  climb = false;
 
   constructor(terrain: Terrain) { this.terrain = terrain; }
 
@@ -187,9 +194,19 @@ export class GroundNav {
   /** The way out of the pocket `start` stands in (the cells the last search closed, generation `gen`) over ground fit to
    *  drive on (raw), to the nearest passable cell beyond it, as cell centres; or null. Only through the margin of
    *  ground too steep (its cells away from anything static: the margin round a prop or a wall stays), at most
-   *  POCKET_OUT cells, never into `avoid` nor across its corners. Vehicles only: people have no margin. */
+   *  POCKET_OUT cells, never into `avoid` nor across its corners. Vehicles only: people have no margin. Climbing
+   *  (`climb`, a tracked machine boxed in): down or up a cut of up to CLIMB_MAX too, from anywhere in its pocket
+   *  however big, at most CLIMB_OUT cells. */
   private pocketExit(start: number, cls: NavClass, gen: number, avoid?: Uint8Array): V2[] | null {
-    const raw = this.raw[cls], p = this.pass[cls], bit = cls === 0 ? 1 : 2;
+    const raw0 = this.raw[cls], p = this.pass[cls], bit = cls === 0 ? 1 : 2, t = this.terrain;
+    // (climbing: a cut up to CLIMB_MAX across is ground to go down too, nothing static ever)
+    const climb = this.climb && cls === 2;
+    const raw = (i: number) => {
+      if (raw0[i]) return true;
+      if (!climb || (this.hard[i] & 2)) return false;
+      const cx = i % NW, tz = ((i / NW) | 0) - (LOT.z0 - NAV.z0);
+      return (tz >= 0 && tz < TW && cx < TW - 1 && tz < 88 ? t.cellRange(cx, tz) : 0) < CLIMB_MAX;
+    };
     const clearOfStatic = (cx: number, cz: number) => {
       for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
         const nx = cx + dx, nz = cz + dz;
@@ -199,7 +216,7 @@ export class GroundNav {
     };
     const from = new Map<number, number>([[start, -1]]);
     let ring = [start];
-    for (let d = 0; d < POCKET_OUT && ring.length; d++) {
+    for (let d = 0; d < (climb ? CLIMB_OUT : POCKET_OUT) && ring.length; d++) {
       const next: number[] = [];
       for (const cur of ring) {
         const cx = cur % NW, cz = (cur / NW) | 0;
@@ -208,15 +225,15 @@ export class GroundNav {
           const nx = cx + dx, nz = cz + dz;
           if (nx < 0 || nz < 0 || nx >= NW || nz >= NH) continue;
           const ni = nz * NW + nx;
-          if (from.has(ni) || !raw[ni] || (avoid && avoid[ni])) continue;
+          if (from.has(ni) || !raw(ni) || (avoid && avoid[ni])) continue;
           const sa = cz * NW + nx, sb = nz * NW + cx;
-          if (dx && dz && (!raw[sa] || !raw[sb] || (avoid && (avoid[sa] || avoid[sb])))) continue;   // no corner cutting
+          if (dx && dz && (!raw(sa) || !raw(sb) || (avoid && (avoid[sa] || avoid[sb])))) continue;   // no corner cutting
           if (p[ni] && this.closed[ni] !== gen) {
             const way: V2[] = [this.center(ni)];
             for (let c = cur; c !== start; c = from.get(c)!) way.unshift(this.center(c));
             return way;
           }
-          if (p[ni] || !clearOfStatic(nx, nz)) continue;
+          if ((p[ni] && !climb) || !clearOfStatic(nx, nz)) continue;
           from.set(ni, cur); next.push(ni);
         }
       }
@@ -385,7 +402,7 @@ export class GroundNav {
     if (!found) {
       // (the search ran out within a few cells: it stands in a pocket the margin closes all round — a machine on a mound
       // of the soil it dug from round itself. Out of it over the ground itself to the nearest cell beyond, and on)
-      if (!pocket || cls === 0 || expanded > POCKET_CELLS) return null;
+      if (!pocket || cls === 0 || (expanded > POCKET_CELLS && !(this.climb && cls === 2))) return null;
       const out = this.pocketExit(start, cls, gen, avoid);
       const last = out && out[out.length - 1];
       const rest = last && this.find(last.x, last.z, gx, gz, cls, maxExpand, avoid, false);
