@@ -13,7 +13,7 @@
 //   node --experimental-strip-types --no-warnings --test tools/test/backfill.test.ts
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { greenfield, run, fmt, completeWP, roundTrip } from './kit.ts';
+import { greenfield, run, fmt, completeWP, roundTrip, STEPS_PER_HOUR } from './kit.ts';
 import { TW } from '../../src/sim/terrain.ts';
 import { LOT, LOADER_BUCKET, TRUCK_SOIL_CAP } from '../../src/sim/config.ts';
 import { spoilStrip, PIT_RING } from '../../src/sim/earthworks.ts';
@@ -216,6 +216,30 @@ test('a pile spread thin (0.28 m all over) is still scooped: no fixed minimum he
   assertClean(r);
   assert.ok(r.done, `A's margin backfill finished within 30 h (deficit left ${w.earth.backfillDeficit(w, 'A').toFixed(1)} m³)`);
   assert.ok(r.bfTasksDone <= 3, `backfill tasks finished: ${r.bfTasksDone}`);
+});
+
+test('the face taken as the loader comes back from the pit edge: it queues for it in its bay, not from across the site, and takes it once it is free', () => {
+  // (2026-12-11: booked from the pit edge with a truck tipping at the face, it drove back queued at the head of the
+  // face's queue; the truck done, the face stood free with nobody at it while everyone queued behind it waited on it)
+  const w = aBackfillReady();
+  const ld = w.list.find((e) => e.kind === 'loader') as Loader;
+  for (let s = 0; s < 3 * STEPS_PER_HOUR && ld.phase !== 'dump'; s++) w.step();
+  assert.equal(ld.phase, 'dump', 'the loader never tipped a bucket over the pit edge within 3 hours');
+  // a truck (nothing on site: only its hold on the face) tipping at the face from now on, until the loader waits in its bay
+  const TRUCK = 999999;
+  assert.ok(w.locks.acquire(STOCK_FACE, TRUCK), 'the face is held by someone else as the loader tips over the pit edge');
+  const away: string[] = [];
+  let freed = -1, took = -1;
+  for (let i = 0; i < 0.5 * STEPS_PER_HOUR && took < 0; i++) {
+    w.step();
+    const queued = w.locks.queuePos(STOCK_FACE, ld.id) >= 0;
+    if (queued && ld.x < 52 && away.length < 3) away.push(`(${ld.x.toFixed(1)}, ${ld.z.toFixed(1)}) ${ld.phase}`);
+    if (freed < 0 && queued && ld.wait === 'standTaken' && ld.arrived) { w.locks.release(STOCK_FACE, TRUCK); freed = i; }
+    if (freed >= 0 && ld.held.includes(STOCK_FACE)) took = i;
+  }
+  assert.deepEqual(away, [], 'queued for the face while away from the stockpile');
+  assert.ok(freed >= 0, 'the loader never waited in its bay for the face');
+  assert.ok(took >= 0 && took - freed < 20 * 5, `the face free, the loader took it ${took < 0 ? 'never' : ((took - freed) / 20).toFixed(1) + ' s later'}`);
 });
 
 test('a film too thin to scoop: the loader waits for soil with a reason, soil is bought in, the backfill finishes', () => {

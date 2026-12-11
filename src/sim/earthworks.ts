@@ -86,6 +86,10 @@ export function takeStockFace(w: World, v: { id: number; held: string[] }, queue
   if (!v.held.includes(STOCK_FACE)) v.held.push(STOCK_FACE);
   return true;
 }
+/** Whether `v` holds the stockpile face or is queued for it. */
+export function onStockFace(w: World, v: { id: number; held: string[] }): boolean {
+  return v.held.includes(STOCK_FACE) || w.locks.queuePos(STOCK_FACE, v.id) >= 0;
+}
 /** Hand the stockpile face back (and leave its queue). */
 export function freeStockFace(w: World, v: { id: number; held: string[] }) {
   w.locks.release(STOCK_FACE, v.id);

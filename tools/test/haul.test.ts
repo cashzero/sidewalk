@@ -399,3 +399,19 @@ test('pit C: when the excavator works beside the ramp or deep in the SE corner, 
   runCase('beside ramp (72% dug)', 0.72, 32.1, 13.8, true);
   runCase('SE corner (85% dug)', 0.85, 35.3, 12.6, false);
 });
+
+test('a truck still holding the way into a pit it gave up a haul in takes no new job until it is out and has handed it back', () => {
+  // (dropHaul keeps the pit's zone, its lane and the loading slot until the truck is out of the pit: handed another
+  // haul there before that, it planned, failed and gave it up again, holding them all along — EARTHWORK.md §9)
+  const w = greenfield();
+  const tr = w.list.find((e) => e instanceof DumpTruck && !e.removed) as DumpTruck;
+  for (let s = 0; s < STEPS_PER_HOUR && !(tr.taskId === 0 && tr.available(w)); s++) w.step();
+  assert.ok(tr.taskId === 0 && tr.available(w), 'no idle truck free for work to start from');
+  const pit = w.earth.pits.B, lane = zoneById.get(pit.zone)!.lane!;
+  for (const way of ['z:' + pit.zone, lane, 'slot:1']) {
+    assert.ok(w.locks.acquire(way, tr.id), `${way} taken`); tr.held.push(way);
+    assert.equal(tr.available(w), false, `free for work while holding ${way}`);
+    w.locks.release(way, tr.id); tr.held.splice(tr.held.indexOf(way), 1);
+    assert.equal(tr.available(w), true, `not free for work once ${way} is handed back`);
+  }
+});

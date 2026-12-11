@@ -11,7 +11,7 @@ import { TW, SURF } from '../terrain.ts';
 import { BUCKET, DOZER_RIPPER, EXCAVATOR, TY, TZ, excavatorArmTip, excavatorCurlFor, excavatorFront, excavatorIk, excavatorLevelCurl,
   excavatorTooth, excavatorToothLink, vehicleGroundFrame } from '../earthmoverGeometry.ts';
 import { tileCx, tileCz, zoneById, ZONES, BUILDINGS, bRect } from '../layout.ts';
-import { LOADER_WAIT, LOADER_REACH, DRIVE_ON, SCRAPE_MAX, STOCK_FACE, takeStockFace, freeStockFace,
+import { LOADER_WAIT, LOADER_REACH, DRIVE_ON, SCRAPE_MAX, STOCK_FACE, takeStockFace, freeStockFace, onStockFace,
   PILE_BASE, PILE_MID, RAMP_TOP, BENCH_END, PUSH_HALF, REPOSE, pileEnvelope, type Pit } from '../earthworks.ts';
 
 // ===================================================================== Excavator
@@ -708,11 +708,21 @@ export class DumpTruck extends Vehicle {
     }
     this.phase = 'go'; t.state = 'assigned'; this.loaded = false; this.lastLoad = this.load; this.loadIdle = 0; this.parkT = 0;
   }
-  override available(w: World) { return (this.active || this.offsite) && this.taskId === 0 && w.isWorkTime(); }
+  override available(w: World) { return (this.active || this.offsite) && this.taskId === 0 && w.isWorkTime() && !this.inPitStill(w); }
+  /** Still holding the way into a pit it gave up a haul in (its zone, its lane, a loading slot: dropHaul keeps them
+   *  until it is out): no new job until it is out — handed another haul there straight away, it would plan, fail and
+   *  give that up too, holding them all along. */
+  inPitStill(w: World): boolean {
+    for (const h of this.held) {
+      if (h.startsWith('slot:') || h.startsWith('lane:')) return true;
+      if (h.startsWith('z:')) for (const id in w.earth.pits) if (h === 'z:' + w.earth.pits[id].zone) return true;
+    }
+    return false;
+  }
   override update(w: World, dt: number) {
     this.stateT += dt;
     // a trip to the stockpile given up on the way: its face is not ours any more
-    if (!this.taskId && this.held.includes(STOCK_FACE)) freeStockFace(w, this);
+    if (!this.taskId && onStockFace(w, this)) freeStockFace(w, this);
     if (this.offsite) {
       this.offT -= dt;
       if (this.offT > 0) return;
@@ -771,7 +781,7 @@ export class DumpTruck extends Vehicle {
         // Queued at the head while it waited for room, it kept the loader off the face for good, each waiting for the
         // other: the loader in its bay with nobody holding the face, for the rest of the day — haul.test.ts,
         // backfill short of soil, 2026-12-10)
-        if (!w.earth.dumpStand(w)) { if (this.held.includes(STOCK_FACE) || w.locks.queuePos(STOCK_FACE, this.id) >= 0) freeStockFace(w, this); this.wait = 'stockFull'; return; }
+        if (!w.earth.dumpStand(w)) { if (onStockFace(w, this)) freeStockFace(w, this); this.wait = 'stockFull'; return; }
         if (!takeStockFace(w, this)) { this.wait = 'queue'; return; }
         if (!this.toStockpile(w)) { this.wait = 'route'; return; }
         t.d.dumpTo = 'stockpile'; this.phase = 'toDump'; t.state = 'completing'; this.setState('hauling');
@@ -1230,7 +1240,7 @@ export class Loader extends Vehicle {
     if (t) this.work(w, t, dt);
     else {
       this.phase = '';
-      if (this.held.includes(STOCK_FACE)) freeStockFace(w, this);
+      if (onStockFace(w, this)) freeStockFace(w, this);
       this.armL = approach(this.armL, 0.1, dt * 0.4); this.tilt = approach(this.tilt, 0.25, dt);
       // nothing to do: back to its bay at the stockpile, not standing wherever the last job ended (a pit's
       // truck lane, the stockpile entrance)
@@ -1276,7 +1286,7 @@ export class Loader extends Vehicle {
           const truck = w.logistics.loaderTruck(this);
           if (!truck) {
             // in its bay, clear of the way in the truck is coming by (the face free for a truck to tip meanwhile)
-            if (this.held.includes(STOCK_FACE)) freeStockFace(w, this);
+            if (onStockFace(w, this)) freeStockFace(w, this);
             if (this.arrived && !this.inBay()) this.toBay(w);
             if (!this.arrived) this.drive(w, dt);
             this.wait = 'noTruck'; this.setState('waitTruck'); return false;
@@ -1376,14 +1386,26 @@ export class Loader extends Vehicle {
           } else {
             const truck = w.ent(this.truckId) as DumpTruck | undefined;
             if (!truck) { this.phase = 'pick'; return true; }
-            this.toTruck(w, truck);
+            // (no way lined up onto either side of the truck from here: it waits with the load, see 'holdLoad', rather
+            // than tipping it out wherever a way that only gets near the truck ends)
+            if (!this.toTruck(w, truck)) { this.route = []; this.arrived = true; this.phase = 'holdLoad'; this.stateT = 0; return true; }
           }
           this.phase = 'toDump';
         }
         return true;
       case 'holdLoad': {
+        if (!backfill) {
+          // loading a truck, bucket full and no way lined up onto its side: it waits where it is (keeping the face, see
+          // 'curl'), trying again every few seconds; after LOAD_HOLD_MAX, as near as it gets — never a standstill
+          const truck = w.ent(this.truckId) as DumpTruck | undefined;
+          if (!truck) { this.wait = ''; this.phase = 'pick'; return true; }
+          this.wait = 'route'; this.waitFor = truck.id; this.setState('waitStand');
+          if (this.stateT > 3 && Math.floor(this.stateT / 3) !== Math.floor((this.stateT - dt) / 3)
+            && this.toTruck(w, truck, this.stateT > LOAD_HOLD_MAX)) { this.wait = ''; this.waitFor = 0; this.phase = 'toDump'; }
+          return true;
+        }
         // bucket full, every stand on the pit edge taken: wait in the bay, trying again every few seconds
-        if (this.held.includes(STOCK_FACE)) freeStockFace(w, this);
+        if (onStockFace(w, this)) freeStockFace(w, this);
         if (this.stateT > 3) {
           this.stateT = 0;
           const clear = this.clearOf(w);
@@ -1451,7 +1473,7 @@ export class Loader extends Vehicle {
   /** Waits in its bay at the stockpile (clear of the trucks tipping there), saying why. */
   private holdOff(w: World, dt: number, why: string, by = 0, queued = false): false {
     // waiting in the bay holds no face (but stays in its queue when that is what it waits for)
-    if (!queued && (this.held.includes(STOCK_FACE) || w.locks.queuePos(STOCK_FACE, this.id) >= 0)) freeStockFace(w, this);
+    if (!queued && onStockFace(w, this)) freeStockFace(w, this);
     this.wait = why; this.waitFor = by; this.setState(why === 'noSoil' ? 'waitSoil' : 'waitStand');
     this.armL = approach(this.armL, 0.1, dt * 0.4); this.tilt = approach(this.tilt, 0.25, dt);
     if (this.arrived && !this.inBay()) this.toBay(w);
@@ -1518,25 +1540,39 @@ export class Loader extends Vehicle {
    * middle of its bed. The side of the truck nearer the loader, square to it or, where that is what fits, coming
    * at it a little askew: the bucket over the middle of the bed all the same (the load heaps up there).
    */
-  private toTruck(w: World, truck: DumpTruck) {
-    const { dx, dz, nx, nz } = this.truckSide(truck);
-    const yaw0 = Math.atan2(-nx, -nz), alts: Pose[] = [];
-    // (turned by da about the middle of the bed, the bucket reaching TRUCK_SIDE to it)
-    const bx = dx - nx * TRUCK_SIDE, bz = dz - nz * TRUCK_SIDE;
-    for (const da of [0, -0.15, 0.15, -0.3, 0.3]) {
-      const y = yaw0 + da;
-      alts.push({ x: bx - Math.sin(y) * TRUCK_SIDE, z: bz - Math.cos(y) * TRUCK_SIDE, yaw: y });
+  private toTruck(w: World, truck: DumpTruck, near = false): boolean {
+    // the side nearer the loader first, else the other: only a way that ends lined up on it (one that only gets near
+    // it would tip beside the bed — the side nearer could be the one against the hoarding); with `near`, past waiting
+    // for that, a way as near as it gets
+    const k0 = this.truckSide(truck).k;
+    let best: { pl: PosePlan; alts: Pose[] } | null = null;
+    for (const k of [k0, -k0]) {
+      const { dx, dz, nx, nz } = this.truckSide(truck, k);
+      const yaw0 = Math.atan2(-nx, -nz), alts: Pose[] = [];
+      // (turned by da about the middle of the bed, the bucket reaching TRUCK_SIDE to it)
+      const bx = dx - nx * TRUCK_SIDE, bz = dz - nz * TRUCK_SIDE;
+      for (const da of [0, -0.15, 0.15, -0.3, 0.3]) {
+        const y = yaw0 + da;
+        alts.push({ x: bx - Math.sin(y) * TRUCK_SIDE, z: bz - Math.cos(y) * TRUCK_SIDE, yaw: y });
+      }
+      const pl = this.planPose(w, alts, { lastRev: false, truck });
+      if (pl?.exact) { best = { pl, alts }; break; }
+      if (pl && near && !best) best = { pl, alts };
     }
-    this.toPose(w, alts, this.destZone || 'stockpile', { lastRev: false, truck });
+    if (!best) return false;
+    this.takePlan(w, best.pl, best.alts, this.destZone || 'stockpile', { lastRev: false, truck });
+    return true;
   }
   /** Where it tips into `truck` (dx, dz: on the bed's side nearer the loader), the way out from the truck there
    *  (nx, nz) and along the truck (tx, tz). */
-  private truckSide(truck: DumpTruck) {
+  /** The side of the truck's bed the loader stands at to tip into it: side `k` (1 or -1), or else the side it is
+   *  on now. */
+  private truckSide(truck: DumpTruck, k = 0) {
     const tx = Math.sin(truck.yaw), tz = Math.cos(truck.yaw);
     const bx = truck.x - tx * BED_BACK, bz = truck.z - tz * BED_BACK;
-    const k = (this.x - bx) * tz - (this.z - bz) * tx >= 0 ? 1 : -1;
+    if (!k) k = (this.x - bx) * tz - (this.z - bz) * tx >= 0 ? 1 : -1;
     const nx = tz * k, nz = -tx * k;
-    return { dx: bx + nx * TRUCK_SIDE, dz: bz + nz * TRUCK_SIDE, nx, nz, tx, tz };
+    return { dx: bx + nx * TRUCK_SIDE, dz: bz + nz * TRUCK_SIDE, nx, nz, tx, tz, k };
   }
   /** Bucket empty over the truck: back to the face for the next one (the other arm of the V), backing away from the
    *  truck and turning on the way; to its bay with no face to scoop. */
@@ -1732,11 +1768,12 @@ export class Loader extends Vehicle {
     this.toPose(w, [pose(this.bf!)], zone, o);
     return true;
   }
-  /** Back to the stockpile for the next bucket: to the face if it has it booked, else to its bay (a truck tipping
-   *  there has it). */
+  /** Back to the stockpile for the next bucket: to the face if it can book it now, else to its bay (a truck tipping
+   *  there has it), queuing for it there ('pick') — not from the pit edge: queued at its head while it drove back
+   *  across the site, the face stood free with nobody at it, everyone queued behind it waiting on it. */
   private returnToStock(w: World) {
     const avoid = this.others(w);
-    if (!takeStockFace(w, this) || !w.earth.scoopPoint(w, avoid, this)) { this.toBay(w); return; }
+    if (!takeStockFace(w, this, false) || !w.earth.scoopPoint(w, avoid, this)) { this.toBay(w); return; }
     this.toNextStand(w, avoid);
   }
 }
@@ -1757,6 +1794,9 @@ interface LoaderPoseOpts {
 /** From a truck's centre back to the middle of its bed (m), and from there out to where a loader stands to tip into
  *  it (its centre, the bucket then reaching over the bed). */
 const BED_BACK = 1.6, TRUCK_SIDE = 4.0;
+/** How long a loader with a full bucket waits for a way lined up onto the truck's side before it takes one as near as it
+ *  gets (sim s; Loader holdLoad): never a standstill. */
+const LOAD_HOLD_MAX = 60;
 /** How far it backs out of where it worked (the face, a truck, the pit edge) before its nose has to be clear (m). */
 const BACK_OUT = 2.4;
 /** How far it may back straight out of where it worked before it turns (m): out of a cut in the face. */
@@ -2011,7 +2051,7 @@ export class Bulldozer extends Vehicle {
     const t = this.taskId ? w.tasks.get(this.taskId) : undefined;
     if (t) this.work(w, t, dt);
     else {
-      if (this.held.includes(STOCK_FACE)) freeStockFace(w, this);
+      if (onStockFace(w, this)) freeStockFace(w, this);
       this.ripper = approach(this.ripper, 0, dt * 0.75); this.blade = approach(this.blade, this.carryLift(w), dt * 1.2);
       if (!this.arrived) this.drive(w, dt);
       // parked in somebody's way (on a bay or a way in, in an area another machine is at work or to work in): off to

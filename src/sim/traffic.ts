@@ -123,7 +123,9 @@ export class Traffic {
   }
   isBody(e: Entity): boolean {
     if (e.kind === 'worker') return (e as any).mode === 'g' && (e as any).onSite;
-    if (e.kind === 'towerCrane' || e.kind === 'hoist') return false;
+    // (a building's elevator car rides in its shaft, inside the core walls, never on anyone's way; and until it is
+    // put in, it is not there at all: none of these hold up anything on the ground)
+    if (e.kind === 'towerCrane' || e.kind === 'hoist' || e.kind === 'elevator') return false;
     return true;
   }
   near(x: number, z: number, r: number, out: Entity[]) { return this.bodies.near(x, z, r, out); }
