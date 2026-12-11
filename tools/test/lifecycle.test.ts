@@ -6,8 +6,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { greenfield, run, cov, deadlocks } from './kit.ts';
 
-/** How far up tower A's structure is on day 12 of the empty-lot run, at least (level of its top slab set). */
-const A_TOP_SLAB = 4;
+/** How far up tower A's structure is on day 12 of the empty-lot run, at least (level of its top slab set). Wide on
+ *  purpose: in 8 runs (2be5563 and a9c56d0, seeds default, 1, 2, 3) level 2 was set by about day 8 and level 4 only on
+ *  day 12 itself in 6 of them, so at 4 a schedule shifted by a few hours failed it. This catches A not rising at all;
+ *  its backfill being late is the day-6.5 deadline in the test (docs/EARTHWORK.md section 9). */
+const A_TOP_SLAB = 2;
 
 test('empty lot: excavation, full lifecycle of building B, other buildings advancing, A backfilled and rising (12 days)', () => {
   const w = greenfield();
