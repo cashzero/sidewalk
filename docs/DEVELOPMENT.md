@@ -43,7 +43,9 @@ npm run commands         # 沙盒操作快速煙霧測試
 | `site-gate.test.ts` | 工地只有一個出入口：路網只在大門跨出工地；人車只從大門（含旁邊的工人閘門）穿過圍籬；出場車輛都經過洗車台；舊存檔的東門路網格讀檔時移除 |
 | `hire.test.ts` | 每種機具租用後從路口開進來、退租時先收機（布料桿、吊臂、支撐腳）再開出去，全程逐步檢查位置不跳動 |
 | `pace.test.ts` | 分攤到多步的規劃（`docs/PERFORMANCE.md` P6）：Demo 兩遊戲小時內，等規劃的車原地不動、等待原因是 `plan`（規劃路線中），在 `PACE_MAX` 內規劃完；每步檢查的姿態不超過 `PLAN_BUDGET` 加一次展開；搜尋做到一半存讀檔，兩份續跑逐位元相同；繞牆的搜尋分成很多步做（中間存讀檔、重建搜尋樹）找到的路與一次做完完全相同 |
-| `framepacer.test.ts` | 瀏覽器主迴圈的步數分配（`src/core/framePacer.ts`，`docs/PERFORMANCE.md` L1），以假時鐘模擬：跟得上時每一步都跑、達到的倍速等於所選的；跟不上時每幀的模擬不超過預算加一步、幀長穩定、欠下的時間不超過一幀、實際倍速如實下降；單一很慢的一步之後不會連續幾幀猛追；暫停時不跑也不累積；夜間 ×8 時實際倍速仍以所選的倍速為單位 |
+| `posememo.test.ts` | 記住搜尋過的機動（`docs/PERFORMANCE.md` P7）：搜到的路第二次照走、路上多了東西就重新搜；搜不到的在周圍沒變時不重搜、規劃條件變了就重搜；Demo 場景三遊戲小時內有取用、不超過 48 筆、存檔只有有限數值，存讀檔後續跑逐位元相同 |
+| `reedsshepp.test.ts` | Reeds–Shepp 候選路徑改在暫存陣列裡逐條算（`docs/PERFORMANCE.md` M1）之後，呼叫端看到的不變：每條路徑的終點在目標上、依長度排序、最短長度等於第一條；先問別的再問，答案相同；檢查函式裡再問路徑不影響外層 |
+| `framepacer.test.ts` | 瀏覽器主迴圈的步數分配（`src/core/framePacer.ts`，`docs/PERFORMANCE.md` L1），以假時鐘模擬：跟得上時每一步都跑、達到的倍速等於所選的；跟不上時每幀的模擬不超過預算加一步、幀長穩定、欠下的時間不超過一幀、實際倍速如實下降；單一很慢的一步之後不會連續幾幀猛追；暫停時不跑也不累積；夜間 ×8 時實際倍速仍以所選的倍速為單位；縮時模式（R1）：16× 以上模擬用掉較長一幀剩下的時間，64× 幀不超過 66.7 ms（15 fps）、32× 不超過 33 ms，16× 以下每一幀與之前相同，顯示卡受限時用閒置時間，慢的一步之後幀不變長，貴的一段由後面便宜的步補回來（欠帳留 8 幀） |
 | `landing.test.ts` | 吊車只在下方有樓板、上方淨空的樓層吊料口下鉤取放貨，吊鉤不進入已施工結構；吊料口開間最後封；外牆板在封板前預先吊進；開場時封板樓層已有預先進的外牆板 |
 | `pour.test.ts` | 混凝土圓筆刷澆置的掃掠、跨格停漿與澆置班跟筆；平面澆置（PC 墊底、筏基、樓板）只在澆置面清空後開始：Demo 的 B 棟筏基綁筋剩下的鋼筋先吊回材料場，澆置與養護期間該層吊料口上沒有任何材料 |
 | `props.test.ts` | 場內道具（廢料斗、砂堆、電纜盤、模板堆、棧板、照明塔、護欄、三角錐等）的占地都是人車的 blocker；不在道路格上、離任何車位與作業區的進出路線至少 1.8 m；Demo 與空地兩個場景各 6 小時沒有車身或工人進入道具（大門的洗車台與護欄除外，見 `docs/TRAFFIC.md` T15）；地面道具彼此不重疊，散放的材料道具與材料場料堆都與工地軸線平行，料堆間隙至少 0.4 m（`docs/SCENE.md` 6.5） |
@@ -63,7 +65,7 @@ npm run commands         # 沙盒操作快速煙霧測試
 
 `run()` 每一步檢查：任務生命週期不倒退、任務與執行者雙向一致、庫存不為負、工作包依相依順序、完成的工作包每個構件都有旗標、整體進度不倒退；並偵測死鎖（排隊等候的鎖持有者長時間不變、或行進中卻不動）。
 
-診斷工具（`tools/test/`）：`explore.ts`（逐日進度/阻塞/等待）、`diag.ts`（卡住的機具在等什麼鎖、被誰擋）、`lockprof.ts`（鎖持有時間分解）、`matflow.ts`（材料流向快照）、`routes.ts`（失敗的路徑規劃）、`divergence.ts`（存讀檔第一個分歧欄位）、`trace.ts` / `pitcheck.ts` / `mccheck.ts`、`liftprobe.ts`（各吊車的吊次、忙碌率，以及移動式吊車的吊運塔吊是否也吊得到；見 `docs/TOWER_CRANE.md`）、`envprobe.ts`（不開瀏覽器，列出環境每個網格的 draw call、三角面與材質；見 `docs/RENDER.md`）、`trafficwatch.ts`（`traffic.test.ts` 的檢查單獨跑一個場景並列出每一筆：`node --experimental-strip-types --no-warnings tools/test/trafficwatch.ts [green|backfill|demo] [小時]`；見 `docs/TRAFFIC.md`）、`walkprobe.ts`（工人互相穿過的次數，依行走、樓梯、站立分類，並列出時間、地點與兩人：`node --experimental-strip-types --no-warnings tools/test/walkprobe.ts [小時] [demo|green] [列出筆數]`；見 `docs/ANIMATION.md`「人與人」）、`excclip.ts`（挖土機動臂、斗桿、挖斗入土量測；見 `docs/EARTHWORK.md`）。
+診斷工具（`tools/test/`）：`explore.ts`（逐日進度/阻塞/等待）、`diag.ts`（卡住的機具在等什麼鎖、被誰擋）、`lockprof.ts`（鎖持有時間分解）、`matflow.ts`（材料流向快照）、`routes.ts`（失敗的路徑規劃）、`divergence.ts`（存讀檔第一個分歧欄位）、`simhash.ts`（每遊戲小時的存檔雜湊，比對兩份原始碼的結果是否逐位元相同）、`allocprof.ts`（每步配置多少記憶體、誰配置的）、`trace.ts` / `pitcheck.ts` / `mccheck.ts`、`liftprobe.ts`（各吊車的吊次、忙碌率，以及移動式吊車的吊運塔吊是否也吊得到；見 `docs/TOWER_CRANE.md`）、`envprobe.ts`（不開瀏覽器，列出環境每個網格的 draw call、三角面與材質；見 `docs/RENDER.md`）、`trafficwatch.ts`（`traffic.test.ts` 的檢查單獨跑一個場景並列出每一筆：`node --experimental-strip-types --no-warnings tools/test/trafficwatch.ts [green|backfill|demo] [小時]`；見 `docs/TRAFFIC.md`）、`walkprobe.ts`（工人互相穿過的次數，依行走、樓梯、站立分類，並列出時間、地點與兩人：`node --experimental-strip-types --no-warnings tools/test/walkprobe.ts [小時] [demo|green] [列出筆數]`；見 `docs/ANIMATION.md`「人與人」）、`excclip.ts`（挖土機動臂、斗桿、挖斗入土量測；見 `docs/EARTHWORK.md`）。
 
 
 ## TODO

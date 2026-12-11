@@ -191,6 +191,8 @@ for (const speed of [1, 4, 16, 32, 64]) {
     const t0 = clock;
     pacer.frame(gap, speed, stepNight[i] ? 8 : 1, () => { if (i < N) clock += stepMs[i++]; }, () => clock);
     const sim = clock - t0;
+    // (as the loop tells it: above 16× the simulation has the rest of a longer frame, docs/PERFORMANCE.md R1)
+    pacer.spent(RENDER_MS);
     if (pacer.cut) cut++;
     const frame = Math.max(1000 / 60, Math.ceil((sim + RENDER_MS) / (1000 / 60)) * (1000 / 60));   // vsync: whole refresh periods
     wall += frame; frames++; fsim.push(sim);

@@ -84,8 +84,10 @@ if (hh) {
 }
 
 let last = performance.now();
-// steps per frame within a share of the frame time (docs/PERFORMANCE.md L1): a slow frame never makes the next run more
+// steps per frame within a share of the frame time (docs/PERFORMANCE.md L1): a slow frame never makes the next run more;
+// above 16× within what a frame of 1000/30 ms (32×) or 1000/15 ms (64×) has left (R1)
 const pacer = new FramePacer();
+(window as any).__pacer = pacer;
 let uiT = 0;
 // lightweight profiler (exponential moving averages, ms)
 const perf = { frame: 0, sim: 0, update: 0, submit: 0, ui: 0, calls: 0, tris: 0, steps: 0 };
@@ -99,11 +101,13 @@ function loop(now: number) {
   ema('frame', now - last);
   last = now;
   let t0 = performance.now();
+  const tA = t0;
   const skip = world.settings.nightSkip && !world.isWorkTime() ? 8 : 1;
   const n = pacer.frame(wall, app.paused ? 0 : app.speed, skip, () => world.step(), () => performance.now());
   if (!app.paused) ema('steps', n);
   app.reached = pacer.reached;
   let t1 = performance.now(); ema('sim', t1 - t0);
+  const simMs = t1 - t0;
   renderer.paused = app.paused;
   renderer.frame(world, Math.min(1, pacer.acc / SIM_DT), dt);
   ema('update', renderer.timings.update); ema('submit', renderer.timings.submit);
@@ -112,6 +116,8 @@ function loop(now: number) {
   t0 = performance.now();
   if (uiT > 0.25) { uiT = 0; ui.update(); }
   t1 = performance.now(); ema('ui', t1 - t0);
+  // (what the frame took besides the simulation: fast forward gives the simulation the rest of a longer frame, R1)
+  pacer.spent(t1 - tA - simMs);
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
