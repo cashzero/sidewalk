@@ -45,6 +45,14 @@ function walkAt(P: number[], s: number, cur: number[], c: number, out: number[])
 }
 /** walkAt's cursors and point (Vehicle.samples and drive: one at a time, nothing in between calls them). */
 const WALK = [0, 0, 0, 0, 0, 0], PT = [0, 0];
+/** City traffic looks about it once every CITY_LOOK steps (Vehicle.driveCity, docs/PERFORMANCE.md S5). */
+export const CITY_LOOK = 4;
+/** What a city car saw at its last look (Vehicle.driveCity): how far on it must have stopped at the latest, less the
+ *  way driven since (-1: nothing yet, look this step), and why if that is a lock it was not given; the point it
+ *  steers for; the time since. */
+export interface CityLook { stop: number; why: string; x: number; z: number; t: number }
+/** Vehicle.project's arc length up to the segment it found, and that segment's length. */
+const PROJ = [0, 0];
 /** Arc length up to each point of a chunk's points (keyed by the array): cum[k] = segments 0 … k−1 summed one by one
  *  from the first, as Vehicle.drive summed them every step. Points are changed in place only by sanitizeChunk, which
  *  drops the entry; other changes add points (a longer array: the sums so far still hold). */
@@ -725,33 +733,7 @@ export class Vehicle extends Entity {
     let acqS = Infinity;
     for (const ev of ch.ev) if (ev.acq && !ev.done && ev.s < acqS) acqS = ev.s;
     const hasPendingAcq = acqS < Infinity;
-    const s0 = this.si > 0 ? cumTo(P, this.si) : 0;
-    // projection: nearest segment within a small look-ahead window (robust to stubs and cusps,
-    // and never jumping past an undone lock acquisition on a fold-back)
-    let t = 0, segLen = 0, cum = s0;
-    {
-      let bestK = this.si, bestD = Infinity, bestT = 0, bestL = 1, bestCum = s0;
-      let segCum = s0;
-      for (let k = this.si; k <= Math.min(n - 2, this.si + 4); k++) {
-        if (k > this.si && segCum >= acqS - 0.05) break;
-        const ax = P[k * 2], az = P[k * 2 + 1], bx = P[k * 2 + 2], bz = P[k * 2 + 3];
-        const vx = bx - ax, vz = bz - az; const L = Math.hypot(vx, vz) || 1e-6;
-        const tt = ((this.x - ax) * vx + (this.z - az) * vz) / (L * L);
-        const tc = Math.max(0, Math.min(1, tt));
-        const d = Math.hypot(this.x - (ax + vx * tc), this.z - (az + vz * tc));
-        if (d <= bestD + 0.05) { bestD = d; bestK = k; bestT = tt; bestL = L; bestCum = segCum; }
-        segCum += L;
-      }
-      this.si = bestK; t = bestT; segLen = bestL; cum = bestCum;
-      if (t >= 1 && this.si < n - 2 && cum + segLen < acqS - 0.05) {
-        cum += segLen; this.si++;
-        const ax = P[this.si * 2], az = P[this.si * 2 + 1], bx = P[this.si * 2 + 2], bz = P[this.si * 2 + 3];
-        segLen = Math.hypot(bx - ax, bz - az) || 1e-6;
-        t = ((this.x - ax) * (bx - ax) + (this.z - az) * (bz - az)) / (segLen * segLen);
-      }
-    }
-    const sCur = cum + clamp(t, -0.5, 1.5) * segLen;
-    this.cs = sCur;
+    const sCur = this.project(ch, acqS), cum = PROJ[0], segLen = PROJ[1];
     const remaining = ch.yaw ? ch.len - (ch.s ?? 0) : ch.len - sCur;
     const next = this.route[this.ci + 1];
     const stopAtEnd = !next || next.rev !== ch.rev;
@@ -794,17 +776,7 @@ export class Vehicle extends Entity {
       }
     }
     const nxt = !hasPendingAcq && next && !stopAtEnd ? next : undefined;
-    let tp = this.pointAt(ch, Math.min(sCur + Ld, maxS), nxt, this.si, cum);
-    // (pointAt(ch, s, nxt, si, cum) of growing s: three walks, each going on from where it stopped — along the next
-    // chunk, along this one from its first point (s not past cum), along it from the vehicle's own segment)
-    const cur = WALK, q = PT;
-    cur[0] = this.si; cur[1] = cum; cur[2] = 0; cur[3] = 0; cur[4] = 0; cur[5] = 0;
-    for (let s2 = Math.max(0, sCur) + 0.5; s2 < sCur + Ld + 14; s2 += 0.5) {
-      const s = Math.min(s2, maxS);
-      if (s >= ch.len && nxt) walkAt(nxt.p, s - ch.len, cur, 4, q);
-      else walkAt(P, s, cur, s > cum ? 0 : 2, q);
-      if (Math.hypot(q[0] - this.x, q[1] - this.z) >= Ld || s2 >= maxS) { tp = { x: q[0], z: q[1] }; break; }
-    }
+    const tp = this.aimAt(ch, sCur, cum, Ld, maxS, nxt);
     const rev = ch.rev;
     const desired = rev ? Math.atan2(this.x - tp.x, this.z - tp.z) : Math.atan2(tp.x - this.x, tp.z - this.z);
     const err = angleDiff(this.yaw, desired);
@@ -899,53 +871,8 @@ export class Vehicle extends Entity {
         if (lim < vT) { vT = lim; if (vT < 0.4 && !waitReason) waitReason = 'traffic'; }
       }
     }
-    if (waitReason === 'traffic' && this.speed < 0.3) {
-      this.blockT += dt;
-      const b: Entity | undefined = this.blocker ? w.ent(this.blocker) : undefined;
-      const mutual = b && (b as Vehicle).blockT > 6 && ((b as Vehicle).blocker === this.id || this.id < b.id);
-      // standing still: a vehicle at the end of its route (whatever its speed field last said: one that has arrived no
-      // longer drives, so it keeps the last speed it had), or one not moving that is not itself held up in traffic; a
-      // person standing about
-      const parked = !!b && (b instanceof Vehicle ? b.arrived || (b.speed < 0.05 && b.lastWait !== 'traffic') : b.speed < 0.05);
-      // nosing out of a site area onto a road and stuck nose to nose with road traffic, OR meeting a wide tracked
-      // machine head on on a site road (T6): the wheeled vehicle pulls aside onto open shoulder or backs off to clear it
-      const bv = b as Vehicle | undefined;
-      if (mutual && bv && !this.tracked && ((this.blockT > 8 && merging(this) && onRoad(bv)) || (this.blockT > 5 && bv.halfW >= 1.55))) {
-        const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
-        if (bv.halfW >= 1.55) {
-          // try pulling 1.8 m to the right onto passable shoulder so the wide machine passes cleanly
-          const sx = this.x + fz * 1.8, sz = this.z - fx * 1.8;
-          if (w.nav.passable(sx, sz, 1) && w.nav.passable(sx + fx * 2, sz + fz * 2, 1)) {
-            this.route.splice(this.ci, 0, { p: [this.x, this.z, sx, sz], rev: false, vmax: V_FREE, ev: [], len: 1.8, san: true });
-            this.si = 0; this.blockT = 0; w.stats.count('yieldBack');
-            return false;
-          }
-        }
-        const dist = bv.halfW >= 1.55 ? 6 : 3;
-        const bx = this.x - fx * dist, bz = this.z - fz * dist;
-        this.route.splice(this.ci, 0, { p: [this.x, this.z, bx, bz], rev: true, vmax: V_FREE, ev: [], len: dist, san: true });
-        this.si = 0; this.blockT = 0; w.stats.count('yieldBack');
-        return false;
-      }
-      // held up by something standing still: the vehicle may know a way round (or somewhere else to go). Nose to nose
-      // with another vehicle waiting for it, neither on a road (so neither backs off above): from the 6th second on,
-      // once a second, it may know a way round that one too (a vehicle that cannot plan its own way keeps waiting)
-      const sec = (k: number) => this.blockT > k && Math.floor(this.blockT) !== Math.floor(this.blockT - dt);
-      // someone or something standing still in the way: workers step aside after 1 s, parked machines after 2 s
-      if (b && parked && sec(b.kind === 'worker' ? 1 : 2)) b.makeWay(w, this);
-      // (gone round the same one three times without getting clear of where it first was: no more of that, it waits —
-      // a new way that only leads back up to it would hold the clock back for ever)
-      if (this.rrBy !== b?.id || Math.hypot(this.x - this.rrX, this.z - this.rrZ) > REROUTE_CLEAR) { this.rrBy = 0; this.rrN = 0; }
-      if (bv && this.rrN < REROUTE_MAX && ((parked && this.blockT > 4 && this.blockT - dt <= 4) || (mutual && !parked && sec(6))) && this.blockedBy(w, bv)) {
-        if (!this.rrN) { this.rrBy = bv.id; this.rrX = this.x; this.rrZ = this.z; }
-        this.rrN++; this.blockT = 0;
-        return false;
-      }
-      const theyBackOff = mutual && bv && !bv.tracked && ((merging(bv) && onRoad(this)) || this.halfW >= 1.55);
-      // the last resort: through it. Nose to nose, after 10 s; anything else (a vehicle standing still is often only
-      // stopped for a while: a truck being loaded, an excavator between stands), after 28 s
-      if ((this.blockT > 10 && mutual && !theyBackOff) || this.blockT > 28) { this.ghostT = 3.5; this.blockT = 0; w.stats.count('deadlock'); }
-    } else if (waitReason !== 'traffic') this.blockT = 0;
+    if (waitReason === 'traffic' && this.speed < 0.3) { if (this.heldUp(w, dt)) return false; }
+    else if (waitReason !== 'traffic') this.blockT = 0;
     this.lastWait = waitReason;
     if (waitReason) this.wait = waitReason; else if (this.wait === 'traffic' || this.wait === 'queue' || this.wait === 'gate' || this.wait === 'gateway' || this.wait === 'junction') this.wait = '';
     // integrate speed
@@ -981,24 +908,7 @@ export class Vehicle extends Entity {
     if (this.j.length < 2) { this.j[0] = 0; this.j[1] = 0; }
     this.j[0] += (this.speed * sgn * dt) / this.wheelR;
     this.j[1] = this.steer;
-    // track road position for congestion + restart
-    const [ti, tj] = [Math.floor((this.x + 104) / 4), Math.floor((this.z + 84) / 4)];
-    if (w.roads.at(ti, tj) && (ti !== this.rti || tj !== this.rtj)) {
-      const d = dirOf(ti - this.rti, tj - this.rtj);
-      if (Math.abs(ti - this.rti) + Math.abs(tj - this.rtj) === 1) this.rdir = d;
-      else {
-        // (onto it across a corner — a turn planned at its turning radius cuts it, Vehicle.juncTurn: the way it is
-        // going. Left as it was, the road behind it read as ahead: a new way set off back along it, turning round on
-        // the spot, docs/TRAFFIC.md T24)
-        const h = this.yaw + (this.moveDir < 0 ? Math.PI : 0), sx = Math.sin(h), sz = Math.cos(h);
-        this.rdir = Math.abs(sx) > Math.abs(sz) ? dirOf(Math.sign(sx), 0) : dirOf(0, Math.sign(sz));
-      }
-      this.rti = ti; this.rtj = tj;
-      // back in at the gate from going round the block (on the gate's tile or the one inside it, heading in: one that
-      // turned in off the street came onto the gate's from the side)
-      if (this.roundFor && GATE_TILES.some((g) => DX[this.rdir] === g.inDir[0] && DZ[this.rdir] === g.inDir[1]
-        && ((g.i === ti && g.j === tj) || (g.i + g.inDir[0] === ti && g.j + g.inDir[1] === tj)))) this.roundFor = 0;
-    }
+    this.onTile(w);
     // livelock guard: a full turn of steering without advancing along the chunk means we are
     // orbiting a target inside our turning circle. Close to the end: accept it. Otherwise back
     // off a few metres (opposite to the current direction) and approach again.
@@ -1032,6 +942,237 @@ export class Vehicle extends Entity {
       if (this.ci >= this.route.length) { this.finishRoute(w); return true; }
     }
     return false;
+  }
+
+  /** City traffic (CityCar): `drive` cut down to what a car on the street does — along its leg at the road's speed,
+   *  through the street junctions one at a time (`cjunc:`), short of a gateway where a site vehicle turns, behind the
+   *  traffic ahead — looking about it only every CITY_LOOK steps, alternate cars on alternate steps
+   *  (docs/PERFORMANCE.md S5). A look (cityLook) finds the point to steer for and how far on it must have stopped at
+   *  the latest; in between, it steers for that point and brakes for that stop, less the way it has driven since. A
+   *  manoeuvre or a reverse leg (a way round something in its way) is driven by `drive`. Returns true once arrived. */
+  driveCity(w: World, dt: number, L: CityLook): boolean {
+    const ch = this.route[this.ci];
+    if (this.arrived || !ch || ch.yaw || ch.rev) { L.stop = -1; L.t = 0; return this.drive(w, dt); }
+    if (!ch.san && this.si === 0 && ch.ev.length === 0) sanitizeChunk(ch, this.x, this.z);
+    const next = this.route[this.ci + 1];
+    const stopAtEnd = !next || next.rev !== ch.rev;
+    L.t += dt;
+    // (held short of a junction, it looks every step: the lock is taken as soon as it is free)
+    const looks = L.stop < 0 || L.why !== '' || (w.tick + this.id) % CITY_LOOK === 0;
+    if (looks) this.cityLook(w, ch, next, stopAtEnd, dt, L);
+    else {
+      const ds = this.speed * dt; this.cs += ds; L.stop = Math.max(0, L.stop - ds);
+      // a junction's lock handed back as soon as it is through
+      for (const ev of ch.ev) if (!ev.done && ev.rel && !ev.acq && ev.s <= this.cs) { this.releaseLock(w, ev.rel); ev.done = true; }
+    }
+    // speed target: drive's along a road leg, and the stop it saw (a junction, the gateway, the traffic ahead)
+    const remaining = ch.len - this.cs;
+    let vT = Math.min(ch.vmax, this.maxV);
+    vT = Math.min(vT, Math.sqrt(2 * this.decel * 0.6 * Math.max(0, (stopAtEnd ? remaining : remaining + 12) - 0.25)) + (stopAtEnd ? 0.15 : 0));
+    const err = angleDiff(this.yaw, Math.atan2(L.x - this.x, L.z - this.z)), ae = Math.abs(err);
+    if (ae > 0.5) vT = Math.min(vT, Math.max(1.1, 4.2 - ae * 2.6));
+    if (ae > 1.4) vT = Math.min(vT, ch.vmax <= V_FREE + 0.01 ? 0.9 : 0.7);
+    let waitReason = L.why;
+    const lim = Math.sqrt(2 * this.decel * L.stop);
+    if (lim < vT) { vT = lim; if (vT < 0.4 && !waitReason) waitReason = 'traffic'; }
+    if (looks) {
+      if (waitReason === 'traffic' && this.speed < 0.3) { if (this.heldUp(w, L.t)) { L.stop = -1; L.t = 0; return false; } }
+      else if (waitReason !== 'traffic') this.blockT = 0;
+      L.t = 0;
+    }
+    this.lastWait = waitReason;
+    if (waitReason) this.wait = waitReason; else if (this.wait === 'traffic' || this.wait === 'queue' || this.wait === 'gate' || this.wait === 'gateway' || this.wait === 'junction') this.wait = '';
+    // speed and steering, as drive's along a road leg
+    if (this.speed < vT) this.speed = Math.min(vT, this.speed + this.accel * dt);
+    else this.speed = Math.max(vT, this.speed - this.decel * 1.6 * dt);
+    const offroad = ch.vmax <= V_FREE + 0.01;
+    const maxRate = this.steerR > 0 ? Math.abs(this.speed) / this.steerR
+      : Math.abs(this.speed) / (offroad ? Math.min(this.turnR, 2.6) : this.turnR) + (offroad ? Math.max(this.pivot, 0.22) : this.pivot);
+    const rate = clamp(err * 2.4, -maxRate, maxRate);
+    this.yaw = wrapAngle(this.yaw + rate * dt);
+    this.x += Math.sin(this.yaw) * this.speed * dt;
+    this.z += Math.cos(this.yaw) * this.speed * dt;
+    this.steer = clamp(Math.atan2(rate * this.wheelBase, Math.max(Math.abs(this.speed), 0.8)), -0.6, 0.6);
+    this.moveDir = 1;
+    this.y = this.groundY(w, this.x, this.z);
+    if (this.j.length < 2) { this.j[0] = 0; this.j[1] = 0; }
+    this.j[0] += (this.speed * dt) / this.wheelR;
+    this.j[1] = this.steer;
+    this.onTile(w);
+    // the leg's end, as drive's
+    if (remaining < 0.45 && (Math.abs(this.speed) < 0.3 || !stopAtEnd) && !ch.ev.some((ev) => ev.acq && !ev.done)) {
+      for (const ev of ch.ev) { if (ev.rel && !ev.done) this.releaseLock(w, ev.rel); }
+      this.ci++; this.si = 0; L.stop = -1;
+      if (this.ci >= this.route.length) { this.finishRoute(w); return true; }
+    }
+    return false;
+  }
+  /** A city car's look about it (driveCity): where it is along its leg, the point to steer for (`L.x`, `L.z`), the
+   *  street junctions' locks taken and handed back, and the nearest place it must stop short of (`L.stop`; `L.why`, a
+   *  lock it was not given). Something new in its way is seen up to CITY_LOOK - 1 steps late: so much more room is
+   *  kept, at the speed it goes (none standing). */
+  private cityLook(w: World, ch: Chunk, next: Chunk | undefined, stopAtEnd: boolean, dt: number, L: CityLook) {
+    let acqS = Infinity;
+    for (const ev of ch.ev) if (ev.acq && !ev.done && ev.s < acqS) acqS = ev.s;
+    const hasPendingAcq = acqS < Infinity;
+    const sCur = this.project(ch, acqS), cum = PROJ[0];
+    const remaining = ch.len - sCur;
+    const Ld = clamp(Math.abs(this.speed) * 0.85 + 2.2, 2.2, 7.5);
+    const maxS = hasPendingAcq ? Math.max(sCur, acqS) : ch.len + (next && !stopAtEnd ? next.len : 0);
+    const tp = this.aimAt(ch, sCur, cum, Ld, maxS, !hasPendingAcq && next && !stopAtEnd ? next : undefined);
+    L.x = tp.x; L.z = tp.z;
+    const late = (CITY_LOOK - 1) * Math.abs(this.speed) * dt;
+    const look = Math.max(3.5, (this.speed * this.speed) / (2 * this.decel) + 2.5) + late;
+    const mayTake = (ev: LockEv) => (!ev.acq!.endsWith(':turn') || (!gatewayBusy(w, ev.acq!, this) && !gateTurnConflict(w, ev.acq!, this)))
+      && (!ev.acq!.startsWith('wide:') || !wideSegBusy(w, ev.acq!, this))
+      && (!ev.clr || !boxBusy(w, ev.clr, this))
+      && w.locks.acquire(ev.acq!, this.id, ev.cap ?? 1);
+    let stop = 99, why = '';
+    // the junctions' locks, as drive's (a street leg has none to be held at, like a gate's)
+    for (const ev of ch.ev) {
+      if (ev.done) continue;
+      const d = ev.s - sCur;
+      if (ev.rel && d <= 0) { this.releaseLock(w, ev.rel); if (!ev.acq) { ev.done = true; continue; } }
+      if (!ev.acq || d > look) continue;
+      if (mayTake(ev)) { if (!this.held.includes(ev.acq)) this.held.push(ev.acq); if (!ev.rel || d <= 0) ev.done = true; }
+      else { stop = d - 0.6; why = lockWait(ev.acq); break; }
+    }
+    if (!why && next && !stopAtEnd && !next.ahead && !ch.ev.some((ev) => ev.acq && !ev.done)) {
+      for (const ev of [...next.ev].sort((a, b) => a.s - b.s)) {
+        if (ev.done || !ev.acq) continue;
+        const d = remaining + ev.s;
+        if (ev.rel || ev.hold || d > look) break;
+        if (mayTake(ev)) { if (!this.held.includes(ev.acq)) this.held.push(ev.acq); ev.done = true; }
+        else { stop = d - 0.6; why = lockWait(ev.acq); break; }
+      }
+    }
+    // short of a gateway where one turns; the traffic ahead
+    const g = gatewayGap(w, this);
+    if (g < 40) stop = Math.min(stop, g - 0.5 - late);
+    if (this.ghostT > 0) this.ghostT -= L.t;
+    else { const gap = w.traffic.gapAhead(w, this); if (gap < 40) stop = Math.min(stop, gap - 1.0 - late); }
+    L.stop = Math.max(0, stop); L.why = why;
+  }
+  /** Where along `ch` it is (drive, driveCity): the nearest segment within a small look-ahead window (robust to stubs
+   *  and cusps, and never jumping past an undone lock acquisition at `acqS` on a fold-back). Sets `si` and `cs`, and
+   *  PROJ to the arc length up to that segment and its length; returns the arc length it is at. */
+  private project(ch: Chunk, acqS: number): number {
+    const P = ch.p, n = P.length / 2;
+    const s0 = this.si > 0 ? cumTo(P, this.si) : 0;
+    let t = 0, segLen = 0, cum = s0;
+    {
+      let bestK = this.si, bestD = Infinity, bestT = 0, bestL = 1, bestCum = s0;
+      let segCum = s0;
+      for (let k = this.si; k <= Math.min(n - 2, this.si + 4); k++) {
+        if (k > this.si && segCum >= acqS - 0.05) break;
+        const ax = P[k * 2], az = P[k * 2 + 1], bx = P[k * 2 + 2], bz = P[k * 2 + 3];
+        const vx = bx - ax, vz = bz - az; const L = Math.hypot(vx, vz) || 1e-6;
+        const tt = ((this.x - ax) * vx + (this.z - az) * vz) / (L * L);
+        const tc = Math.max(0, Math.min(1, tt));
+        const d = Math.hypot(this.x - (ax + vx * tc), this.z - (az + vz * tc));
+        if (d <= bestD + 0.05) { bestD = d; bestK = k; bestT = tt; bestL = L; bestCum = segCum; }
+        segCum += L;
+      }
+      this.si = bestK; t = bestT; segLen = bestL; cum = bestCum;
+      if (t >= 1 && this.si < n - 2 && cum + segLen < acqS - 0.05) {
+        cum += segLen; this.si++;
+        const ax = P[this.si * 2], az = P[this.si * 2 + 1], bx = P[this.si * 2 + 2], bz = P[this.si * 2 + 3];
+        segLen = Math.hypot(bx - ax, bz - az) || 1e-6;
+        t = ((this.x - ax) * (bx - ax) + (this.z - az) * (bz - az)) / (segLen * segLen);
+      }
+    }
+    const sCur = cum + clamp(t, -0.5, 1.5) * segLen;
+    this.cs = sCur; PROJ[0] = cum; PROJ[1] = segLen;
+    return sCur;
+  }
+  /** The point to steer for (pure pursuit; drive, driveCity): the first path point past `sCur` (on the segment
+   *  starting at arc length `cum`) at least `Ld` away, going no further than `maxS` (on into `nxt`). */
+  private aimAt(ch: Chunk, sCur: number, cum: number, Ld: number, maxS: number, nxt: Chunk | undefined): V2 {
+    const P = ch.p;
+    let tp = this.pointAt(ch, Math.min(sCur + Ld, maxS), nxt, this.si, cum);
+    // (pointAt(ch, s, nxt, si, cum) of growing s: three walks, each going on from where it stopped — along the next
+    // chunk, along this one from its first point (s not past cum), along it from the vehicle's own segment)
+    const cur = WALK, q = PT;
+    cur[0] = this.si; cur[1] = cum; cur[2] = 0; cur[3] = 0; cur[4] = 0; cur[5] = 0;
+    for (let s2 = Math.max(0, sCur) + 0.5; s2 < sCur + Ld + 14; s2 += 0.5) {
+      const s = Math.min(s2, maxS);
+      if (s >= ch.len && nxt) walkAt(nxt.p, s - ch.len, cur, 4, q);
+      else walkAt(P, s, cur, s > cum ? 0 : 2, q);
+      if (Math.hypot(q[0] - this.x, q[1] - this.z) >= Ld || s2 >= maxS) { tp = { x: q[0], z: q[1] }; break; }
+    }
+    return tp;
+  }
+  /** Held up in traffic, standing (drive, driveCity; `dt`: the time since it was last asked): the one in the way asked
+   *  to make way, backing off or pulling aside, going round it, or at the last through it. True if it set off some
+   *  other way (a leg put in front of its route, a new route): it drives no further this step. */
+  private heldUp(w: World, dt: number): boolean {
+    this.blockT += dt;
+    const b: Entity | undefined = this.blocker ? w.ent(this.blocker) : undefined;
+    const mutual = b && (b as Vehicle).blockT > 6 && ((b as Vehicle).blocker === this.id || this.id < b.id);
+    // standing still: a vehicle at the end of its route (whatever its speed field last said: one that has arrived no
+    // longer drives, so it keeps the last speed it had), or one not moving that is not itself held up in traffic; a
+    // person standing about
+    const parked = !!b && (b instanceof Vehicle ? b.arrived || (b.speed < 0.05 && b.lastWait !== 'traffic') : b.speed < 0.05);
+    // nosing out of a site area onto a road and stuck nose to nose with road traffic, OR meeting a wide tracked
+    // machine head on on a site road (T6): the wheeled vehicle pulls aside onto open shoulder or backs off to clear it
+    const bv = b as Vehicle | undefined;
+    if (mutual && bv && !this.tracked && ((this.blockT > 8 && merging(this) && onRoad(bv)) || (this.blockT > 5 && bv.halfW >= 1.55))) {
+      const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+      if (bv.halfW >= 1.55) {
+        // try pulling 1.8 m to the right onto passable shoulder so the wide machine passes cleanly
+        const sx = this.x + fz * 1.8, sz = this.z - fx * 1.8;
+        if (w.nav.passable(sx, sz, 1) && w.nav.passable(sx + fx * 2, sz + fz * 2, 1)) {
+          this.route.splice(this.ci, 0, { p: [this.x, this.z, sx, sz], rev: false, vmax: V_FREE, ev: [], len: 1.8, san: true });
+          this.si = 0; this.blockT = 0; w.stats.count('yieldBack');
+          return true;
+        }
+      }
+      const dist = bv.halfW >= 1.55 ? 6 : 3;
+      const bx = this.x - fx * dist, bz = this.z - fz * dist;
+      this.route.splice(this.ci, 0, { p: [this.x, this.z, bx, bz], rev: true, vmax: V_FREE, ev: [], len: dist, san: true });
+      this.si = 0; this.blockT = 0; w.stats.count('yieldBack');
+      return true;
+    }
+    // held up by something standing still: the vehicle may know a way round (or somewhere else to go). Nose to nose
+    // with another vehicle waiting for it, neither on a road (so neither backs off above): from the 6th second on,
+    // once a second, it may know a way round that one too (a vehicle that cannot plan its own way keeps waiting)
+    const sec = (k: number) => this.blockT > k && Math.floor(this.blockT) !== Math.floor(this.blockT - dt);
+    // someone or something standing still in the way: workers step aside after 1 s, parked machines after 2 s
+    if (b && parked && sec(b.kind === 'worker' ? 1 : 2)) b.makeWay(w, this);
+    // (gone round the same one three times without getting clear of where it first was: no more of that, it waits —
+    // a new way that only leads back up to it would hold the clock back for ever)
+    if (this.rrBy !== b?.id || Math.hypot(this.x - this.rrX, this.z - this.rrZ) > REROUTE_CLEAR) { this.rrBy = 0; this.rrN = 0; }
+    if (bv && this.rrN < REROUTE_MAX && ((parked && this.blockT > 4 && this.blockT - dt <= 4) || (mutual && !parked && sec(6))) && this.blockedBy(w, bv)) {
+      if (!this.rrN) { this.rrBy = bv.id; this.rrX = this.x; this.rrZ = this.z; }
+      this.rrN++; this.blockT = 0;
+      return true;
+    }
+    const theyBackOff = mutual && bv && !bv.tracked && ((merging(bv) && onRoad(this)) || this.halfW >= 1.55);
+    // the last resort: through it. Nose to nose, after 10 s; anything else (a vehicle standing still is often only
+    // stopped for a while: a truck being loaded, an excavator between stands), after 28 s
+    if ((this.blockT > 10 && mutual && !theyBackOff) || this.blockT > 28) { this.ghostT = 3.5; this.blockT = 0; w.stats.count('deadlock'); }
+    return false;
+  }
+  /** The road tile it is on (rti, rtj) and the way it came onto it (rdir), for congestion and for setting off again
+   *  (drive, driveCity). */
+  private onTile(w: World) {
+    const [ti, tj] = [Math.floor((this.x + 104) / 4), Math.floor((this.z + 84) / 4)];
+    if (w.roads.at(ti, tj) && (ti !== this.rti || tj !== this.rtj)) {
+      const d = dirOf(ti - this.rti, tj - this.rtj);
+      if (Math.abs(ti - this.rti) + Math.abs(tj - this.rtj) === 1) this.rdir = d;
+      else {
+        // (onto it across a corner — a turn planned at its turning radius cuts it, Vehicle.juncTurn: the way it is
+        // going. Left as it was, the road behind it read as ahead: a new way set off back along it, turning round on
+        // the spot, docs/TRAFFIC.md T24)
+        const h = this.yaw + (this.moveDir < 0 ? Math.PI : 0), sx = Math.sin(h), sz = Math.cos(h);
+        this.rdir = Math.abs(sx) > Math.abs(sz) ? dirOf(Math.sign(sx), 0) : dirOf(0, Math.sign(sz));
+      }
+      this.rti = ti; this.rtj = tj;
+      // back in at the gate from going round the block (on the gate's tile or the one inside it, heading in: one that
+      // turned in off the street came onto the gate's from the side)
+      if (this.roundFor && GATE_TILES.some((g) => DX[this.rdir] === g.inDir[0] && DZ[this.rdir] === g.inDir[1]
+        && ((g.i === ti && g.j === tj) || (g.i + g.inDir[0] === ti && g.j + g.inDir[1] === tj)))) this.roundFor = 0;
+    }
   }
 
   /** Point at arc length `s` along the chunk. `k0`/`acc0`: a segment known to start at or before
@@ -1089,8 +1230,11 @@ export class Vehicle extends Entity {
     let ci = this.ci, n = 0, d = 0;
     const stopOf = (c: Chunk) => { let lim = c.len; for (const ev of c.ev) if (ev.acq && !ev.done && ev.s < lim) lim = ev.s; return lim; };
     let lim = stopOf(ch);
-    // (the arc lengths asked of one chunk only grow: each walk goes on from the segment the last one stopped at)
+    // (the arc lengths asked of one chunk only grow: each walk goes on from the segment the last one stopped at. The
+    // first from the vehicle's own segment when it starts past that: a walk from the first point would go by all the
+    // ones before it, summing them as cumTo did)
     const cur = WALK, q = PT; cur[0] = 0; cur[1] = 0;
+    if (this.si > 0) { const c0 = cumTo(ch.p, this.si); if (c0 < s) { cur[0] = this.si; cur[1] = c0; } }
     while (d <= look && n < 12) {
       if (s > lim) {
         if (lim < ch.len) { walkAt(ch.p, lim, cur, 0, q); out.push(q[0], q[1], d); n++; break; }
