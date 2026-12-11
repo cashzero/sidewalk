@@ -323,20 +323,36 @@ export class Worker extends Entity {
                 blk.x + cY * sS * (blk.halfW + 1.05) + sY * eS * (blk.halfL + 1.05),
                 blk.z - sY * sS * (blk.halfW + 1.05) + cY * eS * (blk.halfL + 1.05),
               ];
+              // (every leg over ground open to walk on: round the vehicle, not through the fence, a stack or a wall
+              // beside it; docs/TRAFFIC.md T33)
+              const open = (ax: number, az: number, bx: number, bz: number) => w.nav.passable(bx, bz, 0) && w.nav.los(ax, az, bx, bz, 0);
               for (const eS of [end0 * flip, -end0 * flip]) {
                 const [c1x, c1z] = corner(eS, side1);
-                if (w.traffic.inVehicle(c1x, c1z, 0.25)) continue;
+                if (w.traffic.inVehicle(c1x, c1z, 0.25) || !open(this.x, this.z, c1x, c1z)) continue;
                 const pts = [c1x, c1z];
-                let dLen = Math.hypot(c1x - this.x, c1z - this.z);
                 if (side2 !== side1) {
                   const [c2x, c2z] = corner(eS, side2);
-                  if (w.traffic.inVehicle(c2x, c2z, 0.25)) continue;
-                  dLen += Math.hypot(c2x - c1x, c2z - c1z) + Math.hypot(gx - c2x, gz - c2z);
+                  if (w.traffic.inVehicle(c2x, c2z, 0.25) || !open(c1x, c1z, c2x, c2z)) continue;
                   pts.push(c2x, c2z);
-                } else {
-                  dLen += Math.hypot(gx - c1x, gz - c1z);
                 }
-                pts.push(gx, gz);
+                // on to the goal from the last corner: straight there if nothing stands between, else the way round
+                // what does, as long as that does not lead back through a vehicle (then the other end, or wait)
+                const lx = pts[pts.length - 2], lz = pts[pts.length - 1];
+                if (w.nav.los(lx, lz, gx, gz, 0)) pts.push(gx, gz);
+                else {
+                  const rest = w.nav.find(lx, lz, gx, gz, 0);
+                  if (!rest || !rest.length) continue;
+                  let px = lx, pz = lz, through = false;
+                  for (const q of rest) {
+                    const n = Math.max(1, Math.ceil(Math.hypot(q.x - px, q.z - pz) / 0.5));
+                    for (let k = 1; k <= n && !through; k++) through = !!w.traffic.inVehicle(px + (q.x - px) * k / n, pz + (q.z - pz) * k / n, 0.12);
+                    px = q.x; pz = q.z;
+                  }
+                  if (through) continue;
+                  for (const q of rest) pts.push(q.x, q.z);
+                }
+                let dLen = 0, px = this.x, pz = this.z;
+                for (let k = 0; k < pts.length; k += 2) { dLen += Math.hypot(pts[k] - px, pts[k + 1] - pz); px = pts[k]; pz = pts[k + 1]; }
                 st.pts = pts; this.pi = 0; this.evadeT = Math.min(12, dLen / WALK + 0.8);
                 return false;
               }

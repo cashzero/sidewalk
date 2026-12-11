@@ -229,6 +229,33 @@ test("a worker standing on a vehicle's way steps clear of all the way it has sti
   assert.ok(near >= v.halfW + 0.6, `stepped to (${to.x.toFixed(1)}, ${to.z.toFixed(1)}), ${near.toFixed(2)} m from the forklift's way`);
 });
 
+test('a worker held up by a stopped vehicle goes round its corners only over open ground: never through the hoarding beside it (T33)', () => {
+  const w = greenfield();
+  // a dump truck standing in the gateway across the pavement, a worker on the pavement west of it bound east along it
+  const v = new DumpTruck(); w.add(v);
+  v.x = 20; v.z = -45.3; v.yaw = 0; v.arrived = true; v.active = true; v.speed = 0;
+  const wk = w.workers()[0];
+  wk.onSite = true; wk.active = true; wk.mode = 'g'; wk.x = 17.9; wk.z = -44.4; wk.y = 0; wk.taskId = 0; wk.setState('idle');
+  wk.steps = [{ k: 'g', pts: [40, -46.5] }]; wk.pi = 0; wk.pauseT = 0; wk.evadeT = 0;
+  // (the worker alone, the truck standing: 0.6 m round a fence post or a stack is not ground to walk on)
+  const bad: string[] = [];
+  const walk = (secs: number) => {
+    for (let s = 0; s < secs / SIM_DT && wk.steps.length; s++) {
+      w.traffic.prepare(w);
+      wk.move(w, SIM_DT);
+      if (!w.nav.passable(wk.x, wk.z, 0) && bad.length < 5) bad.push(`(${wk.x.toFixed(1)}, ${wk.z.toFixed(1)})`);
+    }
+  };
+  walk(40);
+  assert.deepEqual(bad, [], 'walked where there is no ground to walk on');
+  assert.ok(wk.steps.length > 0 && wk.x < v.x - v.halfW, `waits west of the truck while it stands across the pavement (at ${wk.x.toFixed(1)}, ${wk.z.toFixed(1)})`);
+  // the truck gone, it walks on along the pavement
+  v.active = false; v.removed = true;
+  walk(40);
+  assert.deepEqual(bad, [], 'walked where there is no ground to walk on');
+  assert.ok(!wk.steps.length && Math.hypot(wk.x - 40, wk.z + 46.5) < 0.3, `walked on to (40, -46.5) once the truck had gone (at ${wk.x.toFixed(1)}, ${wk.z.toFixed(1)})`);
+});
+
 test('a lock just into the next stretch of its way is seen from the one before: it stops short of it at speed, not past it (T20)', () => {
   const w = greenfield();
   // a dump truck at 5 m/s heading north over open ground; its way runs on into a second stretch with a lock 1 m in,
