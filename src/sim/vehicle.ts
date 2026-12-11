@@ -9,7 +9,15 @@ import type { Pose } from './reedsShepp.ts';
 import { planPose, bodyRig, streetRig, type PoseRig } from './posePlan.ts';
 import { paced, runPaced, type PlanMemo } from './maneuver.ts';
 
-export interface LockEv { s: number; acq?: string; cap?: number; rel?: string; hold?: number; done?: boolean; clr?: number[] }
+/** A lock taken or handed back at `s` along a chunk. `clr`: a junction's way out, to be clear before the junction is
+ *  taken (boxBusy). `out`, `od`: the site-road stretch a wheeled vehicle drives into out of a junction (or in at the
+ *  gate) and its road direction there, not reserved by a wide machine going the other way when it is taken
+ *  (wideAgainst). `seg`: all the stretches a wide machine reserves at once, `acq` the first (takeWide; docs/TRAFFIC.md
+ *  T28). */
+export interface LockEv { s: number; acq?: string; cap?: number; rel?: string; hold?: number; done?: boolean; clr?: number[]; out?: string; od?: number; seg?: WideSeg[] }
+/** A site-road stretch a wide machine reserves (LockEv.seg): its lock, the road direction it goes along it in, and the
+ *  junction it comes into it through ('' for none: it sets off on it, or comes onto it off a zone). */
+export interface WideSeg { key: string; dir: number; via: string }
 /** A plan worked out over several steps (Vehicle.planPaced) is let go if not asked for again within this many ticks;
  *  one not worked out within PACE_MAX ticks of the vehicle starting to wait is worked out at once. */
 const PACE_GAP = 40, PACE_MAX = 200;
@@ -372,6 +380,15 @@ function clearOfStill(w: World, v: Vehicle, legs: Chunk[], m: number): boolean {
   }
   return true;
 }
+/** The waits of a vehicle stopped on its route for a lock (lockWait) or a gate check: queuing, not stuck. */
+const QUEUE_WAITS = new Set(['gateway', 'junction', 'queue', 'gate']);
+/** A lock of the way itself (a junction, a street corner, the turn at the gate, a wide machine's stretch): held only
+ *  while passing, so a long wait for one is a deadlock (DEADLOCK_FORCE). */
+const wayLock = (key: string) => key.startsWith('junc:') || key.startsWith('cjunc:') || key.startsWith('wide:') || (key.startsWith('gate:') && key.endsWith(':turn'));
+/** Sim seconds stopped for a lock of the way (or for a wide machine) before it goes through anyway (Vehicle.lockT), and
+ *  stopped behind one queuing for a lock before it goes through that one: the last resort, never a deadlock for good
+ *  (user 2026-12-11; docs/TRAFFIC.md P6, T28). 60 s is a quarter of a game hour. */
+export const DEADLOCK_FORCE = 60, QUEUED_FORCE = 120;
 /** What a vehicle waiting for lock `key` waits for (Entity.wait): the gateway at a gate, a junction, or its turn. */
 const lockWait = (key: string) => key.endsWith(':turn') ? 'gateway' : (key.startsWith('junc:') || key.startsWith('cjunc:')) ? 'junction' : 'queue';
 /** A junction or corner of the site roads at road tile (i, j): a site road tile with roads on three or four sides, or
@@ -398,21 +415,70 @@ export function siteRoadSeg(w: World, i: number, j: number): string {
   while (w.roads.at(a, b - 1) === 2 && !siteJunction(w, a, b - 1)) b--;
   return `wide:${a},${b},z`;
 }
-/** Whether a wide-machine lock `key` ('wide:i,j,x|z') has oncoming wheeled traffic already on that stretch. */
-function wideSegBusy(w: World, key: string, v: Vehicle): boolean {
+/** Whether a wide-machine lock `key` ('wide:i,j,x|z') has oncoming wheeled traffic already on that stretch, or one
+ *  that has taken a junction (or the gate) to drive into it (LockEv.out) other than `via`, the one `v` comes into it
+ *  through: it goes through first, the wide machine waits (docs/TRAFFIC.md T28). `dir`: the road direction `v` goes
+ *  along it in (-1: its heading now). */
+function wideSegBusy(w: World, key: string, v: Vehicle, dir = -1, via = v.nextJunc()): boolean {
+  const fx = dir >= 0 ? DX[dir] : Math.sin(v.yaw), fz = dir >= 0 ? DZ[dir] : Math.cos(v.yaw);
   for (const e of w.list) {
     if (!(e instanceof Vehicle) || e === v || e.removed || !e.active || e.offsite || e.kind === 'car' || e.kind === 'towerCrane' || e.kind === 'hoist') continue;
+    for (const h of e.held) if (h !== via && e.route.some((c) => c.ev.some((ev) => ev.acq === h && ev.out === key))) return true;
     const [ti, tj] = tileOf(e.x, e.z);
     if (siteRoadSeg(w, ti, tj) !== key) continue;
+    // (not one held up by this wide machine itself, standing in its way on the road: that one waits for it, and gets
+    // out of its way once the two hold each other up, the wheeled one aside or back — Vehicle.drive, T6)
+    if (e.blocker === v.id && e.lastWait === 'traffic') continue;
     // oncoming (or stopped) vehicle on the stretch: wait for it to clear before entering wide
-    const dot = Math.sin(e.yaw) * Math.sin(v.yaw) + Math.cos(e.yaw) * Math.cos(v.yaw);
+    const dot = Math.sin(e.yaw) * fx + Math.cos(e.yaw) * fz;
     if (dot < 0.2 || Math.abs(e.speed) < 0.1) return true;
   }
   return false;
 }
-/** Whether a wheeled vehicle heading along `v`'s next stretch would meet a wide machine that holds `wide:*` there. */
+/** A wide machine takes all the stretches of `ev.seg` at once, or none: each free of other wide machines and of
+ *  oncoming traffic (wideSegBusy). Nothing is queued for: it waits where it is, holding none of them. (Not shared
+ *  with one going the same way either: tried, two following each other closely ended in more pushing through.) */
+function takeWide(w: World, ev: LockEv, v: Vehicle): boolean {
+  const seg = ev.seg ?? [];
+  for (const x of seg) {
+    const l = w.locks.m[x.key];
+    if (l && l.holders.some((id) => id !== v.id)) return false;
+    if (wideSegBusy(w, x.key, v, x.dir, x.via)) return false;
+  }
+  for (const x of seg) { w.locks.acquire(x.key, v.id, 1); if (!v.held.includes(x.key)) v.held.push(x.key); }
+  return true;
+}
+/** The road direction wide machine `h` goes along stretch `key` in (its reservation, LockEv.seg), or -1. */
+function wideDir(h: Vehicle, key: string): number {
+  for (const c of h.route) for (const ev of c.ev) for (const x of ev.seg ?? []) if (x.key === key) return x.dir;
+  return -1;
+}
+/** Whether a wide machine holds stretch `key` going against road direction `d` (-1: heading fx, fz). */
+function wideHeld(w: World, key: string, v: Vehicle, d: number, fx = 0, fz = 0): boolean {
+  const l = w.locks.m[key];
+  if (!l) return false;
+  for (const id of l.holders) {
+    const h = w.ent(id);
+    if (id === v.id || !(h instanceof Vehicle)) continue;
+    const hd = wideDir(h, key);
+    if (hd >= 0) { if (d >= 0 ? hd !== d : DX[hd] * fx + DZ[hd] * fz < 0.3) return true; continue; }
+    // (a reservation from before LockEv.seg: by its heading now)
+    const ax = d >= 0 ? DX[d] : fx, az = d >= 0 ? DZ[d] : fz;
+    if (Math.sin(h.yaw) * ax + Math.cos(h.yaw) * az < 0.3) return true;
+  }
+  return false;
+}
+/** Whether lock event `ev` (a junction, or the turn in at the gate) leads `v` into a site-road stretch (LockEv.out)
+ *  that a wide machine has reserved to go along it the other way: it waits short of it, holding nothing the wide
+ *  machine needs, rather than taking it and stopping in the junction (docs/TRAFFIC.md T28). */
+function wideAgainst(w: World, ev: LockEv, v: Vehicle): boolean {
+  return !!ev.out && wideHeld(w, ev.out, v, ev.od ?? 0);
+}
+/** Whether a wheeled vehicle heading along `v`'s next stretch would meet a wide machine that holds `wide:*` there. Not
+ *  one that holds a junction: it took it with its way out not held against it (wideAgainst) and drives on out of it. */
 function heldByWide(w: World, v: Vehicle): boolean {
   if (v.halfW >= 1.55 || v.tracked || v.kind === 'car') return false;
+  if (v.held.some((k) => k.startsWith('junc:'))) return false;
   const ch = v.route[v.ci];
   if (!ch || ch.rev) return false;
   const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
@@ -423,12 +489,8 @@ function heldByWide(w: World, v: Vehicle): boolean {
   // if we are already on that stretch, keep going (so we clear it rather than stopping inside)
   const [ci, cj] = tileOf(v.x, v.z);
   if (siteRoadSeg(w, ci, cj) === seg) return false;
-  const l = w.locks.m[seg];
-  if (!l || !l.holders.length) return false;
-  const h = w.ent(l.holders[0]);
-  if (!h || h === v) return false;
-  // only hold back if the wide machine is coming toward us (or sideways across the road)
-  return (Math.sin(h.yaw) * fx + Math.cos(h.yaw) * fz) < 0.3;
+  // only hold back if the wide machine goes along it toward us (or crosses our way)
+  return wideHeld(w, seg, v, -1, fx, fz);
 }
 /** Whether a vehicle other than `v` stands (or creeps) in rect `r` ([x0, z0, x1, z1]: the way out of a junction it is
  *  to pass through, as far as it needs to stand clear of it, LockEv.clr): it would stop in the junction behind it. */
@@ -600,6 +662,8 @@ export class Vehicle extends Entity {
   held: string[] = [];
   holdT = 0;
   blockT = 0; blocker = 0; ghostT = 0;
+  /** Sim seconds stopped for a lock of the way, or for a wide machine (DEADLOCK_FORCE). */
+  lockT = 0;
   /** Gone round `rrBy` (blockedBy) `rrN` times since it was held up by it at (rrX, rrZ). */
   rrBy = 0; rrN = 0; rrX = 0; rrZ = 0;
   ignoreId = 0;
@@ -646,7 +710,71 @@ export class Vehicle extends Entity {
   }
   /** The next lock its route still has to take (the one it queues for when held at it), or ''. */
   pendingAcq(): string {
-    for (let c = this.ci; c < this.route.length; c++) for (const ev of this.route[c].ev) if (ev.acq && !ev.done) return ev.acq;
+    return this.pendingEv()?.acq ?? '';
+  }
+  /** The next lock event on the route not yet done. */
+  pendingEv(): LockEv | null {
+    for (let c = this.ci; c < this.route.length; c++) for (const ev of this.route[c].ev) if (ev.acq && !ev.done) return ev;
+    return null;
+  }
+  /** Whether what this vehicle waits for at lock event `ev` (or, `ev` null, the wide machine it stopped short of the
+   *  stretch ahead for, heldByWide) stands still: every other holder of the lock (of a wide machine's stretches, and
+   *  whatever is on them), the wide machine with its way out reserved against it, whatever stands in its way out. Only
+   *  then is the wait counted toward the last resort (lockT): waiting for a slow machine to go its way is no deadlock,
+   *  and going on anyway would only meet it head on. Counted always on a city street. */
+  private wayStill(w: World, ev: LockEv | null): boolean {
+    // (on a street, though, it holds up the city's traffic behind it: counted all the same)
+    { const [ti, tj] = tileOf(this.x, this.z); if (w.roads.at(ti, tj) === 1) return true; }
+    const moving = (id: number) => { const e = w.ent(id); return e instanceof Vehicle && !e.removed && Math.abs(e.speed) > 0.3; };
+    const heldBy = (key: string) => w.locks.m[key]?.holders.some((id) => id !== this.id && moving(id)) ?? false;
+    if (!ev) {
+      const [ti, tj] = tileOf(this.x + Math.sin(this.yaw) * 5, this.z + Math.cos(this.yaw) * 5);
+      const seg = siteRoadSeg(w, ti, tj);
+      return !seg || !heldBy(seg);
+    }
+    for (const k of ev.seg ? ev.seg.map((x) => x.key) : [ev.acq!]) if (heldBy(k)) return false;
+    if (ev.out && heldBy(ev.out)) return false;
+    for (const e of w.list) {
+      if (!(e instanceof Vehicle) || e === this || e.removed || !e.active || e.kind === 'car' || !moving(e.id)) continue;
+      const [ti, tj] = tileOf(e.x, e.z);
+      if (ev.seg && ev.seg.some((x) => x.key === siteRoadSeg(w, ti, tj))) return false;
+    }
+    return true;
+  }
+  /**
+   * Take lock event `ev`'s lock (or, a wide machine's stretches, all of them: takeWide) if it may be taken now: a turn
+   * in at the gate or out of it only with no street traffic in the gateway or too close to stop short; into a junction
+   * only with room to stand clear of it on the far side (LockEv.clr) and its way out not reserved by a wide machine
+   * coming the other way (wideAgainst). One that may not take a junction for its own reasons leaves its queue, so as
+   * not to hold up one behind it whose way is clear. Waited for too long (lockT, DEADLOCK_FORCE), a lock of the way is
+   * taken regardless, and it goes through whatever stands in its way. `checks`: false for a leg planned ahead, whose
+   * start takes its locks as they stand.
+   */
+  private takeLock(w: World, ev: LockEv, checks = true): boolean {
+    const key = ev.acq!;
+    if (this.lockT > DEADLOCK_FORCE && wayLock(key)) {
+      for (const k of ev.seg ? ev.seg.map((x) => x.key) : [key]) { w.locks.force(k, this.id); if (!this.held.includes(k)) this.held.push(k); }
+      this.ghostT = 3.5; this.lockT = 0; w.stats.count('deadlock'); w.stats.count('forceWay');
+      return true;
+    }
+    if (ev.seg) return takeWide(w, ev, this);
+    const may = !checks ? !wideAgainst(w, ev, this) : (!key.endsWith(':turn') || (!gatewayBusy(w, key, this) && !gateTurnConflict(w, key, this)))
+      && (!key.startsWith('wide:') || !wideSegBusy(w, key, this))
+      && (!ev.clr || !boxBusy(w, ev.clr, this)) && !wideAgainst(w, ev, this);
+    if (!may) { if (key.startsWith('junc:')) w.locks.unqueue(key, this.id); return false; }
+    return w.locks.acquire(key, this.id, ev.cap ?? 1);
+  }
+  /** A short leg `leg` to drive first, aside or back out of another's way. Partway along a planned manoeuvre, that
+   *  manoeuvre starts afresh from wherever the leg leaves it (Chunk.s cleared: looked at again, and planned again from
+   *  there if it stands off its start, as on starting one), not on along it from where it was (docs/TRAFFIC.md T28). */
+  private makeRoom(leg: Chunk) {
+    const cur = this.route[this.ci];
+    if (cur?.yaw && cur.s !== undefined) { delete cur.s; delete cur.off; }
+    this.route.splice(this.ci, 0, leg);
+  }
+  /** The next site junction lock its route still has to take, or ''. */
+  nextJunc(): string {
+    for (let c = this.ci; c < this.route.length; c++) for (const ev of this.route[c].ev) if (ev.acq && !ev.done && ev.acq.startsWith('junc:')) return ev.acq;
     return '';
   }
   /**
@@ -716,7 +844,7 @@ export class Vehicle extends Entity {
         // planned again from here only if one stands in its way (railClear)
         for (const ev of ch.ev) {
           if (!ev.acq || ev.done || ev.s > 0.5) continue;
-          if (!w.locks.acquire(ev.acq, this.id, ev.cap ?? 1)) { this.speed = 0; this.wait = this.lastWait = 'queue'; return false; }
+          if (!this.takeLock(w, ev, false)) { this.speed = 0; this.wait = this.lastWait = 'queue'; if (wayLock(ev.acq) && this.wayStill(w, ev)) this.lockT += dt; return false; }
           if (!this.held.includes(ev.acq)) this.held.push(ev.acq);
           if (!ev.rel) ev.done = true;
         }
@@ -813,12 +941,7 @@ export class Vehicle extends Entity {
       if (ev.acq) {
         const look = Math.max(3.5, (this.speed * this.speed) / (2 * this.decel) + 2.5);
         if (d > look) continue;
-        // (a turn in at the gate or out of it: only with no street traffic in the gateway or too close to stop short; into
-        // a junction, only with room to stand clear of it on the far side)
-        const ok = (!ev.acq.endsWith(':turn') || (!gatewayBusy(w, ev.acq, this) && !gateTurnConflict(w, ev.acq, this)))
-          && (!ev.acq.startsWith('wide:') || !wideSegBusy(w, ev.acq, this))
-          && (!ev.clr || !boxBusy(w, ev.clr, this))
-          && w.locks.acquire(ev.acq, this.id, ev.cap ?? 1);
+        const ok = this.takeLock(w, ev);
         if (ok) {
           if (!this.held.includes(ev.acq)) this.held.push(ev.acq);
           if (ev.hold && ev.hold > 0) {
@@ -842,10 +965,7 @@ export class Vehicle extends Entity {
         if (ev.done || !ev.acq) continue;
         const d = remaining + ev.s;
         if (ev.rel || ev.hold || d > look) break;
-        if ((!ev.acq.endsWith(':turn') || (!gatewayBusy(w, ev.acq, this) && !gateTurnConflict(w, ev.acq, this)))
-          && (!ev.acq.startsWith('wide:') || !wideSegBusy(w, ev.acq, this))
-          && (!ev.clr || !boxBusy(w, ev.clr, this))
-          && w.locks.acquire(ev.acq, this.id, ev.cap ?? 1)) {
+        if (this.takeLock(w, ev)) {
           if (!this.held.includes(ev.acq)) this.held.push(ev.acq);
           ev.done = true;
         } else {
@@ -861,7 +981,16 @@ export class Vehicle extends Entity {
       if (d < 40) { const lim = Math.sqrt(2 * this.decel * Math.max(0, d - 0.5)); if (lim < vT) { vT = lim; if (vT < 0.4 && !waitReason) waitReason = 'traffic'; } }
     }
     // yield short of a site-road stretch reserved by an oncoming wide machine (docs/TRAFFIC.md T6)
-    if (!waitReason && heldByWide(w, this)) { vT = 0; waitReason = 'traffic'; }
+    let byWide = false;
+    if (!waitReason && this.ghostT <= 0 && heldByWide(w, this)) { vT = 0; waitReason = 'traffic'; byWide = true; }
+    // (stopped this long at a junction, the gate or for a wide machine, it is part of a deadlock no rule has broken:
+    // the last resort, through — the next lock taken whatever stands in the way, a wide machine's stretch entered
+    // anyway; docs/TRAFFIC.md T28)
+    // (counted only while what it waits for stands still too, wayStill)
+    if (Math.abs(this.speed) < 0.05 && (byWide || ((waitReason === 'junction' || waitReason === 'gateway' || waitReason === 'queue') && wayLock(this.pendingAcq())))) {
+      if (this.wayStill(w, byWide ? null : this.pendingEv())) this.lockT += dt;
+      if (byWide && this.lockT > DEADLOCK_FORCE) { this.ghostT = 3.5; this.lockT = 0; w.stats.count('deadlock'); w.stats.count('forceWay'); }
+    } else this.lockT = 0;
     // traffic conflicts
     if (this.ghostT > 0) this.ghostT -= dt;
     else {
@@ -930,7 +1059,7 @@ export class Vehicle extends Entity {
       if (dEnd < Math.max(2.5, this.turnR * 1.6) && !hasPendingAcq && !badPark) forced = true; // circling just past the end: take it as reached
       else {
         const bx = this.x - Math.sin(this.yaw) * 4 * sgn, bz = this.z - Math.cos(this.yaw) * 4 * sgn;
-        this.route.splice(this.ci, 0, { p: [this.x, this.z, bx, bz], rev: !moveRev, vmax: V_FREE, ev: [], len: 4, san: true });
+        this.makeRoom({ p: [this.x, this.z, bx, bz], rev: !moveRev, vmax: V_FREE, ev: [], len: 4, san: true });
         this.si = 0;
         return false;
       }
@@ -1122,14 +1251,14 @@ export class Vehicle extends Entity {
         // try pulling 1.8 m to the right onto passable shoulder so the wide machine passes cleanly
         const sx = this.x + fz * 1.8, sz = this.z - fx * 1.8;
         if (w.nav.passable(sx, sz, 1) && w.nav.passable(sx + fx * 2, sz + fz * 2, 1)) {
-          this.route.splice(this.ci, 0, { p: [this.x, this.z, sx, sz], rev: false, vmax: V_FREE, ev: [], len: 1.8, san: true });
+          this.makeRoom({ p: [this.x, this.z, sx, sz], rev: false, vmax: V_FREE, ev: [], len: 1.8, san: true });
           this.si = 0; this.blockT = 0; w.stats.count('yieldBack');
           return true;
         }
       }
       const dist = bv.halfW >= 1.55 ? 6 : 3;
       const bx = this.x - fx * dist, bz = this.z - fz * dist;
-      this.route.splice(this.ci, 0, { p: [this.x, this.z, bx, bz], rev: true, vmax: V_FREE, ev: [], len: dist, san: true });
+      this.makeRoom({ p: [this.x, this.z, bx, bz], rev: true, vmax: V_FREE, ev: [], len: dist, san: true });
       this.si = 0; this.blockT = 0; w.stats.count('yieldBack');
       return true;
     }
@@ -1149,8 +1278,12 @@ export class Vehicle extends Entity {
     }
     const theyBackOff = mutual && bv && !bv.tracked && ((merging(bv) && onRoad(this)) || this.halfW >= 1.55);
     // the last resort: through it. Nose to nose, after 10 s; anything else (a vehicle standing still is often only
-    // stopped for a while: a truck being loaded, an excavator between stands), after 28 s
-    if ((this.blockT > 10 && mutual && !theyBackOff) || this.blockT > 28) { this.ghostT = 3.5; this.blockT = 0; w.stats.count('deadlock'); }
+    // stopped for a while: a truck being loaded, an excavator between stands), after 28 s. Behind one waiting its
+    // turn for a lock this one does not hold, it is queuing behind it and waits its own turn: through it only as late
+    // as QUEUED_FORCE, well after the one ahead, stuck, has gone on through (DEADLOCK_FORCE; docs/TRAFFIC.md T28). One
+    // waiting for a lock this one holds is waiting for it, a mutual wait yet to be ruled on: as before.
+    const queued = !!bv && !bv.arrived && bv.wait === bv.lastWait && QUEUE_WAITS.has(bv.lastWait) && !this.held.includes(bv.pendingAcq());
+    if (queued ? this.blockT > QUEUED_FORCE : ((this.blockT > 10 && mutual && !theyBackOff) || this.blockT > 28)) { this.ghostT = 3.5; this.blockT = 0; w.stats.count('deadlock'); }
     return false;
   }
   /** The road tile it is on (rti, rtj) and the way it came onto it (rdir), for congestion and for setting off again
@@ -1838,6 +1971,14 @@ export class Vehicle extends Entity {
     return [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)];
   }
 
+  /** The site-road stretch a wheeled vehicle not wide itself drives into out of the junction at road tile `kc` along
+   *  `tiles`, and its road direction there (LockEv.out, od): none for a wide machine, nor past the route's end. */
+  private juncOut(w: World, tiles: [number, number][], dirs: number[], kc: number): { out?: string; od?: number } {
+    if (this.halfW >= 1.55 || this.tracked || kc + 1 >= tiles.length) return {};
+    const out = siteRoadSeg(w, tiles[kc + 1][0], tiles[kc + 1][1]);
+    return out ? { out, od: dirs[kc + 1] } : {};
+  }
+
   private addRoad(w: World, rb: RouteBuilder, tiles: [number, number][], sdir: number, toPort: boolean, exit?: RoadExit, entry?: RoadEntry): boolean {
     const pts = w.roads.toPoints(tiles, sdir);
     // the first lane point of each tile and the heading into it (a U-turn gives a tile two points)
@@ -1978,7 +2119,7 @@ export class Vehicle extends Entity {
     }
     let zoneEv = entry?.ev ?? [];
     for (const kc of juncs) {
-      const key = `junc:${tiles[kc][0]},${tiles[kc][1]}`, ev = { acq: key, clr: this.juncClear(tiles, pts, tp, dirs, kc) };
+      const key = `junc:${tiles[kc][0]},${tiles[kc][1]}`, ev = { acq: key, clr: this.juncClear(tiles, pts, tp, dirs, kc), ...this.juncOut(w, tiles, dirs, kc) };
       const early = fromZone && kc <= 3;
       if (exitTurn && kc === exitTurn.junc) {
         if (exit?.inner) sched(acqAt, 0, ev); else start.push(ev);
@@ -2003,6 +2144,15 @@ export class Vehicle extends Entity {
         sched(relAt, Math.min(kc + 2, tiles.length - 1), key);
       }
     }
+    // (a machine not planning its turns, tracked or wheeled: through a junction one at a time all the same, its lock
+    // taken two tiles short of it with room to stand clear of it on the far side, handed back two tiles past it —
+    // never standing in one another vehicle has taken, docs/TRAFFIC.md T28)
+    if (!planned && this.kind !== 'car') for (let kc = 0; kc < tiles.length; kc++) {
+      if (!siteJunction(w, tiles[kc][0], tiles[kc][1])) continue;
+      const key = `junc:${tiles[kc][0]},${tiles[kc][1]}`, ev = { acq: key, clr: this.juncClear(tiles, pts, tp, dirs, kc), ...this.juncOut(w, tiles, dirs, kc) };
+      if (kc <= 1) start.push(ev); else sched(acqAt, kc - 2, ev);
+      sched(relAt, Math.min(kc + 2, tiles.length - 1), key);
+    }
     // city street intersections: one vehicle passes through at a time so turning cars never cut across oncoming traffic (T22)
     for (let q = 1; q < tiles.length; q++) {
       if (!cityJunction(w, tiles[q][0], tiles[q][1])) continue;
@@ -2011,20 +2161,27 @@ export class Vehicle extends Entity {
       sched(relAt, Math.min(q + 2, tiles.length - 1), key);
     }
     if (this.halfW >= 1.55) {
-      // wide machines (excavator, bulldozer, pile rig) reserve each straight site-road stretch they traverse so
-      // oncoming trucks wait at the junction instead of meeting head on (docs/TRAFFIC.md T6)
+      // wide machines (excavator, bulldozer, pile rig) reserve every straight site-road stretch of their way along the
+      // roads, all at once before they set off (LockEv.seg, takeWide): oncoming trucks wait short of the junction into
+      // one, or on the street short of the gate, instead of meeting one head on (docs/TRAFFIC.md T6) — and never stand
+      // in a stretch it has yet to go along, waiting for one to come out of the stretch it is on (T28). Each is handed
+      // back as it drives off it.
+      const seg: WideSeg[] = [];
       let curSeg = '';
       for (let q = 0; q < tiles.length; q++) {
-        const seg = siteRoadSeg(w, tiles[q][0], tiles[q][1]);
-        if (seg === curSeg) continue;
+        const k = siteRoadSeg(w, tiles[q][0], tiles[q][1]);
+        if (k === curSeg) continue;
         if (curSeg) sched(relAt, q, curSeg);
-        if (seg) {
-          if (q <= 1) start.push({ acq: seg });
-          else sched(acqAt, Math.max(0, q - 1), { acq: seg });
+        if (k && !seg.some((x) => x.key === k)) {
+          const via = q >= 1 && siteJunction(w, tiles[q - 1][0], tiles[q - 1][1]) ? `junc:${tiles[q - 1][0]},${tiles[q - 1][1]}` : '';
+          seg.push({ key: k, dir: dirs[q], via });
         }
-        curSeg = seg;
+        curSeg = k;
       }
       if (curSeg) sched(relAt, tiles.length, curSeg);
+      // (where it sets off, even from the edge of the map: tried at the gate instead, it waited in the gateway for
+      // the trucks going out, and stood in their way)
+      if (seg.length) start.unshift({ acq: seg[0].key, seg });
     }
     if (start.length) {
       if (rb.chunks.length) rb.chunks[0].ev.push(...start.map((e) => ({ ...e, s: 0 })));
@@ -2115,7 +2272,10 @@ export class Vehicle extends Entity {
             const a0 = 2, a1 = 2 + this.halfL + 2.0;
             const xs = [cx + dx * a0 + px * (lat - 1.3), cx + dx * a1 + px * (lat + 1.3)];
             const zs = [cz + dz * a0 + pz * (lat - 1.3), cz + dz * a1 + pz * (lat + 1.3)];
-            rb.event({ acq: key, cap: 2, clr: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)] });
+            // (and not while a wide machine has the road in from the gate to go out along it: it waits on the street,
+            // wideAgainst, docs/TRAFFIC.md T28)
+            const gi = tiles.findIndex(([i, j], k) => k >= turn!.k0 && k <= turn!.k1 && i === gt![0] && j === gt![1]);
+            rb.event({ acq: key, cap: 2, clr: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)], ...this.juncOut(w, tiles, dirs, gi) });
           } else {
             let s = turn.wait, li = 0;
             while (li < legs.length - 1 && s > legs[li].len) { s -= legs[li].len; li++; }
@@ -2134,7 +2294,7 @@ export class Vehicle extends Entity {
   private commit(w: World, rb: RouteBuilder, dest: Dest) {
     for (const c of rb.chunks) c.ev.sort((a, b) => a.s - b.s || (a.rel ? -1 : 1));
     this.route = rb.chunks;
-    this.ci = 0; this.si = 0; this.cs = 0;
+    this.ci = 0; this.si = 0; this.cs = 0; this.lockT = 0;
     this.arrived = this.route.length === 0;
     this.dock = null;
     this.lastDest = JSON.parse(JSON.stringify(dest)) as Dest;

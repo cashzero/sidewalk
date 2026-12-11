@@ -25,7 +25,7 @@ import { CityCar, Flatbed, Forklift, Mixer, PumpTruck } from '../../src/sim/agen
 import { TrafficWatch, backfillSite, type TrafficReport } from './trafficwatch.ts';
 import { zoneById } from '../../src/sim/layout.ts';
 import type { World } from '../../src/sim/world.ts';
-import { V_FREE, V_REV, type Chunk, type Vehicle } from '../../src/sim/vehicle.ts';
+import { V_FREE, V_REV, DEADLOCK_FORCE, type Chunk, type Vehicle } from '../../src/sim/vehicle.ts';
 import type { PourJob } from '../../src/sim/logistics.ts';
 import { why } from '../../src/ui/explain.ts';
 
@@ -309,6 +309,71 @@ test('a wide excavator on a site road reserves its stretch so an oncoming truck 
   }
   assert.ok(sawWide, 'excavator acquired wide-road stretch lock');
   assert.equal(ghosts, 0, 'wide excavator and dump truck pushed through each other on R4');
+});
+
+// T28: the bulldozer going out along R2 and down the road to the gate, the flatbed coming up that road to turn into
+// R2 and back into unloading bay 2 — the very way it goes, the other way — and a truck behind the flatbed for the same
+// junction. Before, the three stood waiting on one another for good: the flatbed in the junction, held back by the
+// bulldozer's stretch; the bulldozer at the junction for the road to the gate, with the truck standing on it; the
+// truck for the junction, the flatbed's.
+test('a wide machine and a truck coming the other way along its road: the wide machine books its whole way or none of it, nobody is stuck (T28)', () => {
+  const none = { pileRig: 0, pump: 0, mobileCrane: 0, forklift: 0, loader: 0, roller: 0, dumpTruck: 0, excavator: 0 };
+  const w = greenfield({ crew: { rebar: 0, carpenter: 0, concrete: 0, laborer: 0, facade: 0, mep: 0 }, fleet: none });
+  for (const e of w.list) if (e.kind === 'car') e.x = 400;
+  const dz = w.list.find((e) => e.kind === 'bulldozer')! as Vehicle;
+  Object.assign(dz, { x: -20, z: -16.5, yaw: Math.PI / 2, speed: 0, active: true, arrived: true, route: [], rti: 21, rtj: 16, rdir: 0, zoneId: '' });
+  const fb = new Flatbed(); fb.name = '進場平板車'; w.add(fb);
+  Object.assign(fb, { x: 20.5, z: -34, yaw: 0, speed: 0, active: true, arrived: true, route: [], rti: 31, rtj: 12, rdir: 1, zoneId: '' });
+  // and a truck behind it on the road up from the gate, for the same junction, on to parking bay 1 (as mixer #3 was)
+  const dt = new DumpTruck(); dt.name = '後方砂石車'; w.add(dt);
+  Object.assign(dt, { x: 20.5, z: -40, yaw: 0, speed: 0, active: true, arrived: true, route: [], rti: 31, rtj: 11, rdir: 1, zoneId: '' });
+  assert.ok(fb.plan(w, { zone: 'unload2' }), 'flatbed plans its way into unloading bay 2');
+  assert.ok(dt.plan(w, { zone: 'park1' }), 'truck plans its way to parking bay 1');
+  assert.ok(dz.plan(w, { port: 'WN' }), 'bulldozer plans its way out');
+  const forced0 = w.stats.counters.deadlock ?? 0;
+  let ghosts = 0, gPrevF = 0, gPrevD = 0, bothAgainst = 0, i = 0;
+  for (; i < 20 * 240; i++) {
+    w.traffic.prepare(w);
+    fb.drive(w, SIM_DT);
+    dt.drive(w, SIM_DT);
+    dz.drive(w, SIM_DT);
+    if (fb.ghostT > 3.3 && gPrevF <= 0.05) ghosts++;
+    if (dz.ghostT > 3.3 && gPrevD <= 0.05) ghosts++;
+    gPrevF = fb.ghostT; gPrevD = dz.ghostT;
+    // (never the two of them each holding what the other waits for: the bulldozer R2 and the flatbed the junction)
+    if (dz.held.includes('wide:12,16,x') && fb.held.includes('junc:31,16') && Math.abs(fb.speed) < 0.05 && Math.abs(dz.speed) < 0.05) bothAgainst++;
+    if (fb.arrived && dt.arrived && (dz.offsite || dz.removed || dz.z < -48)) break;
+  }
+  assert.ok(fb.arrived && fb.zoneId === 'unload2', `flatbed got into unloading bay 2 (${fb.x.toFixed(1)}, ${fb.z.toFixed(1)} ${fb.wait})`);
+  assert.ok(dt.arrived && dt.zoneId === 'park1', `truck got to parking bay 1 (${dt.x.toFixed(1)}, ${dt.z.toFixed(1)} ${dt.wait})`);
+  assert.ok(dz.offsite || dz.removed || dz.z < -48, `bulldozer got out of the gate (${dz.x.toFixed(1)}, ${dz.z.toFixed(1)} ${dz.wait}, held ${dz.held.join(' ')})`);
+  assert.equal(bothAgainst, 0, 'bulldozer and flatbed stood each holding what the other waited for');
+  assert.equal(ghosts, 0, 'bulldozer and flatbed pushed through each other');
+  assert.equal((w.stats.counters.deadlock ?? 0) - forced0, 0, 'the last resort (through) was needed');
+});
+
+// The last resort (user 2026-12-11): a deadlock no rule breaks is never for good. A junction lock held by something
+// that never hands it back: the flatbed waits for it DEADLOCK_FORCE seconds, then goes on through.
+test('a vehicle held at a junction by a lock never handed back goes on through after DEADLOCK_FORCE: never stuck for good (T28)', () => {
+  const none = { pileRig: 0, pump: 0, mobileCrane: 0, forklift: 0, loader: 0, roller: 0, dumpTruck: 0, excavator: 0, bulldozer: 0 };
+  const w = greenfield({ crew: { rebar: 0, carpenter: 0, concrete: 0, laborer: 0, facade: 0, mep: 0 }, fleet: none });
+  for (const e of w.list) if (e.kind === 'car') e.x = 400;
+  w.locks.force('junc:31,16', 987654);
+  const fb = new Flatbed(); fb.name = '進場平板車'; w.add(fb);
+  Object.assign(fb, { x: 20.5, z: -34, yaw: 0, speed: 0, active: true, arrived: true, route: [], rti: 31, rtj: 12, rdir: 1, zoneId: '' });
+  assert.ok(fb.plan(w, { zone: 'unload2' }));
+  const forced0 = w.stats.counters.deadlock ?? 0;
+  let waited = 0, took = -1, i = 0;
+  for (; i < 20 * 200 && !fb.arrived; i++) {
+    w.traffic.prepare(w);
+    fb.drive(w, SIM_DT);
+    if (fb.wait === 'junction' && Math.abs(fb.speed) < 0.05) waited += SIM_DT;
+    if (took < 0 && fb.held.includes('junc:31,16')) took = i;
+  }
+  assert.ok(took >= 0, 'it took the junction in the end');
+  assert.ok(waited > DEADLOCK_FORCE - 1 && waited < DEADLOCK_FORCE + 5, `it waited about DEADLOCK_FORCE s for it first (${waited.toFixed(1)} s)`);
+  assert.ok((w.stats.counters.deadlock ?? 0) > forced0, 'counted as a deadlock broken');
+  assert.ok(fb.arrived && fb.zoneId === 'unload2', `and drove on into unloading bay 2 (${fb.x.toFixed(1)}, ${fb.z.toFixed(1)} ${fb.wait})`);
 });
 
 test('city street intersection lock prevents a left-turning car from cutting across an oncoming truck (T22)', () => {

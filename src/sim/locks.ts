@@ -34,6 +34,17 @@ export class Locks {
     const q = l.queue.indexOf(id);
     if (q >= 0) l.queue.splice(q, 1);
   }
+  /** Leave the queue for `key` (a lock it holds is kept). */
+  unqueue(key: string, id: number) {
+    const l = this.m[key], q = l ? l.queue.indexOf(id) : -1;
+    if (q >= 0) l.queue.splice(q, 1);
+  }
+  /** Take `key` whatever its capacity and queue: the last resort out of a deadlock (Vehicle.takeLock). */
+  force(key: string, id: number) {
+    const l = this.get(key, 1);
+    this.unqueue(key, id);
+    if (!l.holders.includes(id)) l.holders.push(id);
+  }
   /** Leave every queue (locks already held are kept). Called when an agent changes its plan, so a
    *  stale request at the head of a FIFO queue can never block everyone behind it. */
   dequeueAll(id: number) {
