@@ -11,9 +11,15 @@ import { chromium } from 'playwright';
 // a ratchet: when a phase of docs/RENDER.md lands, lower them to the new numbers; never raise one without a reason.
 // Phase 1 (2026-12-03, scenery merged): env 250 -> 45 (39 measured with tools/test/envprobe.ts, which counts the same
 // way without a browser); total, shadow and materials lowered by what the scenery gave up (193, 191 and about 100).
+// Phase 3 (2026-12-11, cargo instanced): stores 85 -> 22, total 610 -> 540, shadow 560 -> 500. The yard is one
+// instanced mesh per material of each cargo unit (17) and the pads, whatever the number of stores: 15 in both
+// scenes. Measured: total 478 (demo) and 525 (late), shadow 438 and 482.
+// Tie-downs and slings batched (2026-12-11): vehicles 400 -> 385, total 540 -> 500, shadow 500 -> 460. A truck's
+// tie-down bands are two instanced meshes (were 5 meshes a band), a sling's ropes one draw call (were one a rope).
+// Measured: vehicles 356 (demo) and 371 (late), total 464 and 483, shadow 427 and 443.
 const BUDGET = {
-  env: 45, buildings: 45, workers: 30, stores: 85, vehicles: 400, other: 8,
-  total: 610, shadow: 560, materials: 225, programs: 62,
+  env: 45, buildings: 45, workers: 30, stores: 22, vehicles: 385, other: 8,
+  total: 500, shadow: 460, materials: 225, programs: 62,
 };
 /**
  * Triangles (main pass, by subsystem; `shadowTris` is what the shadow pass draws again). Unlike the draw-call
@@ -29,11 +35,12 @@ const VIEWS = [
 ];
 /**
  * Draw calls of one vehicle with its load and slings, by kind (every instance of the kind must be within it). The
- * flatbed's covers a full bed: 37 with the load it carries in the late scene, 24 in the demo scene.
+ * flatbed's covers a full bed: 19 with the strapped-down load it carries in the late scene (14 the truck, 3 the load,
+ * 2 the tie-downs), 20 with the crane parts it carries in the demo scene.
  */
 const PER_VEHICLE = {
   towerCrane: 30, hoist: 12, excavator: 30, dumpTruck: 17, loader: 31, bulldozer: 27, roller: 17, pump: 58,
-  mobileCrane: 36, forklift: 20, flatbed: 40, mixer: 21, car: 7, pileRig: 40,
+  mobileCrane: 36, forklift: 20, flatbed: 24, mixer: 21, car: 7, pileRig: 40,
 };
 
 const W = 1280, H = 800;
@@ -42,6 +49,11 @@ const page = await browser.newPage({ viewport: { width: W, height: H } });
 const errors = [], warnings = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => { if (m.type() === 'warning') warnings.push(m.text()); });
+// vehicle models (models/*.glb) still on their way: the counts are not read while any is, or has just arrived
+let modelsPending = 0, modelsMoved = 0;
+const isModel = (r) => /\/models\/[^?]+\.glb/.test(r.url());
+page.on('request', (r) => { if (isModel(r)) { modelsPending++; modelsMoved++; } });
+for (const ev of ['requestfinished', 'requestfailed']) page.on(ev, (r) => { if (isModel(r)) { modelsPending--; modelsMoved++; } });
 
 const stats = () => page.evaluate(() => {
   const R = window.__cstr.renderer;
@@ -78,6 +90,7 @@ const stats = () => page.evaluate(() => {
   out.materials = mats.size;
   out.programs = R.renderer.info.programs.length;
   out.textures = R.renderer.info.memory.textures;
+  out.frame = R.renderer.info.render.frame; // counts every render call: several a frame
   out.glCallsLastFrame = R.timings.calls; // main pass + shadow pass (every other frame) + post-processing quads
   return out;
 });
@@ -116,14 +129,18 @@ for (const view of VIEWS) {
     await page.evaluate(() => { window.__cstr.app.paused = true; });
     loaded = view.query;
   }
-  // vehicle models load in the background: wait until the counts stop changing
-  let s = await stats();
-  for (let k = 0; k < 40; k++) {
+  // vehicle models load in the background: wait until none is being fetched and the counts have stopped changing
+  // since, over three readings in a row with frames drawn between them. On a busy machine a frame can take longer
+  // than the 1.5 s between readings: a model that has arrived is only put in place of its stand-in (which draws
+  // more) by a later frame, so a reading with no frames since the last one says nothing.
+  let s = await stats(), quiet = 0, moved = modelsMoved;
+  for (let k = 0; k < 120 && quiet < 3; k++) {
     await page.waitForTimeout(1500);
     const n = await stats();
-    const same = n.total === s.total && n.programs === s.programs && n.tris === s.tris;
-    s = n;
-    if (same && k >= 2) break;
+    if (n.frame - s.frame < 24) { n.frame = s.frame; if (n.total !== s.total) quiet = 0; s = n; continue; }
+    const same = n.total === s.total && n.programs === s.programs && n.tris === s.tris && modelsPending === 0 && modelsMoved === moved;
+    s = n; moved = modelsMoved;
+    quiet = same ? quiet + 1 : 0;
   }
   results.push({ view, s });
   patches ??= await patchState();

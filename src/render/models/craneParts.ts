@@ -2,7 +2,7 @@
 // fitted (docs/TOWER_CRANE.md §5). One geometry per kind (and per rod length), in the part frame of
 // src/sim/craneGeometry.ts: origin at the bottom centre, length along +z, width along x.
 import * as THREE from 'three';
-import { mat, boxBetween, merge, PAL, ScreenRope } from '../kit.ts';
+import { mat, boxBetween, merge, PAL, ScreenRopes } from '../kit.ts';
 import { PART, TC, COLLAR, ROD_R, CLIMB, partSlingRise, partDrop, partOfCode, type PartKind } from '../../sim/craneGeometry.ts';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -241,13 +241,15 @@ export { partSlingRise };
  */
 export function partHookRig(hook: THREE.Group, cables: THREE.Group, ropeColor = 0xe0bd48) {
   const cargo = new THREE.Group(); cargo.name = 'part_cargo'; hook.add(cargo);
-  const legs = Array.from({ length: 4 }, () => new ScreenRope(ropeColor, 0.044));
-  for (const l of legs) { l.mesh.name = 'part_sling'; cables.add(l.mesh); }
+  const legs = new ScreenRopes(ropeColor, 0.044, 4); // one draw call
+  legs.mesh.name = 'part_sling'; cables.add(legs.mesh);
   let key = '';
   const eye = new THREE.Vector3(), p = new THREE.Vector3(), slack = new THREE.Vector3();
   const smooth = (t: number) => t * t * (3 - 2 * t);
   return {
     cargo,
+    /** The sling legs (2 or 4): which are shown, and between which points. */
+    legs,
     /** Part code on the hook (0 = none), in the slings, their length, sling progress, load yaw, pull (m, heading). */
     update(code: number, slingCode: number, len: number, slingT: number, loadYaw: number, pull: number, pullYaw: number, eyeWorld: THREE.Vector3) {
       const k = partOfCode(code), sk = partOfCode(slingCode);
@@ -266,17 +268,17 @@ export function partHookRig(hook: THREE.Group, cables: THREE.Group, ropeColor = 
       const on = !!sk && slingT > 0.01;
       eye.copy(eyeWorld);
       const lugs = sk ? partLugs(sk, len) : [];
-      for (const [i, l] of legs.entries()) {
-        l.mesh.visible = on && i < lugs.length;
-        if (!l.mesh.visible) continue;
+      for (let i = 0; i < legs.slots; i++) {
+        if (!(on && i < lugs.length)) { legs.hide(i); continue; }
         // lug in world: hook origin + pull offset + part frame (yaw) at -drop
         const lg = lugs[i];
         const c = Math.cos(loadYaw), s = Math.sin(loadYaw);
         p.set(hook.position.x + ox + lg.x * c + lg.z * s, hook.position.y - drop + lg.y + 0.02, hook.position.z + oz - lg.x * s + lg.z * c);
         const u = smooth(Math.min(1, Math.max(0, (slingT - i * 0.08) / 0.7)));
         slack.set(eye.x + (p.x - eye.x) * 0.15, eye.y - 0.9, eye.z + (p.z - eye.z) * 0.15);
-        l.set(eye, slack.lerp(p, u));
+        legs.set(i, eye, slack.lerp(p, u));
       }
+      legs.commit();
     },
   };
 }

@@ -519,37 +519,65 @@ function scaffoldBundleUnit(cm: ReturnType<typeof cargoMats>): THREE.Group {
   for (const z of [-0.21, 0.21]) g.add(box(len - 0.08, 0.042, 0.36, cm.steel, { y: 0.252, z }));
   return g;
 }
-/**
- * Build the cargo of `units` of material `code` into g. 'truck': on a flatbed bed (bedUnit layout), 'pad': on a
- * storage pad of size `pad` (padUnit layout), 'fork' / 'hook': one stack at the origin, 'stack': floor staging.
- * Truck, pad and fork use src/sim/cargo.ts, the same layout the forklift picks from and places to.
- */
-export function buildCargo(g: THREE.Group, code: number, units: number, where: 'truck' | 'hook' | 'stack' | 'pad' | 'fork', pad?: [number, number]) {
-  while (g.children.length) g.remove(g.children[0]);
-  if (!code || units <= 0) return;
-  const cm = CM();
-  if (code === SCAFFOLD_MAT_CODE) {
-    const n = Math.max(1, Math.ceil(units - 1e-6));
-    for (let i = 0; i < n; i++) {
-      const u = scaffoldBundleUnit(cm);
-      u.position.set(0, i * 0.36, 0);
-      g.add(u);
-    }
+/** One material of a cargo unit: every unit drawn anywhere is an instance of these (docs/RENDER.md E5, C4). */
+export interface CargoPart { geo: THREE.BufferGeometry; mat: THREE.Material; cast: boolean }
+const _unitParts = new Map<number, CargoPart[]>();
+/** The parts of one unit of material `code` (SCAFFOLD_MAT_CODE: a scaffold bundle), merged per material; built once. */
+export function cargoUnitParts(code: number): CargoPart[] {
+  let parts = _unitParts.get(code);
+  if (!parts) {
+    const g = code === SCAFFOLD_MAT_CODE ? scaffoldBundleUnit(CM()) : cargoUnit(MATERIALS[code - 1], CM());
     g.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = true; o.receiveShadow = true; } });
     flattenStatic(g);
-    return;
+    parts = g.children.filter((c): c is THREE.Mesh => (c as THREE.Mesh).isMesh).map((m) => ({ geo: m.geometry, mat: m.material as THREE.Material, cast: m.castShadow }));
+    _unitParts.set(code, parts);
   }
-  const m = MATERIALS[code - 1], n = Math.ceil(units - 1e-6);
-  for (let i = 0; i < n; i++) {
-    const u = cargoUnit(m, cm);
-    if (where === 'truck') { const p = bedUnit(m, i); u.rotation.y = Math.PI / 2; u.position.set(p.c, p.y, p.a); }
-    else if (where === 'pad' && pad) { const p = padUnit(m, i, pad[0], pad[1]); u.position.set(p.a, p.y, p.c); }
-    else if (where === 'stack') { const p = stageUnit(m, i); u.position.set(p.a, p.y, p.c); }
-    else u.position.set(0, i * UNIT_GEOM[m].h, 0);
-    g.add(u);
+  return parts;
+}
+export type CargoWhere = 'truck' | 'hook' | 'stack' | 'pad' | 'fork';
+/** How many units are drawn for `units` of material `code`. */
+export function cargoUnitCount(code: number, units: number): number {
+  if (!code || units <= 0) return 0;
+  return code === SCAFFOLD_MAT_CODE ? Math.max(1, Math.ceil(units - 1e-6)) : Math.ceil(units - 1e-6);
+}
+const _up = new THREE.Vector3(), _uq = new THREE.Quaternion(), _us = new THREE.Vector3(1, 1, 1), _uy = new THREE.Vector3(0, 1, 0);
+/**
+ * Where unit i of material `code` sits in the frame of what holds it. 'truck': on a flatbed bed (bedUnit layout),
+ * 'pad': on a storage pad of size `pad` (padUnit layout), 'fork' / 'hook': one stack at the origin, 'stack': floor
+ * staging. Truck, pad and fork use src/sim/cargo.ts, the same layout the forklift picks from and places to.
+ */
+export function cargoUnitMatrix(code: number, i: number, where: CargoWhere, pad: [number, number] | undefined, out: THREE.Matrix4): THREE.Matrix4 {
+  _uq.identity();
+  if (code === SCAFFOLD_MAT_CODE) _up.set(0, i * 0.36, 0);
+  else {
+    const m = MATERIALS[code - 1];
+    if (where === 'truck') { const p = bedUnit(m, i); _uq.setFromAxisAngle(_uy, Math.PI / 2); _up.set(p.c, p.y, p.a); }
+    else if (where === 'pad' && pad) { const p = padUnit(m, i, pad[0], pad[1]); _up.set(p.a, p.y, p.c); }
+    else if (where === 'stack') { const p = stageUnit(m, i); _up.set(p.a, p.y, p.c); }
+    else _up.set(0, i * UNIT_GEOM[m].h, 0);
   }
-  g.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = true; o.receiveShadow = true; } });
-  flattenStatic(g);
+  return out.compose(_up, _uq, _us);
+}
+const _um = new THREE.Matrix4();
+/**
+ * Put the cargo of `units` of material `code` into g (in place of what was there): one instanced mesh per material of
+ * the unit, sharing the unit's geometry. Nothing is merged and nothing but the instance buffers is made anew.
+ */
+export function buildCargo(g: THREE.Group, code: number, units: number, where: CargoWhere, pad?: [number, number]) {
+  while (g.children.length) {
+    const c = g.children[0];
+    g.remove(c);
+    if ((c as THREE.InstancedMesh).isInstancedMesh) (c as THREE.InstancedMesh).dispose();
+  }
+  const n = cargoUnitCount(code, units);
+  if (!n) return;
+  for (const part of cargoUnitParts(code)) {
+    const im = new THREE.InstancedMesh(part.geo, part.mat, n);
+    for (let i = 0; i < n; i++) im.setMatrixAt(i, cargoUnitMatrix(code, i, where, pad, _um));
+    im.castShadow = part.cast; im.receiveShadow = true;
+    im.computeBoundingSphere();
+    g.add(im);
+  }
 }
 
 // ================================================================== concrete pump truck

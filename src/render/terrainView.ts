@@ -2,14 +2,14 @@ import * as THREE from 'three';
 import type { World } from '../sim/world.ts';
 import { TW, TH, CW, CH, SURF } from '../sim/terrain.ts';
 import { LOT } from '../sim/config.ts';
-import { PAL } from './kit.ts';
+import { PAL, markRange } from './kit.ts';
 import { terrainTextures } from './textures.ts';
 import { Wear } from './wear.ts';
 import { fbm } from '../core/rng.ts';
 
 const C = (h: number) => new THREE.Color(h);
 const SURF_COL = [C(PAL.soil), C(PAL.gravel), C(PAL.compacted), C(PAL.concrete), C(0xddae84)];
-const DEEP = C(PAL.soilDeep), DARK = C(PAL.soilDark), WET = C(0x9a8670);
+const DEEP = C(PAL.soilDeep), DARK = C(PAL.soilDark), WET = C(0x9a8670), HIGH = C(0xe9c39c);
 
 /** Soil / gravel detail blended per surface, rock strata on steep cut faces, large-scale
  *  variation to hide tiling. All projected in world space (no UV stretching on slopes). */
@@ -52,6 +52,7 @@ export class TerrainView {
   private noise = new Float32Array(TW * TH);
   private lastVersion = -1;
   private tAcc = 0;
+  private tmpC = new THREE.Color();
   wetness = 0;
   forceAll = true;
   wear = new Wear();
@@ -73,10 +74,15 @@ export class TerrainView {
     }
     geo.setIndex(idx);
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(TW * TH * 3), 3));
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geo.setAttribute('tw', new THREE.BufferAttribute(tw, 1));
     const m = terrainMaterial(this.wear.tex);
+    for (const k of ['position', 'normal', 'color', 'tw']) (geo.attributes[k] as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+    // bounds that hold whatever is dug or heaped on the lot: not recomputed as the ground changes
+    const hw = (LOT.x1 - LOT.x0) / 2, hd = (LOT.z1 - LOT.z0) / 2;
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(LOT.x0 + hw, 0, LOT.z0 + hd), Math.hypot(hw, hd) + 40);
     this.geo = geo;
     this.mesh = new THREE.Mesh(geo, m);
     this.mesh.receiveShadow = true; this.mesh.castShadow = true;
@@ -91,15 +97,36 @@ export class TerrainView {
     if (this.tAcc < 0.12 && this.lastVersion >= 0 && !this.forceAll) return;
     this.tAcc = 0; this.lastVersion = T.version;
     const pos = this.geo.attributes.position as THREE.BufferAttribute, col = this.geo.attributes.color as THREE.BufferAttribute, tw = this.geo.attributes.tw as THREE.BufferAttribute;
+    const nrm = this.geo.attributes.normal as THREE.BufferAttribute;
+    const P = pos.array as Float32Array, N = nrm.array as Float32Array, H = T.h;
     const all = this.forceAll;
+    // one vertex round the changed heights: a vertex's normal is taken from the eight vertices round it
     const x0 = all ? 0 : Math.max(0, T.dx0 - 1), x1 = all ? TW - 1 : Math.min(TW - 1, T.dx1 + 1), z0 = all ? 0 : Math.max(0, T.dz0 - 1), z1 = all ? TH - 1 : Math.min(TH - 1, T.dz1 + 1);
     this.forceAll = false;
-    const c = new THREE.Color();
+    const c = this.tmpC;
     for (let vz = z0; vz <= z1; vz++) for (let vx = x0; vx <= x1; vx++) {
       const i = vz * TW + vx;
-      const h = T.h[i];
-      if (!all && Math.abs(pos.getY(i) - h) > 0.03) this.wear.clear(LOT.x0 + vx, LOT.z0 + vz, 0.6);
-      pos.setY(i, h);
+      const h = H[i];
+      if (!all && Math.abs(P[i * 3 + 1] - h) > 0.03) this.wear.clear(LOT.x0 + vx, LOT.z0 + vz, 0.6);
+      P[i * 3 + 1] = h;
+      // normal: the face normals of the triangles that meet here, added up, which is what computeVertexNormals()
+      // gives (the same triangles in the same order, rounded as it rounds), worked out from the heights alone. On
+      // the 1 m grid a triangle's normal is (a height difference, 1, a height difference).
+      let nx = 0, ny = 0, nz = 0;
+      for (let k = 0; k < 4; k++) { // the vertex is corner d, c, b, a of the four cells round it
+        const cx = vx - 1 + (k & 1), cz = vz - 1 + (k >> 1);
+        if (cx < 0 || cz < 0 || cx >= CW || cz >= CH) continue;
+        const o = cz * TW + cx, ha = H[o], hb = H[o + 1], hc = H[o + TW], hd = H[o + TW + 1];
+        if ((cx + cz) & 1) { // triangles a c b and b c d
+          if (k !== 0) { nx = Math.fround(nx + (ha - hb)); ny = Math.fround(ny + 1); nz = Math.fround(nz + (ha - hc)); }
+          if (k !== 3) { nx = Math.fround(nx + (hc - hd)); ny = Math.fround(ny + 1); nz = Math.fround(nz + (hb - hd)); }
+        } else { // triangles a c d and a d b
+          if (k !== 2) { nx = Math.fround(nx + (hc - hd)); ny = Math.fround(ny + 1); nz = Math.fround(nz + (ha - hc)); }
+          if (k !== 1) { nx = Math.fround(nx + (ha - hb)); ny = Math.fround(ny + 1); nz = Math.fround(nz + (hb - hd)); }
+        }
+      }
+      const nl = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+      N[i * 3] = nx * nl; N[i * 3 + 1] = ny * nl; N[i * 3 + 2] = nz * nl;
       // surface: majority of the 4 adjacent cells
       const cx = Math.min(CW - 1, vx), cz = Math.min(CH - 1, vz);
       const s = T.surf[cz * CW + cx];
@@ -115,16 +142,16 @@ export class TerrainView {
         const band = Math.sin(h * 6.5 + this.noise[i] * 4) * 0.04;
         c.offsetHSL(0, 0, band);
       } else if (h > 0.35) {
-        c.lerp(C(0xe9c39c), Math.min(0.5, (h - 0.35) * 0.25));
+        c.lerp(HIGH, Math.min(0.5, (h - 0.35) * 0.25));
       }
       const n = this.noise[i];
       c.offsetHSL(n * 0.015, n * 0.05, n * 0.07);
       if (this.wetness > 0) c.lerp(WET, this.wetness * 0.35);
       col.setXYZ(i, c.r, c.g, c.b);
     }
-    pos.needsUpdate = true; col.needsUpdate = true; tw.needsUpdate = true;
-    this.geo.computeVertexNormals();
-    this.geo.computeBoundingSphere();
+    // send only the rows that changed (docs/RENDER.md E6): from the first changed vertex to the last
+    const first = z0 * TW + x0, count = z1 * TW + x1 - first + 1;
+    markRange(pos, first * 3, count * 3); markRange(nrm, first * 3, count * 3); markRange(col, first * 3, count * 3); markRange(tw, first, count);
     T.dirty = false;
   }
   setWetness(w: World, v: number) {

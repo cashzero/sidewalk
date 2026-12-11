@@ -1,7 +1,7 @@
 import { Group, Vector3 } from 'three';
 import { SCAF_UNIT_GEOM, SLING_FITTINGS, UNIT_GEOM, craneLoadDrop } from '../../sim/cargo.ts';
 import type { CraneLoadMat } from '../../sim/agents/cranes.ts';
-import { ScreenRope } from '../kit.ts';
+import { ScreenRopes } from '../kit.ts';
 
 /** Two basket slings, each passing over the shoulder and under the lowest pallet or bundle. */
 export function cargoSlingPoints(material: CraneLoadMat, count: number) {
@@ -19,8 +19,9 @@ export function cargoSlingPoints(material: CraneLoadMat, count: number) {
 export function cargoSlings(load: Group, hookY: number, minimumDrop: number) {
   const group = new Group();
   group.name = 'cargo_slings';
-  const ropes = Array.from({ length: 14 }, () => new ScreenRope(0xe0bd48, 0.044));
-  group.add(...ropes.map((r) => r.mesh));
+  const ropes = new ScreenRopes(0xe0bd48, 0.044, 14); // one draw call
+  ropes.mesh.name = 'cargo_sling_ropes';
+  group.add(ropes.mesh);
   const ring = new Vector3(), localRing = new Vector3(0, hookY, 0), tmp = new Vector3();
   let points: Vector3[] = [];
   let world: Vector3[] = [];
@@ -34,6 +35,8 @@ export function cargoSlings(load: Group, hookY: number, minimumDrop: number) {
   const smooth = (t: number) => t * t * (3 - 2 * t);
   return {
     group,
+    /** The 14 ropes (7 a sling): which are shown, and between which points. */
+    ropes,
     setLoad(material: CraneLoadMat | undefined, count: number) {
       hasLoad = !!material && count > 0;
       group.visible = hasLoad && progress > 0.01;
@@ -74,42 +77,39 @@ export function cargoSlings(load: Group, hookY: number, minimumDrop: number) {
         }
         let rem = totalLen * wrapFrac;
         for (let k = 0; k < cradlePairs.length; k++) {
-          const rope = ropes[baseRope + 1 + k];
+          const rope = baseRope + 1 + k;
           const len = segLens[k];
           if (rem <= 1e-4 || len <= 1e-4) {
-            rope.mesh.visible = false;
+            ropes.hide(rope);
             continue;
           }
           const [a, b] = cradlePairs[k];
           const from = world[basePt + a], to = world[basePt + b];
-          rope.mesh.visible = true;
           if (rem >= len) {
-            rope.set(from, to);
+            ropes.set(rope, from, to);
             rem -= len;
           } else {
             tmp.copy(from).lerp(to, rem / len);
-            rope.set(from, tmp);
+            ropes.set(rope, from, tmp);
             rem = 0;
           }
         }
 
         // Stage 2 (u in [0.55, 1]): lift both sling eyes from the top shoulders up onto the crane hook eye.
         const hookFrac = u <= 0.55 ? 0 : smooth((u - 0.55) / 0.45);
-        const legA = ropes[baseRope];
-        const legB = ropes[baseRope + 6];
+        const legA = baseRope, legB = baseRope + 6;
         if (hookFrac <= 1e-3) {
-          legA.mesh.visible = false;
-          legB.mesh.visible = false;
+          ropes.hide(legA);
+          ropes.hide(legB);
         } else {
           const p0 = world[basePt], p3 = world[basePt + 3];
-          legA.mesh.visible = true;
           tmp.copy(p0).lerp(ring, hookFrac);
-          legA.set(p0, tmp);
-          legB.mesh.visible = true;
+          ropes.set(legA, p0, tmp);
           tmp.copy(p3).lerp(ring, hookFrac);
-          legB.set(p3, tmp);
+          ropes.set(legB, p3, tmp);
         }
       }
+      ropes.commit();
     },
   };
 }

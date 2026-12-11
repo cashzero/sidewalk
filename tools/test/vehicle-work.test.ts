@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { Group, Object3D, Vector3 } from 'three';
+import { Euler, Group, Matrix4, Object3D, Quaternion, Vector3, type InstancedBufferGeometry, type InstancedMesh, type Mesh } from 'three';
 import { cargoSlingPoints, cargoSlings } from '../../src/render/models/cargoSling.ts';
 import { mixerWashPose } from '../../src/render/models/mixerWash.ts';
 import { pourPipelineRoute } from '../../src/render/models/pumpPipeline.ts';
@@ -34,15 +34,21 @@ test('each material is held by two continuous basket slings with overhead cleara
       lines.setLoad(material, count);
       lines.setProgress(0.20);
       lines.update();
-      const visAt20 = lines.group.children.map((c) => c.visible);
+      const shown = () => Array.from({ length: lines.ropes.slots }, (_, i) => lines.ropes.shown(i));
+      assert.equal(lines.ropes.slots, 14);
+      const visAt20 = shown();
       assert.ok(visAt20.slice(1, 6).some(Boolean), 'sling 1 begins wrapping around the cargo first');
       assert.ok(!visAt20[0] && !visAt20[6], 'sling 1 upper legs stay unhooked until the cradle is wrapped');
       assert.ok(visAt20.slice(7).every((v) => !v), 'sling 2 waits before wrapping');
       lines.setProgress(1);
       lines.update();
       assert.ok(load.position.y + points[0].y < -1);
-      assert.ok(lines.group.visible && lines.group.children.filter((c) => c.visible).length >= 10);
-      assert.ok(lines.group.children[0].visible && lines.group.children[6].visible && lines.group.children[7].visible && lines.group.children[13].visible, 'all 4 upper legs hooked at progress=1');
+      assert.ok(lines.group.visible && shown().filter(Boolean).length >= 10);
+      assert.ok(lines.ropes.shown(0) && lines.ropes.shown(6) && lines.ropes.shown(7) && lines.ropes.shown(13), 'all 4 upper legs hooked at progress=1');
+      // the 14 ropes are one draw call, with as many instances as are shown
+      const drawn = lines.group.children.filter((c) => c.visible) as Mesh[];
+      assert.equal(drawn.length, 1);
+      assert.equal((drawn[0].geometry as InstancedBufferGeometry).instanceCount, shown().filter(Boolean).length);
       lines.setLoad(undefined, 0);
       assert.ok(!lines.group.visible);
     }
@@ -52,17 +58,36 @@ test('each material is held by two continuous basket slings with overhead cleara
 test('two tie-down ratchets release then reel their visible bands clear of the bed', () => {
   const straps = truckTieDowns();
   straps.setCargo('formwork', 3);
-  const ratchet = straps.root.getObjectByName('tie_down_ratchet')!;
+  // the webbing and the ratchets are one instanced mesh each, whatever the number of bands
+  const webbing = straps.root.getObjectByName('tie_down_webbing') as InstancedMesh, ratchets = straps.root.getObjectByName('tie_down_ratchets') as InstancedMesh;
+  assert.deepEqual(straps.root.children.map((c) => c.name).sort(), ['tie_down_ratchets', 'tie_down_webbing']);
+  const m = new Matrix4(), p = new Vector3(), q = new Quaternion(), sc = new Vector3();
+  /** How far the first band's ratchet handle is swung (instance 1: the handle of band 0). */
+  const swing = () => { ratchets.getMatrixAt(1, m); m.decompose(p, q, sc); return new Euler().setFromQuaternion(q).z; };
   straps.pose(0);
-  assert.ok(Math.abs(ratchet.rotation.z) < 1e-6);
-  const all = straps.root.children.filter((o) => o.visible).length;
+  assert.ok(Math.abs(swing()) < 1e-6);
+  const all = webbing.count;
+  assert.equal(all, 6, 'two bands of three runs over the one stack');
+  assert.equal(ratchets.count, 4, 'a base and a handle a band');
+  // strapped down, a band goes from the bed's one edge over the load to the other
+  const ends: Vector3[] = [];
+  for (let i = 0; i < 3; i++) { webbing.getMatrixAt(i, m); m.decompose(p, q, sc); const half = new Vector3(0, sc.y / 2, 0).applyQuaternion(q); ends.push(p.clone().sub(half), p.clone().add(half)); }
+  assert.ok(Math.min(...ends.map((e) => e.x)) < -1.15 && Math.max(...ends.map((e) => e.x)) > 1.15, 'edge to edge');
+  assert.ok(Math.max(...ends.map((e) => e.y)) > UNIT_GEOM.formwork.h, 'over the top of the load');
   straps.pose(0.23);
-  assert.ok(ratchet.rotation.z < -1.2);
+  assert.ok(swing() < -1.2);
   straps.pose(0.60);
-  const part = straps.root.children.filter((o) => o.visible).length;
+  const part = webbing.count;
   straps.pose(1);
-  const stowed = straps.root.children.filter((o) => o.visible).length;
+  const stowed = webbing.count;
   assert.ok(stowed < part && part < all);
+  assert.ok(!webbing.visible, 'nothing is drawn once the webbing is reeled in');
+  // a longer load takes more bands: still two meshes
+  straps.setCargo('formwork', UNIT_GEOM.formwork.layers * 3);
+  assert.equal(straps.root.children.length, 2);
+  assert.ok((straps.root.getObjectByName('tie_down_webbing') as InstancedMesh).count >= 6);
+  straps.setCargo(undefined, 0);
+  assert.ok(straps.root.children.every((c) => !c.visible), 'no load, no bands');
 });
 
 test('stationary pump line extends from the truck, rises outside the building and ends at the active pour', () => {

@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { Box3, Group, Mesh, Triangle, Vector3, type Object3D } from 'three';
+import { Box3, Group, InstancedMesh, Matrix4, Mesh, Triangle, Vector3, type Object3D } from 'three';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { bindFlatbedAsset, FLATBED_GATE_NAMES } from '../../src/render/models/flatbedAsset.ts';
@@ -12,18 +12,24 @@ import { DELIVERY_SIZE, MATERIALS } from '../../src/sim/config.ts';
 import { Flatbed, Forklift } from '../../src/sim/agents/trucks.ts';
 
 function crossesMesh(root: Object3D, regions: Box3[]) {
-  const triangle = new Triangle();
+  const triangle = new Triangle(), inst = new Matrix4(), world = new Matrix4();
   let collision = false;
   root.updateWorldMatrix(true, true);
   root.traverse((object) => {
     if (!(object instanceof Mesh) || collision) return;
     const { index, attributes: { position } } = object.geometry;
     const vertices = index?.count ?? position.count;
-    for (let i = 0; i < vertices; i += 3) {
-      for (const [offset, point] of [triangle.a, triangle.b, triangle.c].entries()) {
-        point.fromBufferAttribute(position, index?.getX(i + offset) ?? i + offset).applyMatrix4(object.matrixWorld);
+    // cargo is drawn as instances of one unit: every instance is tested where it sits
+    const copies = object instanceof InstancedMesh ? object.count : 1;
+    for (let k = 0; k < copies; k++) {
+      world.copy(object.matrixWorld);
+      if (object instanceof InstancedMesh) { object.getMatrixAt(k, inst); world.multiply(inst); }
+      for (let i = 0; i < vertices; i += 3) {
+        for (const [offset, point] of [triangle.a, triangle.b, triangle.c].entries()) {
+          point.fromBufferAttribute(position, index?.getX(i + offset) ?? i + offset).applyMatrix4(world);
+        }
+        if (regions.some((region) => region.intersectsTriangle(triangle))) { collision = true; return; }
       }
-      if (regions.some((region) => region.intersectsTriangle(triangle))) { collision = true; return; }
     }
   });
   return collision;

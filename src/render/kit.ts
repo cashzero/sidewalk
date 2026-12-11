@@ -235,11 +235,30 @@ export const VIEW = { mPerPx: 0.05, w: 1600, h: 900 };
 export const minWidth = (real: number, px = 1.3) => Math.max(1, (VIEW.mPerPx * px) / real);
 
 let _ropeGeo: THREE.BufferGeometry | null = null;
+/** The ribbon every rope is drawn with: four corners, told apart by which end and which side they are on. */
+function ropeGeo() {
+  if (!_ropeGeo) {
+    _ropeGeo = new THREE.BufferGeometry();
+    _ropeGeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(12), 3));
+    _ropeGeo.setAttribute('aEnd', new THREE.Float32BufferAttribute([0, 0, 1, 1], 1));
+    _ropeGeo.setAttribute('aSide', new THREE.Float32BufferAttribute([-1, 1, -1, 1], 1));
+    _ropeGeo.setIndex([0, 2, 1, 1, 2, 3]);
+  }
+  return _ropeGeo;
+}
 const ROPE_VS = `
-uniform vec3 uA; uniform vec3 uB; uniform float uHalf; uniform vec2 uRes;
+uniform float uHalf; uniform vec2 uRes;
+#ifdef ROPE_SET
+attribute vec3 iA; attribute vec3 iB;
+#else
+uniform vec3 uA; uniform vec3 uB;
+#endif
 attribute float aEnd; attribute float aSide;
 varying float vD;
 void main() {
+#ifdef ROPE_SET
+  vec3 uA = iA, uB = iB;
+#endif
   vec4 ca = projectionMatrix * viewMatrix * vec4(uA, 1.0), cb = projectionMatrix * viewMatrix * vec4(uB, 1.0);
   vec2 d = (cb.xy / cb.w - ca.xy / ca.w) * uRes;
   float l = length(d);
@@ -276,16 +295,9 @@ export class ScreenRope {
   private real: number;
   constructor(color: number, real: number) {
     this.real = real;
-    if (!_ropeGeo) {
-      _ropeGeo = new THREE.BufferGeometry();
-      _ropeGeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(12), 3));
-      _ropeGeo.setAttribute('aEnd', new THREE.Float32BufferAttribute([0, 0, 1, 1], 1));
-      _ropeGeo.setAttribute('aSide', new THREE.Float32BufferAttribute([-1, 1, -1, 1], 1));
-      _ropeGeo.setIndex([0, 2, 1, 1, 2, 3]);
-    }
     this.u = { uA: { value: new THREE.Vector3() }, uB: { value: new THREE.Vector3() }, uHalf: { value: 0.5 }, uFade: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) }, uColor: { value: new THREE.Color(color) } };
     const m = new THREE.ShaderMaterial({ uniforms: this.u, vertexShader: ROPE_VS, fragmentShader: ROPE_FS, transparent: true, depthWrite: false, side: THREE.DoubleSide });
-    this.mesh = new THREE.Mesh(_ropeGeo, m);
+    this.mesh = new THREE.Mesh(ropeGeo(), m);
     this.mesh.frustumCulled = false; this.mesh.castShadow = false; this.mesh.receiveShadow = false;
     this.mesh.raycast = () => {};
   }
@@ -299,6 +311,67 @@ export class ScreenRope {
     this.u.uFade.value = Math.min(1, px);
     this.u.uRes.value.set(VIEW.w, VIEW.h);
     this.mesh.position.copy(a).add(b).multiplyScalar(0.5); // for transparent sorting only
+  }
+}
+
+/**
+ * Several ropes of one colour and thickness in one draw call: the legs of a sling, the straps of a basket hitch.
+ * Each is drawn as a `ScreenRope` is. A rope has a slot: `set()` shows it between two points, `hide()` takes it away,
+ * and `commit()`, once every slot is told for the frame, sends the shown ones.
+ */
+export class ScreenRopes {
+  readonly mesh: THREE.Mesh;
+  private u: { uHalf: { value: number }; uFade: { value: number }; uRes: { value: THREE.Vector2 }; uColor: { value: THREE.Color } };
+  private real: number;
+  private ends: Float32Array;
+  private on: Uint8Array;
+  private iA: THREE.InstancedBufferAttribute;
+  private iB: THREE.InstancedBufferAttribute;
+  private geo: THREE.InstancedBufferGeometry;
+  constructor(color: number, real: number, slots: number) {
+    this.real = real;
+    const base = ropeGeo();
+    const g = this.geo = new THREE.InstancedBufferGeometry();
+    g.setAttribute('position', base.attributes.position); g.setAttribute('aEnd', base.attributes.aEnd); g.setAttribute('aSide', base.attributes.aSide);
+    g.setIndex(base.index);
+    this.iA = new THREE.InstancedBufferAttribute(new Float32Array(slots * 3), 3); this.iB = new THREE.InstancedBufferAttribute(new Float32Array(slots * 3), 3);
+    this.iA.setUsage(THREE.DynamicDrawUsage); this.iB.setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('iA', this.iA); g.setAttribute('iB', this.iB);
+    g.instanceCount = 0;
+    this.ends = new Float32Array(slots * 6); this.on = new Uint8Array(slots);
+    this.u = { uHalf: { value: 0.5 }, uFade: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) }, uColor: { value: new THREE.Color(color) } };
+    const m = new THREE.ShaderMaterial({ uniforms: this.u, defines: { ROPE_SET: '' }, vertexShader: ROPE_VS, fragmentShader: ROPE_FS, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    this.mesh = new THREE.Mesh(g, m);
+    this.mesh.frustumCulled = false; this.mesh.castShadow = false; this.mesh.receiveShadow = false; this.mesh.visible = false;
+    this.mesh.raycast = () => {};
+  }
+  get slots() { return this.on.length; }
+  /** Whether rope `i` is shown. */
+  shown(i: number) { return this.on[i] === 1; }
+  /** The two ends of rope `i` (world), as last set. */
+  end(i: number, which: 0 | 1, out: THREE.Vector3) { return out.fromArray(this.ends, i * 6 + which * 3); }
+  /** Span rope `i` between two world points and show it. */
+  set(i: number, a: THREE.Vector3, b: THREE.Vector3) { a.toArray(this.ends, i * 6); b.toArray(this.ends, i * 6 + 3); this.on[i] = 1; }
+  hide(i: number) { this.on[i] = 0; }
+  hideAll() { this.on.fill(0); }
+  /** Send the shown ropes (call every frame they are in view: the pixel width follows the zoom). */
+  commit() {
+    const A = this.iA.array as Float32Array, B = this.iB.array as Float32Array, E = this.ends;
+    let n = 0, mx = 0, my = 0, mz = 0;
+    for (let i = 0; i < this.on.length; i++) {
+      if (!this.on[i]) continue;
+      const e = i * 6, o = n++ * 3;
+      A[o] = E[e]; A[o + 1] = E[e + 1]; A[o + 2] = E[e + 2]; B[o] = E[e + 3]; B[o + 1] = E[e + 4]; B[o + 2] = E[e + 5];
+      mx += E[e] + E[e + 3]; my += E[e + 1] + E[e + 4]; mz += E[e + 2] + E[e + 5];
+    }
+    this.geo.instanceCount = n; this.mesh.visible = n > 0;
+    if (!n) return;
+    markRange(this.iA, 0, n * 3); markRange(this.iB, 0, n * 3);
+    const px = this.real / VIEW.mPerPx; // as ScreenRope.set()
+    this.u.uHalf.value = Math.max(0.5, px / 2);
+    this.u.uFade.value = Math.min(1, px);
+    this.u.uRes.value.set(VIEW.w, VIEW.h);
+    this.mesh.position.set(mx / (2 * n), my / (2 * n), mz / (2 * n)); // for transparent sorting only
   }
 }
 
@@ -655,4 +728,19 @@ export function flattenBaked(root: THREE.Object3D) {
     root.add(mesh);
   }
   return root;
+}
+
+/**
+ * Mark elements [start, start + count) of a buffer attribute as changed: only that part is sent to the GPU. A part
+ * marked earlier and not sent yet (the mesh was hidden or out of view) is widened to hold both, so the list of parts
+ * waiting never grows.
+ */
+export function markRange(a: THREE.BufferAttribute, start: number, count: number) {
+  if (count <= 0) return;
+  const r = a.updateRanges[0];
+  if (r) {
+    const end = Math.max(r.start + r.count, start + count);
+    r.start = Math.min(r.start, start); r.count = end - r.start;
+  } else a.addUpdateRange(start, count);
+  a.needsUpdate = true;
 }

@@ -9,7 +9,7 @@ import type { TowerCrane } from '../../sim/agents/cranes.ts';
 import type { World } from '../../sim/world.ts';
 import { CAGE, CLIMB, CLIMB_BIT, TC, COLLAR, PART, PAD_DUNNAGE, padSlot, tieGeom, isUpright, rot, type PartKind } from '../../sim/craneGeometry.ts';
 import { TIE, ASM } from '../../sim/craneGeometry.ts';
-import { mat, merge, ScreenRope } from '../kit.ts';
+import { mat, merge, ScreenRope, ScreenRopes } from '../kit.ts';
 import { lj, lja } from './vehicles.ts';
 import { CRANE_PART_MATS, partObject, partPieces } from './craneParts.ts';
 import type { VehicleDetail } from './vehicleAsset.ts';
@@ -220,8 +220,8 @@ export function craneRig(w: World | undefined, mark: (o: THREE.Object3D) => void
   cage.add(rod, shoe);
   // introduction trolley: both bogies merged into one mesh, plus four chain falls (shown only while carrying a section)
   const bogies = meshOf(_bogiesGeo, M.steel); bogies.name = 'intro_trolley'; cage.add(bogies);
-  const chains = Array.from({ length: 4 }, () => new ScreenRope(0x3a3a3a, 0.025));
-  for (const c of chains) group.add(c.mesh);
+  const chains = new ScreenRopes(0x3a3a3a, 0.025, 4); // one draw call
+  chains.mesh.name = 'intro_chains'; group.add(chains.mesh);
   const hung = partObject('mast'); hung.name = 'hung_section'; cage.add(hung);
   // foundation ladder (hidden at far LOD2 and until the foundation is cured)
   const footLadder = meshOf(_footLadderGeo, M.steel); footLadder.name = 'foundation_ladder'; frame.add(footLadder);
@@ -381,14 +381,14 @@ export function craneRig(w: World | undefined, mark: (o: THREE.Object3D) => void
       const top = -insD + TC.section - 0.02;
       let i = 0;
       for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-        const c = chains[i++];
-        c.mesh.visible = showChains;
-        if (!showChains) continue;
+        const c = i++;
+        if (!showChains) { chains.hide(c); continue; }
         const r = rot(e.jackDir, sx * CAGE.railX, zt + sz * 0.7);
         va.set(e.x + r.x, S - CAGE.railBot - 0.12, e.z + r.z);
         vb.set(e.x + r.x, S + top, e.z + r.z);
-        c.set(va, vb);
+        chains.set(c, va, vb);
       }
+      chains.commit();
       const tk = e.ties.map((t) => `${t.lv}:${t.st}`).join(',') + `@${e.x},${e.z}`;
       if (tk !== tieSig.key) { tieSig.key = tk; buildTies(e); }
       const ck = e.climbs.map((c) => `${c.lv}:${c.st}`).join(',') + `@${e.ctype}:${e.x},${e.z}`;

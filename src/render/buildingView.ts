@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import type { World } from '../sim/world.ts';
 import { F, type Building, type Elem } from '../sim/building.ts';
 import { bRect } from '../sim/layout.ts';
-import { mat, PAL, TEX, merge, M, box } from './kit.ts';
+import { mat, PAL, TEX, merge, M, box, markRange } from './kit.ts';
 import { hash2 } from '../core/rng.ts';
 import { rebarLayout, forEachRebarBox, HOOP_REL, STIRRUP, type RebarKind } from '../sim/rebar.ts';
 import { formworkLayout, forEachFormBox, FORM_CLAMP_REL, type FormKind, type FormLod } from '../sim/formwork.ts';
@@ -259,9 +259,51 @@ function buildGeos() {
     fac: { residential: facadeGeos('residential'), office: facadeGeos('office'), podium: facadeGeos('podium') } as Record<string, ReturnType<typeof facadeGeos>>,
   };
 }
+/** Game minutes from the pour to the colour of cured concrete. */
+const CURE_MIN = 300;
+/** Pour time given to concrete that is cured (or was never poured wet): far enough back to read as cured. */
+const CURED_T = -1e6;
+/** The game minute the curing colours are drawn for: one uniform for every building's concrete, set each frame. */
+const CURE_GM = { value: 0 };
+/** What the concrete shader is given per instance in place of a colour: (game minute of the pour, lightness offset). */
+export function cureT(e: Elem): number { return (e.st & F.CURED) || e.pourT < 0 ? CURED_T : e.pourT; }
+export const cureJitter = (e: Elem) => (hash2(e.id, 1) - 0.5) * 0.03;
+/** The colour the shader below gives concrete poured at game minute `t` (CURED_T: cured), seen at game minute `gm`. */
+export function cureColor(t: number, jitter: number, gm: number, out = new THREE.Color()): THREE.Color {
+  const cured = Math.min(1, Math.max(0, (gm - t) / CURE_MIN));
+  return out.setHex(PAL.concreteWet).lerp(_dry ?? (_dry = new THREE.Color(PAL.concrete)), 0.15 + cured * 0.85).offsetHSL(0, 0, jitter);
+}
+let _dry: THREE.Color | null = null;
+/**
+ * Concrete lightens as it cures. The colour is worked out in the vertex shader from the pour time of each instance
+ * and the game clock, so nothing is rewritten as time passes (docs/RENDER.md E7). The instance colour attribute holds
+ * (pour time, lightness offset, 0) instead of a colour; the lightness offset is Color.offsetHSL's, in closed form.
+ */
+export function cureShader(sh: { uniforms: Record<string, { value: unknown }>; vertexShader: string }) {
+  const wet = new THREE.Color(PAL.concreteWet), dry = new THREE.Color(PAL.concrete);
+  const v3 = (c: THREE.Color) => `vec3( ${c.r.toFixed(6)}, ${c.g.toFixed(6)}, ${c.b.toFixed(6)} )`;
+  sh.uniforms.uGm = CURE_GM;
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nuniform float uGm;')
+    .replace('#include <color_vertex>', `#include <color_vertex>
+#ifdef USE_INSTANCING_COLOR
+	{
+		float cured = clamp( ( uGm - instanceColor.x ) / ${CURE_MIN.toFixed(1)}, 0.0, 1.0 );
+		vec3 cc = mix( ${v3(wet)}, ${v3(dry)}, 0.15 + cured * 0.85 );
+		float l0 = 0.5 * ( max( cc.r, max( cc.g, cc.b ) ) + min( cc.r, min( cc.g, cc.b ) ) );
+		float l1 = clamp( l0 + instanceColor.y, 0.0, 1.0 );
+		float chroma = ( 1.0 - abs( 2.0 * l1 - 1.0 ) ) / max( 0.00001, 1.0 - abs( 2.0 * l0 - 1.0 ) );
+		vColor.rgb = vec3( l1 ) + ( cc - vec3( l0 ) ) * chroma;
+	}
+#endif`);
+}
 let _BM: ReturnType<typeof buildMats> | null = null;
 function buildMats() {
   const conc = mat({ color: 0xffffff, rough: 0.88, map: TEX.concrete() });
+  conc.onBeforeCompile = cureShader;
+  conc.customProgramCacheKey = () => 'conc-cure';
+  // for tools that read instance colours (tools/test/coplanar-audit.mjs): what this material's stand for
+  conc.userData.cure = { gm: CURE_GM, minutes: CURE_MIN, wet: new THREE.Color(PAL.concreteWet).toArray(), dry: new THREE.Color(PAL.concrete).toArray() };
   return {
     conc, rebar: mat({ color: PAL.rebar, rough: 0.6, metal: 0.45 }),
     form: mat({ color: PAL.formwork, rough: 0.68, map: TEX.formwork() }),
@@ -288,12 +330,68 @@ function buildMats() {
 }
 
 type IM = THREE.InstancedMesh;
-/** Instanced meshes that grow on demand (so no building component is ever silently dropped: docs/RENDER.md C2). */
-const GROW = new Set([
-  'conc', 'bar', 'spacer', 'hoop', 'stirrup', 'form', 'deck', 'waler', 'clamp', 'prop', 'tie',
-  'scafFrame', 'scafJack', 'scafBrace', 'scafPlank', 'scafToe', 'scafRail', 'scafTie',
-  'facPatch', 'openRail', 'part', 'light', 'duct', 'intGlass', 'parapet', 'elevDyn',
-]);
+/**
+ * One instanced mesh and where the pass over the elements stands in it (see BuildingView.sync). The instances lie in
+ * element order: `rd` walks the layout of the last pass, `n` the one being written.
+ */
+interface Batch {
+  idx: number; name: string; im: IM;
+  /** Instances of the last pass's layout, of them read so far, and written so far in the new layout. */
+  old: number; rd: number; n: number;
+  /** Old instances from `snapAt` on, set aside when a longer element was about to be written over them (-1: none). */
+  snapAt: number; snapM: Float32Array | null; snapC: Float32Array | null;
+  /** Slots written in this pass: [lo, hi). */
+  lo: number; hi: number;
+  /** Instances the element being drawn has put in so far. */
+  ecnt: number;
+}
+/**
+ * What an element's drawing reads besides its own state: each is asked through BuildingView.q(), which notes the
+ * answer, and the element is drawn again when an answer changes. Reading another element's state (or the ground, or an
+ * elevator) any other way leaves the drawing stale until that element itself changes.
+ */
+const D = {
+  /** Ground height at element a. */
+  ground: 0,
+  /** Flags `b` of element a's state (0 where a is -1). */
+  st: 1,
+  /** Pour time of element a as the concrete shader takes it (cureT). */
+  cure: 2,
+  /** Every slab panel touching the head of column a is cast full. */
+  slabCast: 3,
+  /** A raft bay under element a is cast. */
+  raftCast: 4,
+  /** Index of the raft bay under element a that is cast full, or -1. */
+  raftFull: 5,
+  /** Element a (a column or wall, -1: none) has no concrete in it yet. */
+  open: 6,
+  /** Element a (a core wall, -1: none) has not been started. */
+  idle: 7,
+  /** The interior of storey a is drawn (not sealed, or shown by the cutaway). */
+  intVis: 8,
+  /** Storey a is sealed. */
+  sealed: 9,
+  /** The elevator of shaft a is running. */
+  elevReady: 10,
+  /** The internal-climbing opening in slab level a is still open. */
+  holeOpen: 11,
+  /** The penthouse roof has concrete in it. */
+  pentRoofCast: 12,
+} as const;
+const EMPTY: number[] = [];
+/** Scratch for Batch.snapM / snapC, handed out afresh in every pass. */
+let _arena = new Float32Array(1 << 16), _arenaAt = 0;
+function scratch(len: number): Float32Array {
+  if (_arenaAt + len > _arena.length) { _arena = new Float32Array(Math.max(len, _arena.length * 2)); _arenaAt = 0; }
+  const v = _arena.subarray(_arenaAt, _arenaAt + len);
+  _arenaAt += len;
+  return v;
+}
+/** Elements a pass draws again in turn though nothing says they changed (see BuildingView.heal). */
+const HEAL_STEP = 8;
+
+const _v = new THREE.Vector3();
+
 export class BuildingView {
   group = new THREE.Group();
   b: Building;
@@ -305,6 +403,41 @@ export class BuildingView {
   stair = new THREE.Group();
   stairH = -1;
   activePours: ActivePourView;
+  /**
+   * Elements every pass draws again in turn, changed or not (0: none; the test of the incremental pass turns it off).
+   * A drawing that read something without asking through q() (see D) is put right within some hundred passes, at
+   * no more than a few elements' cost a pass.
+   */
+  heal = HEAL_STEP;
+  private healAt = 0;
+  /** What every element's drawing depends on: a change draws them all again. */
+  private key = '';
+  private bat: Record<string, Batch> = {};
+  private bats: Batch[] = [];
+  /** Sphere holding everything the building ever draws: the meshes' bounds, never recomputed. */
+  private bounds = new THREE.Sphere();
+  // ---- per element, as drawn by the last pass: its own state, the answers it was given (kind, a, b, answer) and its
+  // instances (batch index, count)
+  private elemsOf: Elem[] | null = null;
+  private sSt = new Int32Array(0);
+  private sWk = new Float64Array(0); private sFill = new Float64Array(0); private sBFill = new Float64Array(0); private sPourT = new Float64Array(0);
+  private deps: number[][] = [];
+  private runs: number[][] = [];
+  // ---- what never changes: where the elements a drawing asks about are
+  private colAt = new Map<string, number>();
+  private coreWallAt = new Map<string, number>();
+  private pentSlabAt = new Map<string, number>();
+  private slabsAt = new Map<number, number[]>();
+  private plugIdx = new Map<number, number>();
+  private rafts: number[] = [];
+  private pentSlabs: number[] = [];
+  private hoistIdx = -1; private portalTopIdx = -1;
+  private touching = new Map<number, number[]>();
+  private under = new Map<number, number[]>();
+  // ---- answers worked out once per pass
+  private w!: World;
+  private sealedMemo = new Map<number, boolean>();
+  private elevMemo: ReturnType<World['elevatorsFor']> | null = null;
 
   constructor(b: Building) {
     this.b = b;
@@ -318,9 +451,24 @@ export class BuildingView {
       const im = new THREE.InstancedMesh(geo, m, Math.max(1, n));
       im.count = 0; im.castShadow = cast; im.receiveShadow = true; im.name = 'bld:' + b.id + ':' + name;
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      if (color) im.setColorAt(0, new THREE.Color(1, 1, 1));
+      if (color) { im.setColorAt(0, new THREE.Color(1, 1, 1)); im.instanceColor!.setUsage(THREE.DynamicDrawUsage); }
+      im.boundingSphere = this.bounds;
       this.m[name] = im; this.group.add(im);
+      // the elevator cars are redrawn every frame by updateElevators, not by the pass over the elements
+      if (name !== 'elevDyn') {
+        const B: Batch = { idx: this.bats.length, name, im, old: 0, rd: 0, n: 0, snapAt: -1, snapM: null, snapC: null, lo: 0, hi: 0, ecnt: 0 };
+        this.bat[name] = B; this.bats.push(B);
+      }
     };
+    // everything drawn lies over the elements or by the access (stair tower, hoist), within the scaffold's reach, and
+    // between the pile heads and the roof plant
+    const box3 = new THREE.Box3();
+    for (const e of E) box3.expandByPoint(_v.set(e.x - e.w / 2, 0, e.z - e.d / 2)).expandByPoint(_v.set(e.x + e.w / 2, 0, e.z + e.d / 2));
+    box3.expandByPoint(_v.set(b.def.access.x, 0, b.def.access.z));
+    box3.expandByScalar(6);
+    box3.min.y = Math.min(b.levelY(b.base), b.def.groundY) - 12; box3.max.y = b.levelY(b.top + 1) + 8;
+    box3.getBoundingSphere(this.bounds);
+
     mk('conc', G.unit, BM.conc, nC * 2 + nB + nS + cnt('plug') * 5 + 40, true, true); // columns may also show a starter kicker
     // rebar bars are 3-7 cm thick, below one shadow-map texel: their shadows break up into dots that twinkle as the
     // sun moves, so they cast none (AO still darkens around them)
@@ -373,6 +521,7 @@ export class BuildingView {
     // Update live 3D paintbrush pour meshes independently of full static building rebuilds
     this.activePours.update(cutLevel);
     (_BM!.light as THREE.MeshStandardMaterial).emissiveIntensity = night * 1.6;
+    CURE_GM.value = w.gm;
     const nextLod = chooseFormLod(pxPerMetre, this.formLod, quality);
     const lodChanged = nextLod !== this.formLod;
     if (lodChanged) {
@@ -382,17 +531,22 @@ export class BuildingView {
       this.m.clamp.geometry = G.clamp[nextLod];
       this.m.scafBrace.geometry = G.scafBrace[nextLod];
     }
-    // the same frames in another geometry: nothing to rebuild, only the bounds to refresh
+    // the same frames in another geometry: nothing to rebuild
     const frameLod: FormLod = nextLod === 2 || chooseScafFrameSlim(pxPerMetre, this.frameLod === 2, quality) ? 2 : nextLod;
     if (frameLod !== this.frameLod) {
       this.frameLod = frameLod;
       this.m.scafFrame.geometry = _G!.scafFrame[frameLod];
-      this.m.scafFrame.boundingSphere = null;
     }
-    const wetRefresh = w.t - this.lastT > 4;
-    if (b.version !== this.ver || cutLevel !== this.cut || wetRefresh || lodChanged) {
-      this.ver = b.version; this.cut = cutLevel; this.lastT = w.t;
-      this.rebuild(w, cutLevel);
+    // The cutaway level, the level of detail and the crane's ties change what many elements draw: all are drawn
+    // again. Otherwise a pass looks at every element and draws only those that changed. b.version tells of the
+    // elements; the ground under the spoil heaps and the elevators change without it, so a pass is made every 4
+    // simulated seconds too.
+    const site = w.site.crane;
+    const key = `${cutLevel}:${this.formLod}:${site.host}:${site.type}:${site.x}:${site.z}:${b.crane.ties?.length ?? 0}`;
+    const all = key !== this.key;
+    if (all || b.version !== this.ver || Math.abs(w.t - this.lastT) > 4) {
+      this.ver = b.version; this.cut = cutLevel; this.lastT = w.t; this.key = key;
+      this.sync(w, cutLevel, all);
     }
     this.updateElevators(w, cutLevel);
   }
@@ -464,43 +618,187 @@ export class BuildingView {
     im.visible = idx > 0;
     im.instanceMatrix.needsUpdate = true;
     if (im.instanceColor) im.instanceColor.needsUpdate = true;
-    im.computeBoundingSphere();
   }
 
-  /** Double an instanced mesh's capacity (keeping matrices & colors drawn so far). */
-  private grow(name: string): IM {
-    const old = this.m[name];
-    const cap = old.instanceMatrix.count * 2;
+  /** Give an instanced mesh room for `need` instances (keeping the matrices & colours in it). */
+  private grow(B: Batch, need: number): IM {
+    const old = B.im;
+    let cap = old.instanceMatrix.count * 2;
+    while (cap < need) cap *= 2;
     const im = new THREE.InstancedMesh(old.geometry, old.material, cap);
     im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     (im.instanceMatrix.array as Float32Array).set(old.instanceMatrix.array as Float32Array);
     if (old.instanceColor) {
       im.setColorAt(0, new THREE.Color(1, 1, 1));
+      im.instanceColor!.setUsage(THREE.DynamicDrawUsage);
       (im.instanceColor!.array as Float32Array).set(old.instanceColor.array as Float32Array);
     }
     im.count = old.count; im.castShadow = old.castShadow; im.receiveShadow = old.receiveShadow; im.name = old.name;
+    im.boundingSphere = this.bounds;
     this.group.remove(old); old.dispose(); this.group.add(im);
-    this.m[name] = im;
+    this.m[B.name] = im; B.im = im;
     return im;
   }
 
-  private rebuild(w: World, cut: number) {
+  /** Where the elements a drawing asks about are (their kind, level and place never change). */
+  private index(E: Elem[]) {
+    const b = this.b, n = E.length;
+    this.elemsOf = E;
+    this.sSt = new Int32Array(n);
+    this.sWk = new Float64Array(n); this.sFill = new Float64Array(n); this.sBFill = new Float64Array(n); this.sPourT = new Float64Array(n);
+    this.deps = new Array<number[]>(n).fill(EMPTY); this.runs = new Array<number[]>(n).fill(EMPTY);
+    for (const m of [this.colAt, this.coreWallAt, this.pentSlabAt, this.slabsAt, this.plugIdx, this.touching, this.under]) m.clear();
+    this.rafts = []; this.pentSlabs = []; this.hoistIdx = -1; this.portalTopIdx = -1;
+    const first = <K>(m: Map<K, number>, k: K, i: number) => { if (!m.has(k)) m.set(k, i); };
+    for (let i = 0; i < n; i++) {
+      const e = E[i];
+      if (e.t === 'col') this.colAt.set(`${e.lv}:${e.ix}:${e.iz}`, i);
+      else if (e.t === 'coreWall') first(this.coreWallAt, `${e.lv}:${e.ix}:${e.iz}`, i);
+      else if (e.t === 'raft') this.rafts.push(i);
+      else if (e.t === 'plug') { if (b.plugBay && e.lv >= 1) first(this.plugIdx, e.lv, i); }
+      else if (e.t === 'extStair') { if (e.ax === 9 && this.hoistIdx < 0) this.hoistIdx = i; }
+      else if (e.t === 'facade') {
+        if (this.portalTopIdx < 0 && e.lv === b.top && e.ax === 3 && Math.abs(e.z - b.def.access.z) < e.w * 0.55) this.portalTopIdx = i;
+      } else if (e.t === 'slab') {
+        const l = this.slabsAt.get(e.lv); if (l) l.push(i); else this.slabsAt.set(e.lv, [i]);
+        if (e.lv === b.top + 1) { this.pentSlabs.push(i); first(this.pentSlabAt, `${e.ix}:${e.iz}`, i); }
+      }
+    }
+  }
+  /** The slab panels of column i's level that touch its head. */
+  private slabsTouching(i: number): number[] {
+    let l = this.touching.get(i);
+    if (!l) {
+      const E = this.elemsOf!, e = E[i];
+      l = (this.slabsAt.get(e.lv) ?? EMPTY).filter((k) => Math.abs(E[k].x - e.x) <= E[k].w / 2 + 0.01 && Math.abs(E[k].z - e.z) <= E[k].d / 2 + 0.01);
+      this.touching.set(i, l);
+    }
+    return l;
+  }
+  /** The raft bays element i stands over. */
+  private raftsUnder(i: number): number[] {
+    let l = this.under.get(i);
+    if (!l) {
+      const E = this.elemsOf!, e = E[i];
+      l = this.rafts.filter((k) => Math.abs(E[k].x - e.x) <= E[k].w / 2 + 0.01 && Math.abs(E[k].z - e.z) <= E[k].d / 2 + 0.01);
+      this.under.set(i, l);
+    }
+    return l;
+  }
+  /** Sealed-floor interior culling (docs/INTERIOR.md §8): the interior of an enclosed storey is drawn only where the
+   *  cutaway exposes it (or shows it through an open mall atrium void). */
+  private interiorVisible(s: number): boolean {
+    const b = this.b, cut = this.cut;
+    if (s > b.top) return true;
+    if (!this.sealed(s)) return true;
+    if (cut >= 99) return false;
+    if (s === cut + 1) return true;
+    const atrium = b.core.atrium;
+    return !!atrium && cut >= atrium.fromLv && s === atrium.fromLv;
+  }
+  private sealed(s: number): boolean {
+    let v = this.sealedMemo.get(s);
+    if (v === undefined) this.sealedMemo.set(s, (v = this.b.isFloorSealed(s)));
+    return v;
+  }
+  /** The answer to question `k` about `a` (and `b2`): see D. Everything a drawing reads beyond its element goes here. */
+  private q(k: number, a: number, b2: number): number {
+    const E = this.elemsOf!;
+    switch (k) {
+      case D.ground: return this.w.groundY(E[a].x, E[a].z);
+      case D.st: return a < 0 ? 0 : E[a].st & b2;
+      case D.cure: return cureT(E[a]);
+      case D.slabCast: {
+        const ss = this.slabsTouching(a);
+        if (!ss.length) return 0;
+        for (const i of ss) if (!(E[i].st & F.CONC) || E[i].fill < 1) return 0;
+        return 1;
+      }
+      case D.raftCast: { for (const i of this.raftsUnder(a)) if (E[i].st & F.CONC) return 1; return 0; }
+      case D.raftFull: { for (const i of this.raftsUnder(a)) if ((E[i].st & F.CONC) && E[i].fill >= 1) return i; return -1; }
+      case D.open: return a >= 0 && !(E[a].st & F.CONC) && E[a].fill <= 0 ? 1 : 0;
+      case D.idle: return a >= 0 && !(E[a].st & F.REBAR) && E[a].wk <= 0.01 ? 1 : 0;
+      case D.intVis: return this.interiorVisible(a) ? 1 : 0;
+      case D.sealed: return this.sealed(a) ? 1 : 0;
+      case D.elevReady: {
+        const evs = this.elevMemo ?? (this.elevMemo = this.w.elevatorsFor(this.b.id));
+        for (const ev of evs) if (ev.shaftIdx === a) return ev.ready ? 1 : 0;
+        return 0;
+      }
+      case D.holeOpen: { const p = this.plugIdx.get(a); return p !== undefined && !(E[p].st & F.CONC) ? 1 : 0; }
+      case D.pentRoofCast: { for (const i of this.pentSlabs) if (E[i].st & F.CONC) return 1; return 0; }
+    }
+    return 0;
+  }
+  /** Set aside the old instances of B not read yet: the element being drawn is about to write over them. */
+  private snapshot(B: Batch) {
+    const len = B.old - B.rd, im = B.im;
+    B.snapM = scratch(len * 16);
+    B.snapM.set((im.instanceMatrix.array as Float32Array).subarray(B.rd * 16, B.old * 16));
+    if (im.instanceColor) {
+      B.snapC = scratch(len * 3);
+      B.snapC.set((im.instanceColor.array as Float32Array).subarray(B.rd * 3, B.old * 3));
+    }
+    B.snapAt = B.rd;
+  }
+  /** Carry the next `c` old instances of B (an element that has not changed) to where the new layout has them. */
+  private carry(B: Batch, c: number) {
+    if (B.snapAt >= 0 || B.rd !== B.n) {
+      let im = B.im;
+      if (B.n + c > im.instanceMatrix.count) im = this.grow(B, B.n + c);
+      const M = im.instanceMatrix.array as Float32Array, C = im.instanceColor ? im.instanceColor.array as Float32Array : null;
+      if (B.snapAt >= 0) {
+        const o = B.rd - B.snapAt;
+        M.set(B.snapM!.subarray(o * 16, (o + c) * 16), B.n * 16);
+        if (C) C.set(B.snapC!.subarray(o * 3, (o + c) * 3), B.n * 3);
+      } else {
+        M.copyWithin(B.n * 16, B.rd * 16, (B.rd + c) * 16);
+        if (C) C.copyWithin(B.n * 3, B.rd * 3, (B.rd + c) * 3);
+      }
+      if (B.n < B.lo) B.lo = B.n;
+      if (B.n + c > B.hi) B.hi = B.n + c;
+    }
+    B.rd += c; B.n += c;
+  }
+
+  /**
+   * Bring the instances up to the elements' state. Each mesh holds its instances in element order, the same layout
+   * whatever the history (a pass that draws every element gives the same buffers, which is how it is tested). An
+   * element is drawn again when its own state or an answer it was given (D) has changed; the instances of the others
+   * stay as they are, moved along where an earlier element now takes more or fewer slots. Only the slots written are
+   * sent to the GPU (docs/RENDER.md E7).
+   */
+  private sync(w: World, cut: number, all: boolean) {
     const b = this.b, E = b.elems;
-    const n: Record<string, number> = {};
-    for (const k in this.m) n[k] = 0;
+    this.w = w;
+    if (E !== this.elemsOf || E.length !== this.sSt.length) { this.index(E); all = true; }
+    this.sealedMemo.clear(); this.elevMemo = null;
+    _arenaAt = 0;
+    const bats = this.bats;
+    for (const B of bats) { B.old = all ? 0 : B.im.count; B.rd = 0; B.n = 0; B.snapAt = -1; B.snapM = B.snapC = null; B.lo = 1e9; B.hi = 0; B.ecnt = 0; }
+    const touched: Batch[] = [];
+    const asked: number[] = [];
+    /** Ask about something other than the element being drawn, and note the answer. */
+    const dep = (k: number, a: number, b2 = 0): number => { const v = this.q(k, a, b2); asked.push(k, a, b2, v); return v; };
     const M4 = new THREE.Matrix4(), q = new THREE.Quaternion(), eul = new THREE.Euler(0, 0, 0, 'YXZ'), v = new THREE.Vector3(), s = new THREE.Vector3(), col = new THREE.Color();
     const yAxis = new THREE.Vector3(0, 1, 0);
     const put = (name: string, x: number, y: number, z: number, sx: number, sy: number, sz: number, ry = 0, c?: THREE.Color, rx = 0) => {
-      let im = this.m[name]; const i = n[name]++;
-      if (i >= im.instanceMatrix.count) {
-        if (!GROW.has(name)) { n[name]--; return; }
-        im = this.grow(name);
-      }
+      const B = this.bat[name], i = B.n;
+      let im = B.im;
+      if (B.snapAt < 0 && i >= B.rd && B.rd < B.old) this.snapshot(B);
+      if (i >= im.instanceMatrix.count) im = this.grow(B, i + 1);
       if (rx !== 0) q.setFromEuler(eul.set(rx, ry, 0, 'YXZ'));
       else q.setFromAxisAngle(yAxis, ry);
       v.set(x, y, z); s.set(sx, sy, sz);
-      M4.compose(v, q, s); im.setMatrixAt(i, M4);
-      if (c && im.instanceColor) im.setColorAt(i, c);
+      M4.compose(v, q, s).toArray(im.instanceMatrix.array, i * 16);
+      if (im.instanceColor) {
+        const C = im.instanceColor.array;
+        if (c) { C[i * 3] = c.r; C[i * 3 + 1] = c.g; C[i * 3 + 2] = c.b; } else C[i * 3] = C[i * 3 + 1] = C[i * 3 + 2] = 1;
+      }
+      B.n = i + 1;
+      if (B.ecnt++ === 0) touched.push(B);
+      if (i < B.lo) B.lo = i;
+      if (i >= B.hi) B.hi = i + 1;
     };
     // the rebar & formwork pieces of an element put in so far (all of them at wk = 1)
     const drawRebar = (e: Elem, kind: RebarKind, wk: number) => {
@@ -509,33 +807,20 @@ export class BuildingView {
     const drawForm = (e: Elem, kind: FormKind, wk: number, strip: boolean) => {
       forEachFormBox(formworkLayout(b, e, kind), e, wk, strip, (k, x, y, z, sx, sy, sz, ry, rx) => put(k, x, y, z, sx, sy, sz, ry, undefined, rx), this.formLod);
     };
-    const concCol = (e: Elem) => {
-      const age = e.pourT < 0 ? 9999 : w.gm - e.pourT;
-      const cured = e.st & F.CURED ? 1 : Math.min(1, age / 300);
-      return col.setHex(PAL.concreteWet).lerp(new THREE.Color(PAL.concrete), 0.15 + cured * 0.85).offsetHSL(0, 0, (hash2(e.id, 1) - 0.5) * 0.03);
-    };
+    // what the concrete meshes take in place of a colour (see cureShader): the pour time and the lightness offset
+    const concCol = (e: Elem) => col.setRGB(cureT(e), cureJitter(e), 0);
+    /** The same for another element than the one being drawn (index i). */
+    const concColOf = (i: number) => col.setRGB(dep(D.cure, i), cureJitter(E[i]), 0);
     const L = (k: number) => b.levelY(k);
     const visibleLv = (lv: number) => lv <= cut;
     const isCut = cut < 99;
     const exposedStorey = isCut ? cut + 1 : -999;
-    const atrium = b.core.atrium;
-    // Sealed-floor interior culling (docs/INTERIOR.md §8): skip interior objects on enclosed storeys
-    // unless that storey is exposed by floor cutaway (or visible through an open mall atrium void).
-    const storeyInteriorVisible = (s: number) => {
-      if (s > b.top) return true;
-      if (!b.isFloorSealed(s)) return true;
-      if (!isCut) return false;
-      if (s === exposedStorey) return true;
-      if (atrium && cut >= atrium.fromLv && s === atrium.fromLv) return true;
-      return false;
-    };
+    const storeyInteriorVisible = (s: number) => dep(D.intVis, s) === 1;
     const isExposedCut = (s: number) => isCut && s === exposedStorey;
     const pentClr = b.colSize / 2 + 0.03;
     const eastHoist = b.def.access.kind === 'hoist' && b.def.access.side === 'e';
     const wallSpans = (e: Elem, z: number): [number, number][] => eastHoist && e.ax === 3 && !(e.st & F.PATCH)
       ? hoistWallSpans(b.def.access.z, z, e.w) : [[z, e.w]];
-    const liveElevs = w.elevatorsFor(b.id);
-    const rafts = E.filter((e) => e.t === 'raft');
     // tower-crane ties on this building: plates on the edge beams, holes in the facade and gaps in the scaffold braces
     const site = w.site.crane;
     const ties: TieGeom[] = site.host === b.id && site.type === 'tied' ? (b.crane.ties ?? []).map((t) => tieGeom(b, t.lv, site.x, site.z)) : [];
@@ -566,27 +851,18 @@ export class BuildingView {
       }
       return out;
     };
-    // starter bars: columns completed whose storey above has not started
-    const colAt = new Map<string, Elem>();
-    for (const e of E) if (e.t === 'col') colAt.set(`${e.lv}:${e.ix}:${e.iz}`, e);
-    // the floor slab around a column head is cast (every slab panel touching the grid node fully poured)
-    const slabsAt = new Map<number, Elem[]>();
-    for (const e of E) if (e.t === 'slab') { let l = slabsAt.get(e.lv); if (!l) slabsAt.set(e.lv, (l = [])); l.push(e); }
-    const slabCast = (lv: number, x: number, z: number) => {
-      const ss = (slabsAt.get(lv) ?? []).filter((s2) => Math.abs(s2.x - x) <= s2.w / 2 + 0.01 && Math.abs(s2.z - z) <= s2.d / 2 + 0.01);
-      return ss.length > 0 && ss.every((s2) => (s2.st & F.CONC) && s2.fill >= 1);
-    };
-    for (const e of E) {
+    /** Draw element e (index ei): everything it reads besides its own state goes through dep(). */
+    const draw = (e: Elem, ei: number) => {
       const checkLv = e.t === 'elev' && e.ax === 0
         ? b.base
         : (e.t === 'slab' || e.t === 'beam' || e.t === 'raft' || e.t === 'gbeam' || e.t === 'pile' || e.t === 'plug' ? e.lv : e.lv - 1);
-      if (e.lv !== -99 && !visibleLv(checkLv)) continue;
+      if (e.lv !== -99 && !visibleLv(checkLv)) return;
       switch (e.t) {
         case 'pile': {
           const top = L(e.lv);
           if (!(e.st & F.CONC)) {
             if (e.wk <= 0) break;
-            const gy = w.groundY(e.x, e.z);
+            const gy = dep(D.ground, ei);
             // drill spoil mound growing beside the hole
             if (e.wk >= 0.12 && e.wk < 0.95) {
               const s = Math.min(1, (e.wk - 0.12) / 0.40);
@@ -596,14 +872,13 @@ export class BuildingView {
           }
           // cast pile: visible protruding slightly above grade right after casting, exposed deeper by excavation,
           // then chipped down during pileChip to reveal anchor dowels until enclosed by the raft pour
-          const raftCast = rafts.some((r2) => Math.abs(r2.x - e.x) <= r2.w / 2 + 0.01 && Math.abs(r2.z - e.z) <= r2.d / 2 + 0.01 && (r2.st & F.CONC));
-          if (!raftCast) {
+          if (!dep(D.raftCast, ei)) {
             const cutY = top - 0.52;
             const fullCapH = (top + PILE_RIG.castTop) - cutY;
             const capH = (e.st & F.DONE) ? 0.04 : Math.max(0.04, fullCapH * (1 - e.wk));
             put('pileHead', e.x, cutY - 0.45, e.z, 0.8, 0.45 + capH, 0.8, 0, concCol(e));
             if (!(e.st & F.DONE) && e.wk > 0.05) {
-              const gy = w.groundY(e.x, e.z);
+              const gy = dep(D.ground, ei);
               put('pileSpoil', e.x + 0.75, gy - 0.02, e.z + 0.65, 0.45 + e.wk * 0.55, 0.12 + e.wk * 0.28, 0.45 + e.wk * 0.55);
             }
             if ((e.st & F.DONE) || e.wk > 0.35) {
@@ -657,7 +932,7 @@ export class BuildingView {
           else if (formStage) drawForm(e, fKind, e.wk, false);
           // Concrete rises strictly inside the formwork (stopping 3 cm below h, 2 cm below the panel rim).
           // For columns, the 0.5 m beam-column joint above h is only cast once the floor slab/beams above are poured.
-          const castH = e.t === 'col' && slabCast(e.lv, e.x, e.z) ? h + 0.5 : (formOn ? h - 0.03 : h);
+          const castH = e.t === 'col' && dep(D.slabCast, ei) ? h + 0.5 : (formOn ? h - 0.03 : h);
           if (e.st & F.CONC) {
             put('conc', e.x, y0 + castH / 2, e.z, w2, castH, d2, 0, concCol(e));
           } else if (e.fill > 0) {
@@ -666,23 +941,23 @@ export class BuildingView {
           }
           // first-storey column starter bars rising out of the cast raft (placed during raftRebar)
           if (e.t === 'col' && e.lv === b.base + 1 && !(e.st & F.CONC)) {
-            const rf = rafts.find((r2) => Math.abs(r2.x - e.x) <= r2.w / 2 + 0.01 && Math.abs(r2.z - e.z) <= r2.d / 2 + 0.01 && (r2.st & F.CONC) && r2.fill >= 1);
-            if (rf) {
+            const rf = dep(D.raftFull, ei);
+            if (rf >= 0) {
               const slab = L(b.base);
-              put('conc', e.x, slab + 0.075, e.z, w2, 0.09, d2, 0, concCol(rf));
+              put('conc', e.x, slab + 0.075, e.z, w2, 0.09, d2, 0, concColOf(rf));
               put('starter', e.x, slab + 0.1, e.z, w2 * 0.8, 1.1, d2 * 0.8);
             }
           }
           if (e.t === 'col' && e.st & F.CONC && e.lv < b.top) {
-            const above = colAt.get(`${e.lv + 1}:${e.ix}:${e.iz}`);
+            const above = this.colAt.get(`${e.lv + 1}:${e.ix}:${e.iz}`);
             const slab = L(e.lv);
             // the column's bars stand out of its head for the lap with the next storey. Before the floor is cast they rise
             // out of the column (formwork) top through the beam-slab joint; once the slab around the head is poured, a
             // short concrete kicker sits on the slab with the bars standing out of it. Nothing is drawn at floor level
             // before that floor exists. The next column's bars are stood up beside them (lapped), so both stay until
             // that column is cast around them.
-            if (above && !(above.st & F.CONC) && above.fill <= 0 && visibleLv(e.lv)) {
-              if (slabCast(e.lv, e.x, e.z)) {
+            if (above !== undefined && visibleLv(e.lv) && dep(D.open, above)) {
+              if (dep(D.slabCast, ei)) {
                 put('conc', e.x, slab + 0.06, e.z, w2, 0.12, d2, 0, concCol(e));
                 put('starter', e.x, slab + 0.1, e.z, w2 * 0.8, 1.1, d2 * 0.8);
               } else put('starter', e.x, slab - 0.75, e.z, w2 * 0.8, 1.95, d2 * 0.8);
@@ -771,8 +1046,7 @@ export class BuildingView {
               if (showGuard) {
                 for (const hl of holes) {
                   if (hl.kind === 'crane') {
-                    const pl = b.plugAt(e.lv);
-                    if (pl && (pl.st & F.CONC)) continue;
+                    if (dep(D.st, this.plugIdx.get(e.lv) ?? -1, F.CONC)) continue;
                     const R = OPENING.half + OPENING.rail, rh = OPENING.railH, span = 2 * R - 0.06;
                     const hx = (hl.x0 + hl.x1) / 2, hz = (hl.z0 + hl.z1) / 2;
                     for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
@@ -806,8 +1080,7 @@ export class BuildingView {
                     put('intGlass', rx1, top + 0.52, hz, 0.024, 0.94, sd - 0.02);
                   } else if (hl.kind === 'elevator' || hl.kind === 'stair') {
                     // Temporary opening guardrail while shaft walls on storey above have not started rebar yet
-                    const aboveWall = E.find((w2) => w2.t === 'coreWall' && w2.lv === e.lv + 1 && w2.ix === e.ix && w2.iz === e.iz);
-                    if (aboveWall && !(aboveWall.st & F.REBAR) && aboveWall.wk <= 0.01) {
+                    if (dep(D.idle, this.coreWallAt.get(`${e.lv + 1}:${e.ix}:${e.iz}`) ?? -1)) {
                       const rx0 = hl.x0 + 0.06, rx1 = hl.x1 - 0.06, rz0 = hl.z0 + 0.06, rz1 = hl.z1 - 0.06;
                       if (rx1 - rx0 > 0.3 && rz1 - rz0 > 0.3) {
                         const hx = (rx0 + rx1) / 2, hz = (rz0 + rz1) / 2;
@@ -969,7 +1242,7 @@ export class BuildingView {
         case 'elev': {
           const el = b.core.elevators[e.ix];
           if (!el) break;
-          const ev = liveElevs.find((x) => x.shaftIdx === e.ix);
+          const evReady = () => dep(D.elevReady, e.ix) === 1;
           const alongX = el.doorSide === 'n' || el.doorSide === 's';
           const tx = -el.dirZ, tz = el.dirX;
           if (e.ax === 0) {
@@ -978,7 +1251,7 @@ export class BuildingView {
             const frac = (e.st & F.DONE) ? 1 : e.wk;
             const minY = L(b.base) + 0.06;
             const maxY = isCut ? Math.min(L(b.top), L(cut) + b.storeyH(cut + 1) - 0.16) : L(b.top);
-            const showRails = isCut ? maxY > minY + 0.3 : !b.isFloorSealed(b.top);
+            const showRails = isCut ? maxY > minY + 0.3 : !dep(D.sealed, b.top);
             if (showRails) {
               const rH = (maxY - minY) * frac;
               const cx = (el.x0 + el.x1) * 0.5, cz = (el.z0 + el.z1) * 0.5;
@@ -988,8 +1261,7 @@ export class BuildingView {
               }
             }
             // Rooftop traction machine visible when roof/penthouse is open or sliced at top floor
-            const pentSlab = E.find((s2) => s2.t === 'slab' && s2.lv === b.top + 1 && s2.ix === el.bay[0] && s2.iz === el.bay[1]);
-            const pentOpen = cut === b.top || !pentSlab || !(pentSlab.st & F.CONC);
+            const pentOpen = cut === b.top || !dep(D.st, this.pentSlabAt.get(`${el.bay[0]}:${el.bay[1]}`) ?? -1, F.CONC);
             if (cut >= b.top && pentOpen && frac > 0.65) {
               const cx = (el.x0 + el.x1) * 0.5, cz = (el.z0 + el.z1) * 0.5;
               const ry = L(b.top) + 0.02;
@@ -1014,7 +1286,7 @@ export class BuildingView {
               put('duct', dx + tx * btnOff, y0 + 1.15, dz + tz * btnOff, alongX ? 0.09 : 0.03, 0.24, alongX ? 0.03 : 0.09, 0, col.setHex(0x363d45));
             }
             // Static closed doors (on exposed cutaway floor when live, updateElevators() animates them)
-            const animHere = isExposedCut(e.lv) && !!ev?.ready;
+            const animHere = isExposedCut(e.lv) && evReady();
             if (!animHere) {
               const leafFrac = (e.st & F.DONE) ? 1 : e.wk;
               const leafH = 2.06 * leafFrac;
@@ -1027,7 +1299,7 @@ export class BuildingView {
             }
           } else if (e.ax === 2) {
             // Elevator car assembly before commissioning (once ready, updateElevators() takes over)
-            if (ev?.ready) break;
+            if (evReady()) break;
             if (!storeyInteriorVisible(b.base + 1)) break;
             if (!(e.st & F.DONE) && e.wk <= 0.02) break;
             const y0 = L(b.base);
@@ -1156,7 +1428,7 @@ export class BuildingView {
             }
           }
           // Progressive closing of Building A east hoist doorway during hoistPatch
-          if (hoistPortal && !(e.st & F.PATCH) && b.hoistRemoved() && (e.st & F.DONE) && e.wk > 0.01) {
+          if (hoistPortal && !(e.st & F.PATCH) && (e.st & F.DONE) && e.wk > 0.01 && dep(D.st, this.hoistIdx, F.STRIP)) {
             const ph = h * e.wk - 0.004;
             put('facPatch', e.x + o - 0.02, y0 + 0.002 + ph / 2, b.def.access.z, 0.18, ph, 2.36);
           }
@@ -1196,7 +1468,7 @@ export class BuildingView {
           if (!storeyInteriorVisible(e.lv)) break;
           // Keep interior fit-out out of an unclosed internal-climbing opening bay
           const isOpenBay = !!b.plugBay && e.ix === b.plugBay[0] && e.iz === b.plugBay[1]
-            && !!(b.openHoleAt(e.lv) || b.openHoleAt(e.lv - 1));
+            && !!(dep(D.holeOpen, e.lv) || dep(D.holeOpen, e.lv - 1));
           if (isOpenBay) break;
           const mepDone = !!(e.st & F.MEP);
           const finDone = !!(e.st & F.DONE);
@@ -1223,7 +1495,7 @@ export class BuildingView {
           break;
         }
         case 'roof': {
-          if (e.lv === -99) { if (!(e.st & F.DONE)) put('debris', e.x, w.groundY(e.x, e.z), e.z, 1, 1, 1, hash2(e.id, 3) * 6); break; }
+          if (e.lv === -99) { if (!(e.st & F.DONE)) put('debris', e.x, dep(D.ground, ei), e.z, 1, 1, 1, hash2(e.id, 3) * 6); break; }
           if (!(e.st & F.DONE)) break;
           const top = L(b.top);
           if (e.ax === 9) {
@@ -1233,12 +1505,11 @@ export class BuildingView {
             const pw = (pent.x1 - pent.x0) - 2 * pentClr, pd = (pent.z1 - pent.z0) - 2 * pentClr;
             const sc = Math.min(0.85, Math.min(pw, pd) / 4.8);
             const rot = pd > pw * 1.3 ? Math.PI / 2 : 0;
-            const pentRoofCast = E.some((s2) => s2.t === 'slab' && s2.lv === b.top + 1 && (s2.st & F.CONC));
-            const ry = pentRoofCast ? L(b.top + 1) + 0.005 : top + 0.005;
+            const ry = dep(D.pentRoofCast, 0) ? L(b.top + 1) + 0.005 : top + 0.005;
             put('rooftop', e.x, ry, e.z, sc, sc, sc, rot);
             break;
           }
-          if (eastHoist && e.ax === 3 && !b.hoistPortalPatched(b.top)) {
+          if (eastHoist && e.ax === 3 && !dep(D.st, this.portalTopIdx, F.PATCH)) {
             for (const [z, width] of hoistWallSpans(b.def.access.z, e.z, e.w)) put('parapet', e.x, top + .5, z, .25, 1, width);
             break;
           }
@@ -1247,10 +1518,39 @@ export class BuildingView {
           break;
         }
       }
+    };
+    const sSt = this.sSt, sWk = this.sWk, sFill = this.sFill, sBFill = this.sBFill, sPourT = this.sPourT;
+    const heal0 = this.healAt, heal1 = heal0 + this.heal;
+    this.healAt = heal1 >= E.length ? 0 : heal1;
+    for (let i = 0; i < E.length; i++) {
+      const e = E[i], runs = this.runs[i];
+      if (!all && (i < heal0 || i >= heal1) && sSt[i] === e.st && sWk[i] === e.wk && sFill[i] === e.fill && sBFill[i] === e.bFill && sPourT[i] === e.pourT) {
+        const d = this.deps[i];
+        let same = true;
+        for (let k = 0; k < d.length; k += 4) if (this.q(d[k], d[k + 1], d[k + 2]) !== d[k + 3]) { same = false; break; }
+        if (same) {
+          for (let k = 0; k < runs.length; k += 2) this.carry(bats[runs[k]], runs[k + 1]);
+          continue;
+        }
+      }
+      if (!all) for (let k = 0; k < runs.length; k += 2) bats[runs[k]].rd += runs[k + 1];
+      sSt[i] = e.st; sWk[i] = e.wk; sFill[i] = e.fill; sBFill[i] = e.bFill; sPourT[i] = e.pourT;
+      asked.length = 0; touched.length = 0;
+      draw(e, i);
+      this.deps[i] = asked.length ? asked.slice() : EMPTY;
+      if (touched.length) {
+        const r: number[] = [];
+        for (const B of touched) { r.push(B.idx, B.ecnt); B.ecnt = 0; }
+        this.runs[i] = r;
+      } else this.runs[i] = EMPTY;
     }
-    for (const k in this.m) {
-      const im = this.m[k]; im.count = n[k]; im.visible = n[k] > 0; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.computeBoundingSphere();
+    for (const B of bats) {
+      const im = B.im;
+      im.count = B.n; im.visible = B.n > 0;
+      if (B.hi > B.lo) {
+        markRange(im.instanceMatrix, B.lo * 16, (B.hi - B.lo) * 16);
+        if (im.instanceColor) markRange(im.instanceColor, B.lo * 3, (B.hi - B.lo) * 3);
+      }
     }
     this.updateStair(Math.min(cut, b.structureTop()));
   }

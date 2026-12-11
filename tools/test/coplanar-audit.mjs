@@ -14,7 +14,18 @@ export function coplanarAudit(scene, cam) {
   const colOf = (o, i) => {
     const m = Array.isArray(o.material) ? o.material[0] : o.material;
     let r = m?.color ? m.color.r : 1, g = m?.color ? m.color.g : 1, bl = m?.color ? m.color.b : 1;
-    if (o.isInstancedMesh && o.instanceColor) { const ic = o.instanceColor.array; r *= ic[i * 3]; g *= ic[i * 3 + 1]; bl *= ic[i * 3 + 2]; }
+    if (o.isInstancedMesh && o.instanceColor) {
+      const ic = o.instanceColor.array, cu = m?.userData?.cure;
+      if (cu) {
+        // concrete: the instance holds (pour time, lightness offset) and the shader makes the colour of it
+        // (src/render/buildingView.ts cureShader); the same arithmetic here
+        const k = 0.15 + 0.85 * Math.min(1, Math.max(0, (cu.gm.value - ic[i * 3]) / cu.minutes));
+        const c = [0, 1, 2].map((x) => cu.wet[x] + (cu.dry[x] - cu.wet[x]) * k);
+        const l0 = (Math.max(...c) + Math.min(...c)) / 2, l1 = Math.min(1, Math.max(0, l0 + ic[i * 3 + 1]));
+        const ch = (1 - Math.abs(2 * l1 - 1)) / Math.max(1e-5, 1 - Math.abs(2 * l0 - 1));
+        r *= l1 + (c[0] - l0) * ch; g *= l1 + (c[1] - l0) * ch; bl *= l1 + (c[2] - l0) * ch;
+      } else { r *= ic[i * 3]; g *= ic[i * 3 + 1]; bl *= ic[i * 3 + 2]; }
+    }
     return `${m?.uuid ?? ''}:${r.toFixed(2)},${g.toFixed(2)},${bl.toFixed(2)}`;
   };
   const visibleChain = (o) => { for (let q = o; q; q = q.parent) if (!q.visible) return false; return true; };

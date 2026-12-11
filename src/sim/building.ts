@@ -152,20 +152,24 @@ export class Building {
     this.core = planBuildingCore(def);
   }
   get rect() { return bRect(this.def); }
-  /** Slabs and rafts of `elems`, in its order: `deck` by level (both kinds), `slab` by level, `raft` all of them.
+  /** Slabs and rafts of `elems`, in its order: `deck` by level (both kinds), `slab` by level, `raft` all of them;
+   *  the basement walls and the facade panels by level too (isFloorSealed).
    *  Derived from `elems` (an element's kind and level never change) and built again when the array is another or
    *  longer (World load replaces it; generateElements adds to it). Not saved: nothing but `elems` decides it. */
-  private ix: { of: Elem[]; n: number; deck: Map<number, Elem[]>; slab: Map<number, Elem[]>; raft: Elem[] } | null = null;
+  private ix: { of: Elem[]; n: number; deck: Map<number, Elem[]>; slab: Map<number, Elem[]>; raft: Elem[]; wall: Map<number, Elem[]>; facade: Map<number, Elem[]> } | null = null;
   private slabIndex() {
     const E = this.elems;
     if (this.ix && this.ix.of === E && this.ix.n === E.length) return this.ix;
     const deck = new Map<number, Elem[]>(), slab = new Map<number, Elem[]>(), raft: Elem[] = [];
+    const wall = new Map<number, Elem[]>(), facade = new Map<number, Elem[]>();
     const put = (m: Map<number, Elem[]>, e: Elem) => { const a = m.get(e.lv); if (a) a.push(e); else m.set(e.lv, [e]); };
     for (const e of E) {
       if (e.t === 'slab') { put(deck, e); put(slab, e); }
       else if (e.t === 'raft') { put(deck, e); raft.push(e); }
+      else if (e.t === 'wall') put(wall, e);
+      else if (e.t === 'facade') put(facade, e);
     }
-    return (this.ix = { of: E, n: E.length, deck, slab, raft });
+    return (this.ix = { of: E, n: E.length, deck, slab, raft, wall, facade });
   }
   /** Top-of-slab elevation for slab level k (levels above `top` rise by the rooftop penthouse height). */
   levelY(k: number): number {
@@ -262,13 +266,14 @@ export class Building {
   /** True if storey `s` (standing on slab `s - 1`, capped by slab `s`) is completely enclosed by cast upper slab & finished outer walls. */
   isFloorSealed(s: number): boolean {
     if (s > this.top || s < this.base + 1) return false;
-    const upperSlabs = this.elems.filter((e) => e.t === 'slab' && e.lv === s);
+    const ix = this.slabIndex();
+    const upperSlabs = ix.slab.get(s) ?? NONE;
     if (!upperSlabs.length || !upperSlabs.every((e) => (e.st & F.CONC) !== 0)) return false;
     if (s <= 0) {
-      const walls = this.elems.filter((e) => e.t === 'wall' && e.lv === s);
+      const walls = ix.wall.get(s) ?? NONE;
       return walls.length > 0 && walls.every((e) => (e.st & F.CONC) !== 0);
     }
-    const facs = this.elems.filter((e) => e.t === 'facade' && e.lv === s);
+    const facs = ix.facade.get(s) ?? NONE;
     return facs.length > 0 && facs.every((e) => (e.st & F.DONE) !== 0);
   }
   /** True when the permanent RC stair is cured & stripped continuously from `base` up to floor level `lv`. */
