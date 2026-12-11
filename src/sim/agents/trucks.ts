@@ -2,7 +2,7 @@ import type { BedPart } from '../craneWorks.ts';
 import type { World } from '../world.ts';
 import type { Task } from '../tasks.ts';
 import { Vehicle, type CityLook } from '../vehicle.ts';
-import { bodyFits, bodyRig, type PoseRig } from '../posePlan.ts';
+import { numSig, bodyFits, bodyRig, type PoseRig } from '../posePlan.ts';
 import { NAV, NW, NH } from '../nav.ts';
 import { padRect } from '../layout.ts';
 import { angleDiff, approach, clamp, inRect } from '../../core/math.ts';
@@ -584,7 +584,7 @@ export class Forklift extends Vehicle {
     const people = w.workers().filter((p) => p.onSite && p.mode === 'g' && p.speed < 0.05 && p.y < 1).map((p) => [p.x, p.z]);
     const clear = (x: number, z: number) => !people.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 0.75 * 0.75);
     // (a pose whose centre is further than its reach and the margin from everyone: clear of them all over)
-    const far = (x: number, z: number, reach: number) => { const d = reach + 0.75 + 1e-6; return people.every(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 > d * d); };
+    const far = (p: { x: number; z: number }, reach: number) => { const x = p.x, z = p.z, d = reach + 0.75 + 1e-6; return people.every(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 > d * d); };
     // (the ground beside the pads by nav cell, worked out once a cell; the pads asked of only in cells one comes
     // into)
     const bare = new Int8Array(NW * NH).fill(-1), padCell = new Uint8Array(NW * NH);
@@ -601,7 +601,12 @@ export class Forklift extends Vehicle {
       return bare[i] === 1 && !(padCell[i] && pads.some((r) => inRect(r, x, z)));
     };
     const f = bodyFits(w, this, ahead ? undefined : clear, also, ahead ? undefined : far);
-    return { ...bodyRig(w, this, ahead, undefined, this.ignoreId), fits: (m, road) => f(m, road) };
+    const rig = bodyRig(w, this, ahead, undefined, this.ignoreId);
+    // (its checks depend on the pads' footprints and, unless planned ahead, on where the people stand: PoseRig.memo)
+    const dyn: number[] = [];
+    for (const r of pads) dyn.push(r.x0, r.z0, r.x1, r.z1);
+    if (!ahead) for (const q of people) dyn.push(q[0], q[1]);
+    return { ...rig, fits: (m, road) => f(m, road), memo: rig.memo && { ...rig.memo, tag: rig.memo.tag + (ahead ? '|fork' : '|fork+'), dyn: numSig(dyn) } };
   }
   /**
    * Where the forks must go for the next pick from / place onto `end` (src/sim/cargo.ts layout): the fork-centre

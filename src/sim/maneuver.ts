@@ -8,7 +8,7 @@
  * counting extra), and the first one whose every pose the caller's check accepts (the ground under the machine, the
  * other vehicles, the pile) is the manoeuvre.
  */
-import { rsCandidates, rsCusps, rsEnds, rsFrame, rsSample, rsShortest, type Pose, type RSPath, type RSPose } from './reedsShepp.ts';
+import { RS_CANDS, RS_K, RS_T, rsAsk, rsCand, rsCandEnds, rsCandPath, rsFrame, rsSample, rsShortestAt, type Pose, type RSPath, type RSPose } from './reedsShepp.ts';
 
 export interface ManeuverOpts {
   /** It has to set off backwards (true: it stands nose into a face) or forwards (false); either if unset. */
@@ -69,39 +69,44 @@ function rsManeuver(a: Pose, b: Pose, r: number, ok: (p: RSPose) => boolean, o: 
   const cands: { segs: RSPath; cost: number; cusps: number }[] = [];
   // (rsPaths' candidates, those it would leave out — not ending on `b` — checked for only after the cheaper reasons
   // to leave one out: the same ones, in the same order, sooner)
-  const fr = rsFrame(a, b, r);
-  for (const c of rsCandidates(fr)) {
-    if (!c.segs.length) { if (rsEnds(c, fr)) cands.push({ segs: { segs: c.segs, len: c.len * r }, cost: 0, cusps: 0 }); continue; }
-    const p = { segs: c.segs, len: c.len * r };
-    const cusps = rsCusps(p);
-    if (cusps > maxC || (o.maxLen !== undefined && p.len > o.maxLen)) continue;
-    if (o.firstRev !== undefined && (p.segs[0].t < 0) !== o.firstRev) continue;
-    if (o.lastRev !== undefined && (p.segs[p.segs.length - 1].t < 0) !== o.lastRev) continue;
+  rsAsk(rsFrame(a, b, r));
+  for (let ci = 0; ci < RS_CANDS; ci++) {
+    // (the candidate in RS_K / RS_T, no path made of it unless it is one to try)
+    if (!rsCand(ci)) continue;
+    const n = RS_K[5], len = RS_T[5] * r;
+    if (!n) { if (rsCandEnds()) cands.push({ segs: rsCandPath(r), cost: 0, cusps: 0 }); continue; }
+    let cusps = 0;
+    for (let i = 1; i < n; i++) if ((RS_T[i] < 0) !== (RS_T[i - 1] < 0)) cusps++;
+    if (cusps > maxC || (o.maxLen !== undefined && len > o.maxLen)) continue;
+    if (o.firstRev !== undefined && (RS_T[0] < 0) !== o.firstRev) continue;
+    if (o.lastRev !== undefined && (RS_T[n - 1] < 0) !== o.lastRev) continue;
     // runs between changes of direction
     let run = 0, short = false, rev = 0, turn = 0;
-    for (let i = 0; i < p.segs.length; i++) {
-      const sg = p.segs[i], l = Math.abs(sg.t) * r;
-      if (sg.t < 0) rev += l;
-      if (sg.k !== 1) turn += Math.abs(sg.t);
-      if (i > 0 && (sg.t < 0) !== (p.segs[i - 1].t < 0)) { if (run < MIN_RUN) short = true; run = 0; }
+    for (let i = 0; i < n; i++) {
+      const t = RS_T[i], l = Math.abs(t) * r;
+      if (t < 0) rev += l;
+      if (RS_K[i] !== 1) turn += Math.abs(t);
+      if (i > 0 && (t < 0) !== (RS_T[i - 1] < 0)) { if (run < MIN_RUN) short = true; run = 0; }
       run += l;
     }
     if (cusps > 0 && run < MIN_RUN) short = true;
-    if (short || !rsEnds(c, fr)) continue;
-    cands.push({ segs: p, cost: p.len + cusps * CUSP_COST + rev * REV_COST + turn * TURN_COST, cusps });
+    if (short || !rsCandEnds()) continue;
+    cands.push({ segs: rsCandPath(r), cost: len + cusps * CUSP_COST + rev * REV_COST + turn * TURN_COST, cusps });
   }
   // (cheapest first; ties as rsPaths orders them: shortest, fewest pieces, the family order)
   cands.sort((p, q) => p.cost - q.cost || p.segs.len - q.segs.len || p.segs.segs.length - q.segs.segs.length);
   const skip = o.skip ?? 0;
+  // (each pose checked as it is sampled: a way blocked a few metres on is not sampled to its end)
+  let s = 0, px = a.x, pz = a.z;
+  const check = (q: RSPose, i: number) => {
+    if (i > 0) s += Math.hypot(q.x - px, q.z - pz);
+    px = q.x; pz = q.z;
+    if (i === 0) return true;
+    return !(s > skip ? !ok(q) : o.okNear ? !o.okNear(q) : false);
+  };
   for (const c of cands) {
-    // (each pose checked as it is sampled: a way blocked a few metres on is not sampled to its end)
-    let s = 0, px = a.x, pz = a.z;
-    const poses = rsSample(a, c.segs, r, MANEUVER_STEP, (q, i) => {
-      if (i > 0) s += Math.hypot(q.x - px, q.z - pz);
-      px = q.x; pz = q.z;
-      if (i === 0) return true;
-      return !(s > skip ? !ok(q) : o.okNear ? !o.okNear(q) : false);
-    });
+    s = 0; px = a.x; pz = a.z;
+    const poses = rsSample(a, c.segs, r, MANEUVER_STEP, check);
     if (poses) return { poses, len: c.segs.len, cusps: c.cusps, cost: c.cost };
   }
   return null;
@@ -168,7 +173,7 @@ function searchRun(a: Pose, b: Pose, r: number, ok: (p: RSPose) => boolean, o: S
   // the search would only run out its expansions)
   if ((o.maxCusps ?? 4) === 0 && o.firstRev !== undefined && o.lastRev !== undefined && o.firstRev !== o.lastRev) return null;
   const maxExp = o.maxExpand ?? 3000, skip = o.skip ?? 0, B = o.bounds, maxC = o.maxCusps ?? 4;
-  const h = (x: number, z: number, yaw: number) => { const l = rsShortest({ x, z, yaw }, b, r); return l >= 0 ? l : Math.hypot(b.x - x, b.z - z); };
+  const h = (x: number, z: number, yaw: number) => { const l = rsShortestAt(x, z, yaw, b, r); return l >= 0 ? l : Math.hypot(b.x - x, b.z - z); };
   const key = (x: number, z: number, yaw: number, rev: boolean) => {
     const ix = Math.floor((x - B.x0) / HA_CELL), iz = Math.floor((z - B.z0) / HA_CELL);
     let iy = Math.round((yaw / (Math.PI * 2)) * HA_YAWS) % HA_YAWS; if (iy < 0) iy += HA_YAWS;
@@ -279,7 +284,8 @@ function searchRun(a: Pose, b: Pose, r: number, ok: (p: RSPose) => boolean, o: S
         }
       }
     }
-    for (const rev of [false, true]) {
+    for (let ri = 0; ri < 2; ri++) {
+      const rev = ri === 1;
       if (ni === 0 && o.firstRev !== undefined && rev !== o.firstRev) continue;
       const cusp = ni > 0 && rev !== n.rev;
       // (no change of direction after less than MIN_RUN, nor past maxCusps: before the arcs are swept, not after)

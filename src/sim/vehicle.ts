@@ -297,16 +297,20 @@ function offBays(rig: PoseRig, v: Vehicle, own: string[]): PoseRig {
   const rear = v.rearExtent() - 0.2, front = v.halfL - 0.2, n = Math.ceil((rear + front) / 0.5), hw = v.halfW - 0.1;
   const keep = (p: Pose) => {
     const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
-    for (const b of bays) {
+    for (let bi = 0; bi < bays.length; bi++) {
+      const b = bays[bi];
       if (Math.abs(p.x - b.x) + Math.abs(p.z - b.z) > rear + front + BAY_HL + BAY_HW + 2) continue;
-      for (let k = 0; k <= n; k++) for (const q of [-hw, 0, hw]) {
+      for (let k = 0; k <= n; k++) for (let qi = 0; qi < 3; qi++) {
+        // (across the body: −hw, 0, hw, in that order)
+        const q = qi === 0 ? -hw : qi === 1 ? 0 : hw;
         const sa = -rear + ((rear + front) * k) / n, dx = p.x + fx * sa + fz * q - b.x, dz = p.z + fz * sa - fx * q - b.z;
         if (Math.abs(dx * b.bx + dz * b.bz) < BAY_HL && Math.abs(dx * b.bz - dz * b.bx) < BAY_HW) return false;
       }
     }
     return true;
   };
-  return { ...rig, fits: (m, road, nose, goal) => { const f = rig.fits(m, road, nose, goal); return (p) => f(p) && keep(p); } };
+  // (the bays never move: which it keeps off names all this adds to its checks, PoseRig.memo)
+  return { ...rig, fits: (m, road, nose, goal) => { const f = rig.fits(m, road, nose, goal); return (p) => f(p) && keep(p); }, memo: rig.memo && { ...rig.memo, tag: `${rig.memo.tag}|off:${own.join(',')}` } };
 }
 /** Where along legs `legs` a vehicle reaching `out` metres past the middle of road tile (i, j) along heading `d` is (all of
  *  it out of the tile's junction, `out` its rear's reach and a margin): the leg and how far along it; the end of the
@@ -1356,11 +1360,12 @@ export class Vehicle extends Entity {
   }
   /** Leading-bumper samples along the route ahead: [x,z,dist] triples. */
   samples(out: number[], look: number, step = 1.6): number {
-    out.length = 0;
-    if (this.arrived || !this.route[this.ci]) return 0;
+    // (written over from the start and cut to length at the end: emptied first, an array gives up its storage and
+    // grows it again point by point, every vehicle under way, every step)
+    if (this.arrived || !this.route[this.ci]) { out.length = 0; return 0; }
     let ch = this.route[this.ci];
     let s = (ch.yaw ? (ch.s ?? 0) : this.cs) + (ch.rev ? this.rearExtent() : this.halfL);
-    let ci = this.ci, n = 0, d = 0;
+    let ci = this.ci, n = 0, d = 0, m = 0;
     const stopOf = (c: Chunk) => { let lim = c.len; for (const ev of c.ev) if (ev.acq && !ev.done && ev.s < lim) lim = ev.s; return lim; };
     let lim = stopOf(ch);
     // (the arc lengths asked of one chunk only grow: each walk goes on from the segment the last one stopped at. The
@@ -1370,15 +1375,16 @@ export class Vehicle extends Entity {
     if (this.si > 0) { const c0 = cumTo(ch.p, this.si); if (c0 < s) { cur[0] = this.si; cur[1] = c0; } }
     while (d <= look && n < 12) {
       if (s > lim) {
-        if (lim < ch.len) { walkAt(ch.p, lim, cur, 0, q); out.push(q[0], q[1], d); n++; break; }
+        if (lim < ch.len) { walkAt(ch.p, lim, cur, 0, q); out[m++] = q[0]; out[m++] = q[1]; out[m++] = d; n++; break; }
         const nx = this.route[ci + 1];
-        if (!nx || nx.rev !== ch.rev) { walkAt(ch.p, ch.len, cur, 0, q); out.push(q[0], q[1], d); n++; break; }
+        if (!nx || nx.rev !== ch.rev) { walkAt(ch.p, ch.len, cur, 0, q); out[m++] = q[0]; out[m++] = q[1]; out[m++] = d; n++; break; }
         s -= ch.len; ci++; ch = nx; lim = stopOf(ch); cur[0] = 0; cur[1] = 0;
-        if (s > lim) { walkAt(ch.p, lim, cur, 0, q); out.push(q[0], q[1], d); n++; break; }
+        if (s > lim) { walkAt(ch.p, lim, cur, 0, q); out[m++] = q[0]; out[m++] = q[1]; out[m++] = d; n++; break; }
       }
-      walkAt(ch.p, s, cur, 0, q); out.push(q[0], q[1], d); n++;
+      walkAt(ch.p, s, cur, 0, q); out[m++] = q[0]; out[m++] = q[1]; out[m++] = d; n++;
       s += step; d += step;
     }
+    out.length = m;
     return n;
   }
 
@@ -1919,7 +1925,7 @@ export class Vehicle extends Entity {
     const at = (q: number): Pose => { const p = pts[pi[q]], d = q + 1 < tiles.length ? dirs[q + 1] : dirs[q]; return { x: p.x, z: p.z, yaw: Math.atan2(DX[d], DZ[d]) }; };
     // try widened gate throat lanes (±1.95 m, strictly inside gate tile [20, 24]) first so non-crossing right turns
     // pass simultaneously (T26); long-radius vehicles fall back to standard ±1.5 m lanes when their sweep needs room
-    const rig = streetRig(w, this, onStreet);
+    const rig = streetRig(w, this, onStreet, 'street');
     for (const extra of [0.45, 0]) {
       const widen = (P: Pose, dir: number): Pose => { const rx = -DZ[dir], rz = DX[dir]; return { x: P.x + rx * extra, z: P.z + rz * extra, yaw: P.yaw }; };
       const A = din === gin ? at(k0) : widen(at(k0), din);
@@ -1952,7 +1958,7 @@ export class Vehicle extends Entity {
     const at = (q: number): Pose => { const p = pts[pi[q]], d = dirs[q + 1]; return { x: p.x, z: p.z, yaw: Math.atan2(DX[d], DZ[d]) }; };
     // (planned before it gets there, the vehicles about not looked at: kept off the bays beside the road, where they
     // stand, if it can — some lie so near a junction that no turn there at its radius keeps off them)
-    const rig = streetRig(w, this, (x, z) => w.isRoadAt(x, z));
+    const rig = streetRig(w, this, (x, z) => w.isRoadAt(x, z), 'road');
     let legs = turnLeg(w, at(k0), at(k1), offBays(rig, this, []), true);
     if (!legs) { legs = turnLeg(w, at(k0), at(k1), rig, true); if (legs) w.stats.count('juncTurnOverBay'); }
     if (!legs) { w.stats.count('juncTurnMiss'); return null; }

@@ -7,10 +7,14 @@
  *
  * What the machine is (its turning radius, where it may stand, how it backs out of where it worked) comes in a
  * PoseRig, so the loader and the dump trucks plan the same way.
+ *
+ * A manoeuvre searched for is remembered (PoseMemo, World.poseMemo): the same machine between the same two poses
+ * drives the way it found before, as long as that is still clear, and does not search again where it found none
+ * while the ground about is as it was (docs/PERFORMANCE.md P7).
  */
 import type { World } from './world.ts';
 import { V_FREE, V_REV, keepRight, vehicleMask, type Chunk, type Vehicle } from './vehicle.ts';
-import { maneuver, maneuverLegs, searchManeuver, ROAD, type Maneuver } from './maneuver.ts';
+import { maneuver, maneuverLegs, searchManeuver, paced, ROAD, type Maneuver } from './maneuver.ts';
 import type { Pose } from './reedsShepp.ts';
 import { angleDiff, clamp, type Rect } from '../core/math.ts';
 import { NAV, NW, NH, type RoadNet } from './nav.ts';
@@ -43,6 +47,27 @@ export interface PoseRig {
   vRev: number;
   /** How many poses a manoeuvre search may look at (searchManeuver). */
   expand: number;
+  /** Set where its searches may be remembered (PoseMemo): `tag` names everything about its checks that never changes
+   *  (its body, and what kind of rig it is), `dyn` stands for whatever they depend on besides the ground, the roads
+   *  and the masks it is given (numSig: the excavator beside it, the people about; 0 if nothing), `cls` and `reach`
+   *  are the nav class its body is checked on and how far from its centre any point checked lies (m). Two rigs alike
+   *  in `tag` and `dyn`, over the same ground and masks, turn down the same poses. Unset: nothing is remembered. */
+  memo?: { tag: string; dyn: number; cls: 0 | 1 | 2; reach: number };
+}
+/**
+ * A manoeuvre search remembered (docs/PERFORMANCE.md P7; World.poseMemo, saved with the world): the search (`k`: the
+ * rig's tag, the two poses and how it was to set off and arrive), the ground it was made over (`sig`, groundSig) and
+ * what it found (`m`: packed, [len, cusps, cost, then x, z, yaw, backing for each pose]; null: nothing).
+ */
+export interface PoseMemo { k: string; sig: number; m: number[] | null }
+/** How many searches are remembered at a time (the one asked for longest ago is dropped). */
+const MEMO_MAX = 48;
+const SIG_F = new Float64Array(1), SIG_U = new Uint32Array(SIG_F.buffer);
+/** A number standing for the numbers `a`, in order (a 32-bit hash of their bits). */
+export function numSig(a: readonly number[]): number {
+  let h = 2166136261;
+  for (let i = 0; i < a.length; i++) { SIG_F[0] = a[i]; h = Math.imul(h ^ SIG_U[0], 16777619); h = Math.imul(h ^ SIG_U[1], 16777619); }
+  return h >>> 0;
 }
 export interface PoseOpts {
   /** Arrive backing (true) or forwards (false); either if unset. */
@@ -76,10 +101,10 @@ const BODY_SEARCH = 1500;
  * edge, a prop or a fence is not; no further margin, the outline being its body), its centre line clear of the vehicles in `mask`
  * (Nav.bodyMask, with a passing vehicle's margin), off the roads unless `road`; and wherever `extra` says of each point
  * of it (the dump truck's: clear of the excavator loading it). `also`: ground beyond the nav grid it may drive on too
- * (the street's carriageway, turning in at the gate). `extraFar(x, z, reach)`: true where every point within `reach` m
- * of (x, z) satisfies `extra`, so it need not be asked point by point (the same answer, sooner).
+ * (the street's carriageway, turning in at the gate). `extraFar(p, reach)`: true where every point within `reach` m
+ * of pose `p` satisfies `extra`, so it need not be asked point by point (the same answer, sooner).
  */
-export function bodyFits(w: World, v: { halfL: number; halfW: number; rearExtent(): number; navCls?: 0 | 1 | 2 }, extra?: (x: number, z: number) => boolean, also?: (x: number, z: number) => boolean, extraFar?: (x: number, z: number, reach: number) => boolean) {
+export function bodyFits(w: World, v: { halfL: number; halfW: number; rearExtent(): number; navCls?: 0 | 1 | 2 }, extra?: (x: number, z: number) => boolean, also?: (x: number, z: number) => boolean, extraFar?: (p: Pose, reach: number) => boolean) {
   const cls = v.navCls ?? 1, rear = v.rearExtent() - 0.2, front = v.halfL - 0.2, n = Math.max(1, Math.ceil((rear + front) / BODY_STEP));
   const along = Array.from({ length: n + 1 }, (_, k) => -rear + ((rear + front) * k) / n);
   const across = [0, -(v.halfW - 0.1), v.halfW - 0.1];
@@ -90,7 +115,9 @@ export function bodyFits(w: World, v: { halfL: number; halfW: number; rearExtent
   const raw = w.nav.rawCells(cls), near = roadNearCells(w.roads), na = along.length;
   return (mask: Uint8Array, road: boolean) => (p: Pose) => {
     const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
-    const ex = extra && !(extraFar && extraFar(p.x, p.z, reach)) ? extra : undefined;
+    // (the pose itself handed over, not its coordinates: a number passed to a function that is not inlined is put on
+    // the heap, twice for every pose a search checks)
+    const ex = extra && !(extraFar && extraFar(p, reach)) ? extra : undefined;
     for (let a = 0; a < na; a++) {
       const s = along[a];
       for (let b = 0; b < 3; b++) {
@@ -128,19 +155,23 @@ function roadNearCells(roads: RoadNet): Uint8Array {
 /** How wheeled vehicle `v` turns in at the gate off the street or out onto it (Vehicle.addRoad): at its turning
  *  radius, forwards, its body on the street's carriageway or the driveway (`street`, layout.ts onStreet) or ground in
  *  the lot it can drive; not round other vehicles (the street's traffic holds back for it, Vehicle.drive). */
-export function streetRig(w: World, v: Vehicle, street: (x: number, z: number) => boolean): PoseRig {
-  const f = bodyFits(w, v, undefined, street), bare = w.nav.bodyMask([], v.halfW);
-  return { ...bodyRig(w, v, true), veh: bare, fits: (m, road) => f(m, road) };
+export function streetRig(w: World, v: Vehicle, street: (x: number, z: number) => boolean, tag?: string): PoseRig {
+  const f = bodyFits(w, v, undefined, street), bare = w.nav.bodyMask([], v.halfW), rig = bodyRig(w, v, true);
+  // (`tag`: which `street` it is, for its searches to be remembered — PoseRig.memo; none, none are)
+  return { ...rig, veh: bare, fits: (m, road) => f(m, road), memo: tag && rig.memo ? { ...rig.memo, tag: rig.memo.tag + '|' + tag } : undefined };
 }
 /** How wheeled vehicle `v` plans its manoeuvres: at its turning radius (Vehicle.poseR), round the vehicles standing still
  *  nearby (none `ahead`: planned before its way is clear, Chunk.ahead), its body on ground it can drive (bodyFits, with
  *  `extra`); no work areas. */
 export function bodyRig(w: World, v: Vehicle, ahead: boolean, extra?: (x: number, z: number) => boolean, except = 0): PoseRig {
   const veh = (ahead ? undefined : vehicleMask(w, v, true, 40, except)) ?? w.nav.bodyMask([], v.halfW);
-  const f = bodyFits(w, v, extra);
+  const f = bodyFits(w, v, extra), rear = v.rearExtent(), cls = v.navCls ?? 1;
   return {
     r: v.poseR(), veh, work: [], back: false, backOut: 0, straightBack: [], vFwd: Math.min(MAN_V, v.maxV * 0.9), vRev: Math.min(V_REV, v.maxV * 0.6),
     expand: BODY_SEARCH, fits: (m, road) => f(m, road),
+    // (with `extra` its checks depend on something this cannot name: whoever passes one sets `memo` itself, or leaves
+    // its searches unremembered)
+    memo: extra ? undefined : { tag: `${v.halfL},${v.halfW},${rear},${cls}`, dyn: 0, cls, reach: Math.hypot(Math.max(rear, v.halfL), v.halfW) },
   };
 }
 
@@ -285,9 +316,76 @@ export function planPose(w: World, start: Pose, alts: Pose[], rig: PoseRig, o: P
  *  in the ground round both (keeping clear of the cells in the first of `masks` it can, off the roads if it can);
  *  `goal`: checked against what it works at there too (PoseRig.fits). */
 function search(w: World, from: Pose, alts: Pose[], masks: Uint8Array[], rig: PoseRig, o: PoseOpts, goal: boolean, back: boolean, nose: 'full' | 'edge'): { m: Maneuver; g: Pose } | null {
-  void w;
-  const g = alts[0], M = 12;
+  const g = alts[0], M = SEARCH_M, mm = rig.memo;
   const bounds = { x0: Math.min(from.x, g.x) - M, z0: Math.min(from.z, g.z) - M, x1: Math.max(from.x, g.x) + M, z1: Math.max(from.z, g.z) + M };
+  // (a machine backing out of where it worked — the loader — starts from wherever it stopped: never the same search twice)
+  if (!mm || back) return searchNow(from, g, bounds, masks, rig, o, goal, back, nose);
+  // The same search as one made before (docs/PERFORMANCE.md P7): the way found then is driven again as long as every
+  // pose of it is still clear — the same way every trip, not one a little different as the ground changes about it;
+  // one that found nothing is not made again while the ground, the roads and the vehicles about the two poses are as
+  // they were, when it would find nothing again.
+  const m0 = masks[0], m1 = masks[masks.length - 1];
+  // (the poses to the thousandth of a millimetre: where it stopped after the same drive differs in the last bits)
+  const k = `${mm.tag}|${rig.r},${rig.expand}|${from.x.toFixed(6)},${from.z.toFixed(6)},${from.yaw.toFixed(6)}|${g.x.toFixed(6)},${g.z.toFixed(6)},${g.yaw.toFixed(6)}|${o.lastRev},${o.firstRev},${o.maxCusps}|${goal ? 1 : 0}${nose}${masks.length}`;
+  const sig = groundSig(w, mm.cls, bounds, mm.reach + 1, m0, m1, mm.dyn);
+  // (looked up once for a plan worked out over several steps, Vehicle.planPaced: on the steps after, as it was then)
+  const first = paced('memo', k, () => ({ sig, hit: recall(w, k, sig, (m) => clearStill(m, rig.fits(m0, false, nose, goal)) || clearStill(m, rig.fits(m1, true, nose, goal))) }));
+  if (first.hit) { w.stats.count('planRecall'); return first.hit.m ? { m: first.hit.m, g } : null; }
+  const r = searchNow(from, g, bounds, masks, rig, o, goal, back, nose);
+  // (nothing found counts only if the ground was the same from the search's first step to its last)
+  if (r || first.sig === sig) remember(w, k, sig, r ? r.m : null);
+  return r;
+}
+/** How far round the two poses a manoeuvre is searched for (m). */
+const SEARCH_M = 12;
+/** A number standing for the ground a search over `b` looks at — what a body of nav class `cls` may drive on, where a
+ *  road runs and the cells of masks `m0` and `m1`, out to `reach` m beyond `b` — and for `dyn` (PoseRig.memo): the
+ *  same number, the same ground (two 32-bit hashes of the cells, in one number). */
+function groundSig(w: World, cls: 0 | 1 | 2, b: { x0: number; z0: number; x1: number; z1: number }, reach: number, m0: Uint8Array, m1: Uint8Array, dyn: number): number {
+  const raw = w.nav.rawCells(cls), near = roadNearCells(w.roads);
+  const i0 = clamp(Math.floor(b.x0 - reach - NAV.x0), 0, NW - 1), i1 = clamp(Math.floor(b.x1 + reach - NAV.x0), 0, NW - 1);
+  const j0 = clamp(Math.floor(b.z0 - reach - NAV.z0), 0, NH - 1), j1 = clamp(Math.floor(b.z1 + reach - NAV.z0), 0, NH - 1);
+  let h1 = 2166136261 ^ dyn, h2 = 5381;
+  for (let j = j0; j <= j1; j++) for (let i = i0, c = j * NW + i0; i <= i1; i++, c++) {
+    const v = raw[c] | (near[c] << 1) | (m0[c] << 2) | (m1[c] << 3);
+    h1 = Math.imul(h1 ^ v, 16777619); h2 = (Math.imul(h2, 33) + v + (v ? c : 0)) | 0;
+  }
+  return (h1 >>> 0) * 2097152 + ((h2 >>> 0) >>> 11);
+}
+/** Whether every pose of manoeuvre `m` past its first 0.6 m (as a search checks one: its start is where it stands) is
+ *  one `ok` allows. */
+function clearStill(m: Maneuver, ok: (p: Pose) => boolean): boolean {
+  const P = m.poses;
+  let s = 0;
+  for (let i = 1; i < P.length; i++) {
+    s += Math.hypot(P[i].x - P[i - 1].x, P[i].z - P[i - 1].z);
+    if (s > 0.6 && !ok(P[i])) return false;
+  }
+  return true;
+}
+/** What search `k` came to the last time, if it still holds (search): its way, if `clear` of it now; nothing, if the
+ *  ground is as it was then (`sig`). Null if it is not remembered or holds no longer (then forgotten). */
+function recall(w: World, k: string, sig: number, clear: (m: Maneuver) => boolean): { m: Maneuver | null } | null {
+  const L = w.poseMemo, i = L.findIndex((e) => e.k === k);
+  if (i < 0) return null;
+  const e = L[i];
+  L.splice(i, 1);
+  if (!e.m) { if (e.sig !== sig) return null; L.push(e); return { m: null }; }
+  const q = e.m, m: Maneuver = { poses: [], len: q[0], cusps: q[1], cost: q[2] };
+  for (let j = 3; j < q.length; j += 4) m.poses.push({ x: q[j], z: q[j + 1], yaw: q[j + 2], rev: q[j + 3] === 1 });
+  if (!clear(m)) return null;
+  L.push(e);
+  return { m };
+}
+function remember(w: World, k: string, sig: number, m: Maneuver | null) {
+  const L = w.poseMemo, i = L.findIndex((e) => e.k === k);
+  if (i >= 0) L.splice(i, 1);
+  let q: number[] | null = null;
+  if (m) { q = [m.len, m.cusps, m.cost]; for (const p of m.poses) q.push(p.x, p.z, p.yaw, p.rev ? 1 : 0); }
+  L.push({ k, sig, m: q });
+  if (L.length > MEMO_MAX) L.shift();
+}
+function searchNow(from: Pose, g: Pose, bounds: { x0: number; z0: number; x1: number; z1: number }, masks: Uint8Array[], rig: PoseRig, o: PoseOpts, goal: boolean, back: boolean, nose: 'full' | 'edge'): { m: Maneuver; g: Pose } | null {
   let r0 = 0;
   for (const [m, road] of [[masks[0], false], [masks[masks.length - 1], true]] as [Uint8Array, boolean][]) {
     // (the second pass, roads allowed, with the same mask: the same search over again, and no more found, if the first

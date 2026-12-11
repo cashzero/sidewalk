@@ -582,7 +582,8 @@ export interface FloorGeomContext {
  * Primary visible work is grounded / wall-mounted (`floor` / `wall`) so cutaway views show clean,
  * realistic MEP installation with zero floating ceiling clutter (docs/INTERIOR.md §4.3, D5).
  */
-export function floorMepPieces(ctx: FloorGeomContext, lv: number, ix: number, iz: number): IntBox[] {
+export function floorMepPieces(ctx: FloorGeomContext, lv: number, ix: number, iz: number): readonly IntBox[] { return bayPieces(ctx, 0, lv, ix, iz); }
+function mepPieces(ctx: FloorGeomContext, lv: number, ix: number, iz: number): IntBox[] {
   const out: IntBox[] = [];
   const y0 = ctx.levelY(lv - 1), h = ctx.storeyH(lv);
   const bx0 = ctx.xs[ix], bx1 = ctx.xs[ix + 1], bz0 = ctx.zs[iz], bz1 = ctx.zs[iz + 1];
@@ -703,11 +704,29 @@ export function floorMepPieces(ctx: FloorGeomContext, lv: number, ix: number, iz
 }
 
 /**
+ * A bay's MEP (`which` 0) or finish (1) pieces, worked out once: they follow from the building's fixed geometry alone
+ * (its bays, storey heights, column size and core), and a worker at work in the bay asks for them every step, the
+ * view every time it rebuilds. Kept by building and its core (the core is planned again once the tower crane's bay is
+ * known, Building.core); not saved — worked out again when first asked for after a load. Not to be written to.
+ */
+const BAY_PIECES = new WeakMap<FloorGeomContext, { core: CoreSpec; m: Map<number, readonly IntBox[]> }>();
+function bayPieces(ctx: FloorGeomContext, which: 0 | 1, lv: number, ix: number, iz: number): readonly IntBox[] {
+  let c = BAY_PIECES.get(ctx);
+  if (!c || c.core !== ctx.core) { c = { core: ctx.core, m: new Map() }; BAY_PIECES.set(ctx, c); }
+  // (storeys from −8 up, bays under 64 each way)
+  const k = (((lv + 8) * 64 + ix) * 64 + iz) * 2 + which;
+  let p = c.m.get(k);
+  if (!p) { p = which ? finishPieces(ctx, lv, ix, iz) : mepPieces(ctx, lv, ix, iz); c.m.set(k, p); }
+  return p;
+}
+
+/**
  * Emit all architectural interior finish pieces owned by fit bay `(ix, iz)` on storey `lv`.
  * Produces coherent, building-type-specific floor finishes, beam-aligned partition walls with doorways
  * & ajar doors, stair/atrium handrails, and built-in fixtures (zero floating L-slabs!).
  */
-export function floorFinishPieces(ctx: FloorGeomContext, lv: number, ix: number, iz: number): IntBox[] {
+export function floorFinishPieces(ctx: FloorGeomContext, lv: number, ix: number, iz: number): readonly IntBox[] { return bayPieces(ctx, 1, lv, ix, iz); }
+function finishPieces(ctx: FloorGeomContext, lv: number, ix: number, iz: number): IntBox[] {
   const out: IntBox[] = [];
   const y0 = ctx.levelY(lv - 1), h = ctx.storeyH(lv);
   const bx0 = ctx.xs[ix], bx1 = ctx.xs[ix + 1], bz0 = ctx.zs[iz], bz1 = ctx.zs[iz + 1];

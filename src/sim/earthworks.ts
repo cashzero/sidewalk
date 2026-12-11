@@ -558,6 +558,20 @@ export class Pit {
 
 }
 
+/** A zone's ways in and out as boxes, 2.5 m round each leg (Earthworks.workAreas: the trucks' way between the road and
+ *  a pit being dug). The zones are the site's fixed layout, so worked out once for each; not to be written to. */
+const WAY_RECTS = new WeakMap<object, Rect[]>();
+function wayRects(zone: (typeof ZONES)[number]): Rect[] {
+  let out = WAY_RECTS.get(zone);
+  if (out) return out;
+  out = [];
+  for (const path of [...zone.entries, ...zone.exits]) for (let k = 1; k < path.pts.length; k++) {
+    const a = path.pts[k - 1], b = path.pts[k];
+    out.push({ x0: Math.min(a.x, b.x) - 2.5, z0: Math.min(a.z, b.z) - 2.5, x1: Math.max(a.x, b.x) + 2.5, z1: Math.max(a.z, b.z) + 2.5 });
+  }
+  WAY_RECTS.set(zone, out);
+  return out;
+}
 export class Earthworks {
   pits: Record<string, Pit> = {};
   /** Where the stockpile's soil may lie: between R3 (half a metre off its edge) and the east fence, from the strip
@@ -721,7 +735,8 @@ export class Earthworks {
    * Where machines are at work now (docs/EARTHWORK.md, routing): a pit being dug (with the trucks' way in and out
    * of it), piled or rolled, ground being graded or rolled, the stockpile being spread, a pump and its mixers at a
    * pour. Vehicles crossing the site keep out of these if there is any other way, even where the ground would
-   * carry them; the loader tips no backfill inside one.
+   * carry them; the loader tips no backfill inside one. (The boxes are to read, not to write to: a zone's ways are the
+   * same boxes every time, wayRects.)
    */
   workAreas(w: World): Rect[] {
     const out: Rect[] = [];
@@ -730,7 +745,7 @@ export class Earthworks {
       if (t.state === 'pending' || t.state === 'done' || !t.agent) continue;
       if (t.type === 'spread') { out.push(this.stockRect); continue; }
       if ((t.type === 'grade' || t.type === 'compact') && t.d.rect && !t.d.road) { out.push(grow(t.d.rect as Rect, 2)); continue; }
-      const id = t.type === 'haul' ? (t.d.src === 'pit' ? t.d.pit : '') : ['dig', 'drivePile', 'pile', 'compact'].includes(t.type) ? (t.d.pit ?? t.b) : '';
+      const id = t.type === 'haul' ? (t.d.src === 'pit' ? t.d.pit : '') : t.type === 'dig' || t.type === 'drivePile' || t.type === 'pile' || t.type === 'compact' ? (t.d.pit ?? t.b) : '';
       const pit = id ? this.pits[id] : undefined;
       if (!pit) continue;
       // (piles are driven round the pit's edge, outside its area)
@@ -738,20 +753,14 @@ export class Earthworks {
       // (with 2 m round it: a truck loading at the edge stands out of it)
       out.push(grow(inner ?? pit.rect, t.type === 'drivePile' || t.type === 'pile' ? 3 : inner ? 2 : 3));
       // being dug: the trucks' way in and out between the road and the pit too (lane, ramp, holding bay)
-      if (zone && (t.type === 'dig' || t.type === 'haul')) {
-        for (const path of [...zone.entries, ...zone.exits]) for (let k = 1; k < path.pts.length; k++) {
-          const a = path.pts[k - 1], b = path.pts[k];
-          out.push({ x0: Math.min(a.x, b.x) - 2.5, z0: Math.min(a.z, b.z) - 2.5, x1: Math.max(a.x, b.x) + 2.5, z1: Math.max(a.z, b.z) + 2.5 });
-        }
-      }
+      if (zone && (t.type === 'dig' || t.type === 'haul')) { const ways = wayRects(zone); for (let k = 0; k < ways.length; k++) out.push(ways[k]); }
     }
     // a pour going on: the pump's station (outriggers out, boom up) and the mixers' bay
     for (const k in w.logistics.jobs) {
       const job = w.logistics.jobs[k];
-      for (const [id, m] of [[job.station, 6], [job.mixStation, 5]] as const) {
-        const p = zoneById.get(id)?.pose;
-        if (p) out.push({ x0: p.x - m, z0: p.z - m, x1: p.x + m, z1: p.z + m });
-      }
+      const ps = zoneById.get(job.station)?.pose, pm = zoneById.get(job.mixStation)?.pose;
+      if (ps) out.push({ x0: ps.x - 6, z0: ps.z - 6, x1: ps.x + 6, z1: ps.z + 6 });
+      if (pm) out.push({ x0: pm.x - 5, z0: pm.z - 5, x1: pm.x + 5, z1: pm.z + 5 });
       // and the holding bay beside it, where the next mixer stands (ZoneDef.holdLock)
       const en = zoneById.get(job.mixStation)?.entries[0], h = en?.hold !== undefined ? en.pts[en.hold] : undefined;
       if (h && zoneById.get(job.mixStation)?.holdLock) out.push({ x0: h.x - 5, z0: h.z - 5, x1: h.x + 5, z1: h.z + 5 });

@@ -93,6 +93,8 @@ export function extStairLocal(b: Building, y: number): { lx: number; lz: number 
   else if (t > 1 - E) lx = L - L * (t - 1 + E) / E;
   return { lx, lz };
 }
+/** Someone standing about with nothing to do looks for a vehicle coming their way every this many steps (0.2 s; docs/PERFORMANCE.md M6). */
+const IDLE_LOOK = 4;
 /** Someone on the exterior stair tower of `b` coming the other way somewhere between y0 and y1: the flights are
  *  single file, so `p` waits at the landing until they are off. */
 function extStairBusy(w: World, p: Worker, b: Building, y0: number, y1: number): boolean {
@@ -656,8 +658,9 @@ export class Worker extends Entity {
           }
         }
         this.anim = 'idle'; this.speed = 0;
-        // step out of the path of an oncoming vehicle before it reaches us
-        if (this.mode === 'g') {
+        // step out of the path of an oncoming vehicle before it reaches us (looked for every IDLE_LOOK steps, each
+        // person on a step of their own: it is seen 8 m off along its way, so a fraction of a second later at most)
+        if (this.mode === 'g' && (w.tick + this.id) % IDLE_LOOK === 0) {
           const oncoming = w.traffic.approachingVehicle(this.x, this.z);
           if (oncoming) { this.makeWay(w, oncoming); break; }
         }

@@ -9,6 +9,7 @@ import { BUILDINGS, PAD_SIZE, RETIRED_EAST_GATE, initialPads, padRect } from './
 import { defaultSite, legacySite, type SiteConfig } from './craneSite.ts';
 import { updateCraneWorks } from './craneWorks.ts';
 import { Terrain } from './terrain.ts';
+import type { PoseMemo } from './posePlan.ts';
 import { GroundNav, RoadNet } from './nav.ts';
 import { Locks } from './locks.ts';
 import { Entity } from './entity.ts';
@@ -89,6 +90,9 @@ export class World {
   /** Manoeuvre search pose checks still to be had this step by plans worked out over several steps (Vehicle.planPaced;
    *  reset every step, so never saved). */
   planLeft = 0;
+  /** Manoeuvre searches remembered (src/sim/posePlan.ts, PoseMemo; docs/PERFORMANCE.md P7): saved, since a search
+   *  remembered costs a plan none of its step's share — a world loaded has to remember the same ones. */
+  poseMemo: PoseMemo[] = [];
   terrain = new Terrain();
   nav: GroundNav;
   roads = new RoadNet();
@@ -205,7 +209,7 @@ export class World {
     this.clock.minOfDay = tm % (24 * 60);
     this.clock.hour = Math.floor(this.clock.minOfDay / 60);
     this.updateWeather(dt);
-    for (const e of this.list) e.snapshot();
+    for (let i = 0; i < this.list.length; i++) this.list[i].snapshot();
     this.nav.syncTerrain();
     this.traffic.prepare(this);
     if (this.tick % 10 === 0) {
@@ -228,7 +232,7 @@ export class World {
       }
       if (e.active || (e as Vehicle).offsite || e.kind === 'worker') e.update(this, dt);
     }
-    for (const e of this.list) if (e.wait !== e.waitOf) { e.waitOf = e.wait; e.waitSince = this.gm; }
+    for (let i = 0; i < this.list.length; i++) { const e = this.list[i]; if (e.wait !== e.waitOf) { e.waitOf = e.wait; e.waitSince = this.gm; } }
     this.logistics.tickPours(this, dt);
     this.traffic.updateCity(this, dt);
     this.stats.accumulate(this, dt);
@@ -237,8 +241,10 @@ export class World {
   }
   private cleanup() {
     let any = false;
-    for (const e of this.list) if (e.removed) { any = true; this.locks.releaseAll(e.id); this.map.delete(e.id); for (const t of this.tasks.list()) if (t.agent === e.id && t.state !== 'done') this.tasks.release(this, t); }
-    if (any) this.list = this.list.filter((e) => !e.removed);
+    for (let i = 0; i < this.list.length; i++) if (this.list[i].removed) { any = true; break; }
+    if (!any) return;
+    for (const e of this.list) if (e.removed) { this.locks.releaseAll(e.id); this.map.delete(e.id); for (const t of this.tasks.list()) if (t.agent === e.id && t.state !== 'done') this.tasks.release(this, t); }
+    this.list = this.list.filter((e) => !e.removed);
   }
   private costs(dt: number) {
     this.costT += dt / TS;
@@ -308,7 +314,7 @@ export class World {
     const ents = this.list.filter((e) => !e.removed).map((e) => ({ c: e.kind, d: e }));
     const data = {
       v: 2, seed: this.seed, startDay: this.startDay, site: this.site, t: this.t, tick: this.tick, rng: this.rng.s, nextId: this.nextId, nextWP: this.nextWP,
-      terrain: this.terrain.toJSON(), roads: this.roads.toJSON(), locks: this.locks.m, ents,
+      terrain: this.terrain.toJSON(), roads: this.roads.toJSON(), locks: this.locks.m, ents, poseMemo: this.poseMemo,
       tasks: { tasks: this.tasks.tasks, nextId: this.tasks.nextId }, wps: this.wps,
       buildings: this.buildings.map((b) => ({ id: b.id, elems: b.elems, priority: b.priority, complete: b.complete, navBlocked: b.navBlocked })),
       inv: { cost: this.inv.cost, stores: this.inv.stores, orders: this.inv.orders, nextOrder: this.inv.nextOrder, spent: this.inv.spent, daily: this.inv.daily, ledger: this.inv.ledger, formworkOwned: this.inv.formworkOwned },
@@ -325,6 +331,7 @@ export class World {
     rebuild(this); // creates buildings, pits, static nav
     this.seed = d.seed ?? this.seed; this.startDay = d.startDay ?? 1; this.t = d.t; this.tick = d.tick; this.rng.s = d.rng; this.nextId = d.nextId; this.nextWP = d.nextWP;
     this.terrain.load(d.terrain); this.roads.loadJSON(d.roads); this.locks.m = d.locks;
+    this.poseMemo = d.poseMemo ?? [];
     // saves from before the site had a single gate still carry the east gate's road tiles
     const eg = RETIRED_EAST_GATE.gate;
     if (this.roads.at(eg[0], eg[1]) === 3) for (const [i, j] of RETIRED_EAST_GATE.tiles) this.roads.set(i, j, 0);

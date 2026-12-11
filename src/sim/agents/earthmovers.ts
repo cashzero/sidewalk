@@ -2,7 +2,7 @@ import type { World } from '../world.ts';
 import type { Task } from '../tasks.ts';
 import { Vehicle, V_FREE, keepRight, onRoad, rerouteOffroad, vehicleMask, type Chunk } from '../vehicle.ts';
 import type { Entity } from '../entity.ts';
-import { planPose, bodyFits, bodyRig, type PoseRig, type PosePlan } from '../posePlan.ts';
+import { numSig, planPose, bodyFits, bodyRig, type PoseRig, type PosePlan } from '../posePlan.ts';
 import { maneuver, ROAD } from '../maneuver.ts';
 import type { Pose } from '../reedsShepp.ts';
 import { angleDiff, approach, approachAngle, clamp, type Rect } from '../../core/math.ts';
@@ -1070,8 +1070,8 @@ function truckFits(w: World, v: { halfL: number; halfW: number; rearExtent(): nu
     return d2 > clr2 * (1 + 1e-9) ? true : d2 < clr2 * (1 - 1e-9) ? false : Math.hypot(dx, dz) >= clr;
   };
   // (a body whose centre is further than its reach and clr from the excavator is clear of it at every point)
-  const far = (x: number, z: number, reach: number) => {
-    const t = clamp(((x - ax) * ux + (z - az) * uz) / uu, 0, 1);
+  const far = (p: { x: number; z: number }, reach: number) => {
+    const x = p.x, z = p.z, t = clamp(((x - ax) * ux + (z - az) * uz) / uu, 0, 1);
     const dx = x - ax - ux * t, dz = z - az - uz * t, lim = reach + clr + 1e-6;
     return dx * dx + dz * dz > lim * lim;
   };
@@ -1112,7 +1112,9 @@ function truckRig(w: World, v: Vehicle, exc: Vehicle | undefined, ahead: boolean
     return hold ? { ...rig, veh: combineMask(rig.veh, hold) ?? rig.veh } : rig;
   }
   const rig = bodyRig(w, v, ahead, undefined, exc.id), f = truckFits(w, v, exc);
-  return { ...rig, ...(hold ? { veh: combineMask(rig.veh, hold) ?? rig.veh } : {}), fits: (m, road) => f(m, road) };
+  // (its checks depend on where the excavator stands besides: PoseRig.memo)
+  const memo = rig.memo && { ...rig.memo, tag: rig.memo.tag + '|exc', dyn: numSig([exc.x, exc.z, exc.yaw, exc.halfL, exc.halfW, exc.rearExtent()]) };
+  return { ...rig, ...(hold ? { veh: combineMask(rig.veh, hold) ?? rig.veh } : {}), fits: (m, road) => f(m, road), memo };
 }
 /**
  * What a dump truck's way onto loading spot `s` beside excavator `exc` in `pit` costs (src/sim/maneuver.ts's costs),
@@ -1918,6 +1920,8 @@ function wayBox(zn: (typeof ZONES)[number]): number[] {
   wayBoxes.set(zn, b);
   return b;
 }
+/** A machine parked with nothing to do looks into whether it is in the way every this many steps (1 s; parkClear). */
+const PARK_LOOK = 20;
 /** Parked with nothing to do where it is in the way (parkedInWay: on a bay or a way in, in an area where another
  *  machine is at work or is to work, by a pit or a building), once it has stood there a few seconds: off to the
  *  nearest open ground within 45 m, clear of all of it with half a metre to spare — so that, there, it is in nobody's
@@ -1926,6 +1930,9 @@ function wayBox(zn: (typeof ZONES)[number]): number[] {
  *  Bulldozer.update.) */
 function parkClear(w: World, self: Vehicle, cls: 1 | 2, go: (x: number, z: number) => void): boolean {
   if (self.taskId || !self.arrived || self.leaving || self.stateT < 5) return false;
+  // (looked into once a second, each machine on a step of its own: it has stood there five already, and with nowhere
+  // to go it would scan the ground about it every step — docs/PERFORMANCE.md M6)
+  if ((w.tick + self.id) % PARK_LOOK !== 0) return false;
   const areas = w.earth.workAreas(w);
   if (!parkedInWay(w, self, self.x, self.z, 0, areas)) return false;
   // (room for its body whichever way it ends up facing: no prop, shed or slope under any of it — the centre's cell

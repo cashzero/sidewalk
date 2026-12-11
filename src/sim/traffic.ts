@@ -24,32 +24,44 @@ function segDist(px: number, pz: number, ax: number, az: number, bx: number, bz:
  *  a map. `near` meets cells column by column and, within one, bodies in the order they were added. */
 class Grid {
   private cells: Entity[][] = Array.from({ length: GW * GH }, () => []);
-  private used: number[] = [];
+  /** How many of a cell's bodies are this step's: its array is written over from the start, not emptied (emptying one
+   *  gives up its storage, made again at the next body: every cell in use, every step). What lies past the count is
+   *  left over from earlier steps and never read. */
+  private count = new Int32Array(GW * GH);
+  private used = new Int32Array(GW * GH);
+  private usedN = 0;
   private far = new Map<number, Entity[]>();
   clear() {
-    for (const c of this.used) this.cells[c].length = 0;
-    this.used.length = 0;
-    this.far.clear();
+    for (let k = 0; k < this.usedN; k++) this.count[this.used[k]] = 0;
+    this.usedN = 0;
+    if (this.far.size) this.far.clear();
   }
-  private at(cx: number, cz: number, make: boolean): Entity[] | undefined {
-    const i = cx - GX0, j = cz - GZ0;
+  add(e: Entity) {
+    const cx = Math.floor(e.x / CELL), cz = Math.floor(e.z / CELL), i = cx - GX0, j = cz - GZ0;
     if (i >= 0 && i < GW && j >= 0 && j < GH) {
-      const c = i * GH + j, arr = this.cells[c];
-      if (make && !arr.length) this.used.push(c);
-      return arr;
+      const c = i * GH + j, n = this.count[c];
+      if (!n) this.used[this.usedN++] = c;
+      this.cells[c][n] = e; this.count[c] = n + 1;
+      return;
     }
     const k = (cx + 50) * 1000 + (cz + 50);
     let arr = this.far.get(k);
-    if (!arr && make) { arr = []; this.far.set(k, arr); }
-    return arr;
+    if (!arr) { arr = []; this.far.set(k, arr); }
+    arr.push(e);
   }
-  add(e: Entity) { this.at(Math.floor(e.x / CELL), Math.floor(e.z / CELL), true)!.push(e); }
   near(x: number, z: number, r: number, out: Entity[]) {
     out.length = 0;
     const c0 = Math.floor((x - r) / CELL), c1 = Math.floor((x + r) / CELL);
     const d0 = Math.floor((z - r) / CELL), d1 = Math.floor((z + r) / CELL);
     for (let cx = c0; cx <= c1; cx++) for (let cz = d0; cz <= d1; cz++) {
-      const arr = this.at(cx, cz, false); if (arr) for (let i = 0; i < arr.length; i++) out.push(arr[i]);
+      const i = cx - GX0, j = cz - GZ0;
+      if (i >= 0 && i < GW && j >= 0 && j < GH) {
+        const c = i * GH + j, arr = this.cells[c];
+        for (let q = 0, n = this.count[c]; q < n; q++) out.push(arr[q]);
+      } else if (this.far.size) {
+        const arr = this.far.get((cx + 50) * 1000 + (cz + 50));
+        if (arr) for (let q = 0; q < arr.length; q++) out.push(arr[q]);
+      }
     }
     return out;
   }
@@ -91,7 +103,8 @@ export class Traffic {
     for (const a of this.samp.values()) this.pool.push(a);
     this.samp.clear();
     w.roads.load.fill(0);
-    for (const e of w.list) {
+    for (let li = 0; li < w.list.length; li++) {
+      const e = w.list[li];
       if (!e.active || e.removed) continue;
       if (!this.isBody(e)) continue;
       this.bodies.add(e);
@@ -137,7 +150,8 @@ export class Traffic {
   /** Active vehicle whose body (grown by `m` m) contains ground point (x, z), or null. */
   inVehicle(x: number, z: number, m = 0.55): Vehicle | null {
     const near = this.vehicles.near(x, z, 10, this.tmp);
-    for (const o of near) {
+    for (let ni = 0; ni < near.length; ni++) {
+      const o = near[ni];
       if (!(o instanceof Vehicle) || o.removed || !o.active || o.offsite || o.kind === 'towerCrane' || o.kind === 'hoist') continue;
       const fx = Math.sin(o.yaw), fz = Math.cos(o.yaw), dx = x - o.x, dz = z - o.z;
       const f = dx * fx + dz * fz, l = Math.abs(dx * fz - dz * fx);
@@ -148,7 +162,8 @@ export class Traffic {
   /** Moving vehicle whose imminent path (within 8 m ahead) sweeps through ground point (x, z), or null. */
   approachingVehicle(x: number, z: number, margin = 0.85): Vehicle | null {
     const near = this.vehicles.near(x, z, 14, this.tmp);
-    for (const o of near) {
+    for (let ni = 0; ni < near.length; ni++) {
+      const o = near[ni];
       if (!(o instanceof Vehicle) || o.removed || !o.active || o.offsite || o.kind === 'car' || Math.abs(o.speed) < 0.25) continue;
       const S = this.samp.get(o.id);
       if (!S || !S.length) continue;
@@ -180,7 +195,8 @@ export class Traffic {
     if (rEnd > 0) { ub[0] = Math.min(ub[0], rb[0]); ub[1] = Math.min(ub[1], rb[1]); ub[2] = Math.max(ub[2], rb[2]); ub[3] = Math.max(ub[3], rb[3]); }
     const frontR = Math.abs(v.moveDir) === 1 ? Math.max(v.rearExtent(), v.halfL) + 1.0 + v.halfW + 0.85 + CULL : Infinity;
     const near = this.near(v.x, v.z, look + 12, this.tmp);
-    for (const o of near) {
+    for (let ni = 0; ni < near.length; ni++) {
+      const o = near[ni];
       if (o === v || o.id === v.ignoreId || (o as any).ignoreId === v.id) continue;
       if (Math.abs(o.y - v.y) > 2.5) continue;
       const isW = o.kind === 'worker';
@@ -271,7 +287,8 @@ export class Traffic {
     const nx1 = x + fx * 0.35, nz1 = z + fz * 0.35;
     const nx2 = x + fx * 0.85, nz2 = z + fz * 0.85;
     const near = this.vehicles.near(x, z, 18, this.tmp);
-    for (const o of near) {
+    for (let ni = 0; ni < near.length; ni++) {
+      const o = near[ni];
       if (o.id === selfId || !(o instanceof Vehicle) || o.removed || !o.active || o.offsite || o.kind === 'towerCrane' || o.kind === 'hoist') continue;
       const ofx = Math.sin(o.yaw), ofz = Math.cos(o.yaw), m = 0.55;
       const inO = (px: number, pz: number) => {
