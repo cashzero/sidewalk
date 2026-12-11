@@ -586,7 +586,12 @@ export class Excavator extends Vehicle {
         const bx = truck.x - Math.sin(truck.yaw) * 1.6, bz = truck.z - Math.cos(truck.yaw) * 1.6;
         const { swing, r } = this.rel(bx, bz);
         this.setState('loading');
-        if (this.pose(w, dt, swing, r, truck.y - this.y + 4.1, CURL_MAX)) this.phase = 'dump';
+        // (or as near over the bed as the ground lets it get, swung round: held short of it — a bank or the pit's
+        // wall beside the truck in the way of the bucket — and no further to go)
+        const pr = this.pr, ph = this.ph, h = truck.y - this.y + 4.1;
+        if (this.pose(w, dt, swing, r, h, CURL_MAX)
+          || (this.stateT > 1 && Math.abs(angleDiff(this.swing, swing)) < 0.03 && Math.hypot(r - this.pr, h - this.ph) > 0.06
+            && Math.hypot(this.pr - pr, this.ph - ph) < 1e-3)) this.phase = 'dump';
         return true;
       }
       case 'dump': {
@@ -594,9 +599,17 @@ export class Excavator extends Vehicle {
         const tid = bay ? (w.locks.m['slot:' + this.id]?.holders[0] ?? 0) : pit.loading[this.id];
         const truck = tid && pit.loading[this.id] === tid ? (w.ent(tid) as DumpTruck | undefined) : undefined;
         // soil pours out once the bucket has opened past ~1.1 rad, landing in the bed as it goes
-        const done = this.pose(w, dt, this.swing, this.pr, this.ph, -0.9, 0.01);
-        const pour = done ? this.fill : this.bucket < 1.1 ? Math.min(this.fill, 0.85 * dt) : 0;
+        const c0 = this.bucket, pr = this.pr, ph = this.ph;
+        const opened = this.pose(w, dt, this.swing, this.pr, this.ph, -0.9, 0.01);
+        // (held from opening any further by the ground its teeth would go into — the pit's wall beside the truck: not
+        // yet open enough to pour, the arm tip draws back and up, clear of it; open enough, or with nowhere to draw
+        // back to either, it pours from as far open as it gets)
+        const still = () => Math.abs(this.bucket - c0) < 1e-4 && Math.hypot(this.pr - pr, this.ph - ph) < 1e-4;
+        let held = !opened && still();
+        if (held && this.bucket >= 1.1) { this.pose(w, dt, this.swing, this.pr - 0.6, this.ph + 0.6, c0, 0.6); held = still(); }
+        const pour = opened ? this.fill : this.bucket < 1.1 || held ? Math.min(this.fill, 0.85 * dt) : 0;
         if (pour > 0) { this.fill -= pour; if (truck) truck.load += pour * BUCKET_VOL; }
+        const done = opened || (held && this.fill <= 1e-9);
         if (done) {
           this.fill = 0; this.phase = 'select';
           if (truck && truck.load >= TRUCK_SOIL_CAP - BUCKET_VOL * 0.6) truck.loaded = true;

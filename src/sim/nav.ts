@@ -44,6 +44,9 @@ class Heap {
   }
 }
 
+/** A search that runs out within this many cells stands in a pocket (GroundNav.find), left over at most POCKET_OUT
+ *  cells of ground fit to drive on (pocketExit). */
+const POCKET_CELLS = 16, POCKET_OUT = 8;
 export class GroundNav {
   stat = new Uint8Array(NW * NH);     // bit0 worker block, bit1 vehicle block
   /** `stat` but for the storage pads (Blocker.pad): see passableBare. */
@@ -181,6 +184,46 @@ export class GroundNav {
     if (this.stat[i] & (cls === 0 ? 1 : 2)) return 1;
     return this.raw[cls][i] ? 3 : 2;
   }
+  /** The way out of the pocket `start` stands in (the cells the last search closed, generation `gen`) over ground fit to
+   *  drive on (raw), to the nearest passable cell beyond it, as cell centres; or null. Only through the margin of
+   *  ground too steep (its cells away from anything static: the margin round a prop or a wall stays), at most
+   *  POCKET_OUT cells, never into `avoid` nor across its corners. Vehicles only: people have no margin. */
+  private pocketExit(start: number, cls: NavClass, gen: number, avoid?: Uint8Array): V2[] | null {
+    const raw = this.raw[cls], p = this.pass[cls], bit = cls === 0 ? 1 : 2;
+    const clearOfStatic = (cx: number, cz: number) => {
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = cx + dx, nz = cz + dz;
+        if (nx >= 0 && nz >= 0 && nx < NW && nz < NH && (this.stat[nz * NW + nx] & bit)) return false;
+      }
+      return true;
+    };
+    const from = new Map<number, number>([[start, -1]]);
+    let ring = [start];
+    for (let d = 0; d < POCKET_OUT && ring.length; d++) {
+      const next: number[] = [];
+      for (const cur of ring) {
+        const cx = cur % NW, cz = (cur / NW) | 0;
+        for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dz) continue;
+          const nx = cx + dx, nz = cz + dz;
+          if (nx < 0 || nz < 0 || nx >= NW || nz >= NH) continue;
+          const ni = nz * NW + nx;
+          if (from.has(ni) || !raw[ni] || (avoid && avoid[ni])) continue;
+          const sa = cz * NW + nx, sb = nz * NW + cx;
+          if (dx && dz && (!raw[sa] || !raw[sb] || (avoid && (avoid[sa] || avoid[sb])))) continue;   // no corner cutting
+          if (p[ni] && this.closed[ni] !== gen) {
+            const way: V2[] = [this.center(ni)];
+            for (let c = cur; c !== start; c = from.get(c)!) way.unshift(this.center(c));
+            return way;
+          }
+          if (p[ni] || !clearOfStatic(nx, nz)) continue;
+          from.set(ni, cur); next.push(ni);
+        }
+      }
+      ring = next;
+    }
+    return null;
+  }
   nearestPassable(x: number, z: number, cls: NavClass, maxR = 6): V2 | null {
     const [cx, cz] = this.cellOf(x, z);
     for (let r = 0; r <= maxR; r++) {
@@ -285,8 +328,9 @@ export class GroundNav {
   }
 
   /** A* from (sx,sz) to (gx,gz). Returns smoothed waypoint list (excluding start) or null. `avoid` (bodyMask) closes
-   *  more cells (the start excepted: a vehicle may begin next to another); a goal inside it has no path. */
-  find(sx: number, sz: number, gx: number, gz: number, cls: NavClass, maxExpand = 14000, avoid?: Uint8Array): V2[] | null {
+   *  more cells (the start excepted: a vehicle may begin next to another); a goal inside it has no path. `pocket`:
+   *  whether a vehicle boxed in a pocket of a few cells may leave it over the ground itself (pocketExit). */
+  find(sx: number, sz: number, gx: number, gz: number, cls: NavClass, maxExpand = 14000, avoid?: Uint8Array, pocket = true): V2[] | null {
     const p = this.pass[cls];
     let [scx, scz] = this.cellOf(sx, sz);
     let [gcx, gcz] = this.cellOf(gx, gz);
@@ -338,7 +382,15 @@ export class GroundNav {
         }
       }
     }
-    if (!found) return null;
+    if (!found) {
+      // (the search ran out within a few cells: it stands in a pocket the margin closes all round — a machine on a mound
+      // of the soil it dug from round itself. Out of it over the ground itself to the nearest cell beyond, and on)
+      if (!pocket || cls === 0 || expanded > POCKET_CELLS) return null;
+      const out = this.pocketExit(start, cls, gen, avoid);
+      const last = out && out[out.length - 1];
+      const rest = last && this.find(last.x, last.z, gx, gz, cls, maxExpand, avoid, false);
+      return rest ? [...(lead ? [lead] : []), ...out!, ...rest] : null;
+    }
     const cells: number[] = [];
     for (let c = goal; c !== -1; c = this.par[c]) cells.push(c);
     cells.reverse();
