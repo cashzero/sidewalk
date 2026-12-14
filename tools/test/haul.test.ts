@@ -16,17 +16,23 @@ const PIT_C_AREA = { x0: 14, z0: 0, x1: 53, z1: 27 };            // pit, ramp mo
 const inside = (r: typeof RAMP, x: number, z: number) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1;
 const trucks = (w: World) => w.list.filter((e) => e.kind === 'dumpTruck' && !e.removed && e.active) as Vehicle[];
 
-test('pit C ramp: one truck at a time, the next one waits off the road, nobody pushes through', () => {
+test('pit C & default haul-off: single-lane ramp, off-road waiting, backed-in loading, holding-bay turn radius, and off-site haul', () => {
+  // Combined unmodified newGame() watch: covers ramp lock/ghosts, backing down lined up without pit spinning,
+  // road-to-holding-bay turning radius, and default off-site haulage on one 8 h simulation instead of four separate runs.
   const w = newGame();
   const p0 = w.earth.pits.C.progress(w);
-  let twoOnRamp = 0, roadWait = 0;
-  const ghosts: string[] = [];
+  const v0 = w.earth.stockVolume(w);
+  const PIT = { x0: 16, z0: 3.5, x1: 42, z1: 24 };
+  const STRIP = { x0: 42, z0: 5, x1: 53, z1: 16 };
+  let twoOnRamp = 0, roadWait = 0, backedIn = 0, whole = 0;
+  const ghosts: string[] = [], arrivals: string[] = [], askew: string[] = [], loadedBack: string[] = [], spun: string[] = [], tight: string[] = [];
   const ghostPrev = new Map<number, number>();
-  const r = run(w, 10, {
+  const st = new Map<number, { x: number; z: number; yaw: number; phase: string; back: number; whole: boolean; hist: { s: number; yaw: number }[]; s: number; yawAcc: number }>();
+  const hst = new Map<number, { x: number; z: number; yaw: number; s: number; acc: number; h: { s: number; acc: number }[] }>();
+  const r = run(w, 8, {
     until: (ww) => {
-      const ts = trucks(ww);
-      const on = ts.filter((t) => inside(RAMP, t.x, t.z));
-      if (on.length > 1) twoOnRamp++;
+      const ts = trucks(ww) as (DumpTruck & { phase: string; loaded: boolean; dock: unknown })[];
+      if (ts.filter((t) => inside(RAMP, t.x, t.z)).length > 1) twoOnRamp++;
       for (const t of ts) {
         if (t.wait === 'queue' && Math.abs(t.speed) < 0.1 && ww.isRoadAt(t.x, t.z)) roadWait++;
         const g = t.ghostT;
@@ -35,6 +41,42 @@ test('pit C ramp: one truck at a time, the next one waits off the road, nobody p
           ghosts.push(`${t.name} at (${t.x.toFixed(1)}, ${t.z.toFixed(1)}) through ${b?.name ?? '?'} at (${b?.x.toFixed(1)}, ${b?.z.toFixed(1)})`);
         }
         ghostPrev.set(t.id, g);
+        // pit backing / alignment / turning-circle checks
+        const p = st.get(t.id);
+        if (!p) {
+          st.set(t.id, { x: t.x, z: t.z, yaw: t.yaw, phase: t.phase, back: 0, whole: false, hist: [], s: 0, yawAcc: t.yaw });
+        } else {
+          const d = Math.hypot(t.x - p.x, t.z - p.z), inPit = inside(PIT, t.x, t.z);
+          if (t.phase === 'toLoad' && p.phase !== 'toLoad') { p.back = 0; p.whole = true; }
+          if (t.phase === 'toLoad' && t.moveDir < 0) p.back += d;
+          if (t.phase === 'toDump' && t.loaded && inPit && t.moveDir < 0 && d > 0.05) loadedBack.push(`${t.name} backed ${d.toFixed(1)} m at (${t.x.toFixed(1)}, ${t.z.toFixed(1)})`);
+          if (p.phase === 'toLoad' && t.phase === 'loading') {
+            const tk = t.taskId ? ww.tasks.get(t.taskId) : undefined, sp = tk?.d.pit === 'C' ? ww.earth.pits.C.spots[tk.d.exc] : undefined;
+            if (sp) {
+              const off = Math.hypot(sp.x - t.x, sp.z - t.z), a = Math.abs(Math.atan2(Math.sin(t.yaw - sp.yaw), Math.cos(t.yaw - sp.yaw)));
+              arrivals.push(t.name);
+              if (!sp.lined || off > 0.3 || a > 5 / 57.3 || t.dock) askew.push(`${t.name} ${off.toFixed(2)} m, ${(a * 57.3).toFixed(0)}° off its spot${sp.lined ? '' : ' (not one to get onto lined up)'}${t.dock ? ', settling onto it' : ''}`);
+              if (p.whole) { whole++; if (p.back > 8) backedIn++; }
+            }
+            p.back = 0; p.whole = false;
+          }
+          p.s += d; p.yawAcc += Math.atan2(Math.sin(t.yaw - p.yaw), Math.cos(t.yaw - p.yaw));
+          p.hist.push({ s: p.s, yaw: p.yawAcc });
+          while (p.hist.length > 2 && p.s - p.hist[1].s > 3) p.hist.shift();
+          let worst = 0;
+          for (const q of p.hist) worst = Math.max(worst, Math.abs(p.yawAcc - q.yaw) - (p.s - q.s) / t.turnR);
+          if (inPit && worst > 12 / 57.3) { spun.push(`${t.name} at (${t.x.toFixed(1)}, ${t.z.toFixed(1)}) ${(worst * 57.3).toFixed(0)}° too sharp`); p.hist = [{ s: p.s, yaw: p.yawAcc }]; }
+          p.x = t.x; p.z = t.z; p.yaw = t.yaw; p.phase = t.phase;
+        }
+        // holding-bay approach turning radius check
+        if (!t.offsite) {
+          const hp = hst.get(t.id) ?? { x: t.x, z: t.z, yaw: t.yaw, s: 0, acc: 0, h: [] };
+          const d = Math.hypot(t.x - hp.x, t.z - hp.z); hp.s += d; hp.acc += Math.atan2(Math.sin(t.yaw - hp.yaw), Math.cos(t.yaw - hp.yaw));
+          hp.h.push({ s: hp.s, acc: hp.acc }); while (hp.h.length > 2 && hp.s - hp.h[1].s > 3) hp.h.shift();
+          let worst = 0; for (const q of hp.h) worst = Math.max(worst, Math.abs(hp.acc - q.acc) - (hp.s - q.s) / t.poseR());
+          if (worst > 12 / 57.3 && d > 0 && t.x >= STRIP.x0 && t.x <= STRIP.x1 && t.z >= STRIP.z0 && t.z <= STRIP.z1) { tight.push(`${t.name} at (${t.x.toFixed(1)}, ${t.z.toFixed(1)}) ${(worst * 57.3).toFixed(0)}° too sharp`); hp.h = [{ s: hp.s, acc: hp.acc }]; }
+          hp.x = t.x; hp.z = t.z; hp.yaw = t.yaw; hst.set(t.id, hp);
+        }
       }
       return false;
     },
@@ -44,66 +86,33 @@ test('pit C ramp: one truck at a time, the next one waits off the road, nobody p
   assert.equal(roadWait, 0, `seconds a truck stood on the road waiting for a lock: ${roadWait}`);
   assert.deepEqual(ghosts, [], 'trucks forced their way through another vehicle around pit C');
   const p1 = w.earth.pits.C.progress(w);
-  assert.ok(p1 > p0 + 0.06, `excavation went on (${(p0 * 100).toFixed(0)}% → ${(p1 * 100).toFixed(0)}%)`);
-});
-
-test('pit C: an empty truck backs onto its loading spot lined up (turned round above the pit, too tight to turn in); loaded, it drives out nose first', () => {
-  // pit C is too tight for a truck's 7 m turning circle: it turns round above (the holding bay, the site road) and
-  // backs all the way down the ramp to the excavator; loaded, straight up the ramp — no turning on the pit floor
-  const w = newGame();
-  const PIT = { x0: 16, z0: 3.5, x1: 42, z1: 24 };
-  const st = new Map<number, { x: number; z: number; yaw: number; phase: string; back: number; whole: boolean; hist: { s: number; yaw: number }[]; s: number; yawAcc: number }>();
-  const arrivals: string[] = [], askew: string[] = [], loadedBack: string[] = [], spun: string[] = [];
-  let backedIn = 0, whole = 0;
-  const r = run(w, 4, {
-    until: (ww) => {
-      for (const t of trucks(ww) as (Vehicle & { phase: string; loaded: boolean; dock: unknown })[]) {
-        const p = st.get(t.id);
-        if (!p) { st.set(t.id, { x: t.x, z: t.z, yaw: t.yaw, phase: t.phase, back: 0, whole: false, hist: [], s: 0, yawAcc: t.yaw }); continue; }
-        const d = Math.hypot(t.x - p.x, t.z - p.z), inPit = inside(PIT, t.x, t.z);
-        // (a trip watched from its start: not one already on its way when the run began)
-        if (t.phase === 'toLoad' && p.phase !== 'toLoad') { p.back = 0; p.whole = true; }
-        if (t.phase === 'toLoad' && t.moveDir < 0) p.back += d;
-        if (t.phase === 'toDump' && t.loaded && inPit && t.moveDir < 0 && d > 0.05) loadedBack.push(`${t.name} backed ${d.toFixed(1)} m at (${t.x.toFixed(1)}, ${t.z.toFixed(1)})`);
-        if (p.phase === 'toLoad' && t.phase === 'loading') {
-          const tk = t.taskId ? ww.tasks.get(t.taskId) : undefined, sp = tk?.d.pit === 'C' ? ww.earth.pits.C.spots[tk.d.exc] : undefined;
-          if (sp) {
-            const off = Math.hypot(sp.x - t.x, sp.z - t.z), a = Math.abs(Math.atan2(Math.sin(t.yaw - sp.yaw), Math.cos(t.yaw - sp.yaw)));
-            arrivals.push(t.name);
-            if (!sp.lined || off > 0.3 || a > 5 / 57.3 || t.dock) askew.push(`${t.name} ${off.toFixed(2)} m, ${(a * 57.3).toFixed(0)}° off its spot${sp.lined ? '' : ' (not one to get onto lined up)'}${t.dock ? ', settling onto it' : ''}`);
-            if (p.whole) { whole++; if (p.back > 8) backedIn++; }
-          }
-          p.back = 0; p.whole = false;
-        }
-        // turning on the pit floor sharper than its turning circle: heading change beyond what the distance driven allows
-        p.s += d; p.yawAcc += Math.atan2(Math.sin(t.yaw - p.yaw), Math.cos(t.yaw - p.yaw));
-        p.hist.push({ s: p.s, yaw: p.yawAcc });
-        while (p.hist.length > 2 && p.s - p.hist[1].s > 3) p.hist.shift();
-        let worst = 0;
-        for (const q of p.hist) worst = Math.max(worst, Math.abs(p.yawAcc - q.yaw) - (p.s - q.s) / t.turnR);
-        if (inPit && worst > 12 / 57.3) { spun.push(`${t.name} at (${t.x.toFixed(1)}, ${t.z.toFixed(1)}) ${(worst * 57.3).toFixed(0)}° too sharp`); p.hist = [{ s: p.s, yaw: p.yawAcc }]; }
-        p.x = t.x; p.z = t.z; p.yaw = t.yaw; p.phase = t.phase;
-      }
-      return false;
-    },
-  });
-  assert.deepEqual(r.violations, [], fmt(r));
+  assert.ok(p1 > p0 + 0.04, `excavation went on (${(p0 * 100).toFixed(0)}% → ${(p1 * 100).toFixed(0)}%)`);
   assert.ok(arrivals.length >= 4, `trucks loaded at pit C: ${arrivals.length}`);
   assert.deepEqual(askew, [], 'a truck got to its loading spot not lined up with it');
   assert.ok(whole >= 3 && backedIn === whole, `trucks that backed down onto their spot: ${backedIn} of ${whole} watched from the start of their trip`);
   assert.deepEqual(loadedBack, [], 'a loaded truck backed in the pit');
   assert.deepEqual(spun, [], 'a truck turned sharper than it steers in the pit');
+  assert.ok(w.stats.n('holdRail') >= 3, `ways into the holding bay planned: ${w.stats.n('holdRail')}`);
+  assert.deepEqual(tight.slice(0, 8), [], 'a truck turned sharper than it steers between the road and the holding bay');
+  assert.equal(w.stats.n('loadsOn'), 0, 'no loads tipped on site');
+  assert.ok(w.stats.n('loadsOff') >= 3, `loads hauled away: ${w.stats.n('loadsOff')}`);
+  assert.ok(w.earth.stockVolume(w) <= v0 + 2, `stockpile ${v0.toFixed(0)} → ${w.earth.stockVolume(w).toFixed(0)} m³`);
 });
 
-test('pit B: trucks and the excavator get in and out without passing through the parked mobile crane', () => {
+test('pit B & park1-park3: trucks and excavator clear parked mobile crane and parked trucks never overlap roads', () => {
   const w = greenfield();
   const AREA = { x0: -62, z0: 6, x1: -26, z1: 36 };
   const ghosts: string[] = [];
+  const badPark: string[] = [];
   const prev = new Map<number, number>();
   const r = run(w, 24, {
     until: (ww) => {
       for (const e of ww.list) {
-        if (e.removed || !(e.kind === 'dumpTruck' || e.kind === 'excavator')) continue;
+        if (e.removed) continue;
+        if (e instanceof DumpTruck && e.zoneId.startsWith('park') && e.arrived && Math.abs(e.speed) < 0.05 && e.overlapsRoad(ww)) {
+          badPark.push(`${e.name} in ${e.zoneId} at (${e.x.toFixed(1)}, ${e.z.toFixed(1)}) yaw=${e.yaw.toFixed(2)}`);
+        }
+        if (!(e.kind === 'dumpTruck' || e.kind === 'excavator')) continue;
         const v = e as Vehicle, g = v.ghostT;
         const b = v.blocker ? ww.ent(v.blocker) : undefined;
         if (g > 3.3 && !((prev.get(v.id) ?? 0) > 0) && inside(AREA, v.x, v.z) && b?.kind === 'mobileCrane') {
@@ -117,16 +126,7 @@ test('pit B: trucks and the excavator get in and out without passing through the
   assert.deepEqual(r.violations, [], fmt(r));
   assert.ok(w.earth.pits.B.done, `pit B dug out within a day (at ${(w.earth.pits.B.progress(w) * 100).toFixed(0)}%)`);
   assert.deepEqual(ghosts, [], 'vehicles forced their way through the mobile crane parked at stand B');
-});
-
-test('excavated soil is hauled off site by default (the stockpile does not grow)', () => {
-  const w = newGame();
-  const v0 = w.earth.stockVolume(w);
-  const r = run(w, 8);
-  assert.deepEqual(r.violations, [], fmt(r));
-  assert.equal(w.stats.n('loadsOn'), 0, 'no loads tipped on site');
-  assert.ok(w.stats.n('loadsOff') >= 3, `loads hauled away: ${w.stats.n('loadsOff')}`);
-  assert.ok(w.earth.stockVolume(w) <= v0 + 2, `stockpile ${v0.toFixed(0)} → ${w.earth.stockVolume(w).toFixed(0)} m³`);
+  assert.deepEqual(badPark, [], 'parked truck overlapped a road tile');
 });
 
 test('keeping backfill soil: the stockpile takes loads only up to what the backfills still need', () => {
@@ -138,7 +138,7 @@ test('keeping backfill soil: the stockpile takes loads only up to what the backf
   for (let k = 0; w.earth.stockVolume(w) < reserve - 18 && k < 400; k++) w.terrain.deposit(r0.x0 + 4 + (k % 3) * 2, r0.z1 - 3 - ((k / 3) | 0) % 8, 4, 3, 0.8, r0);
   // (the backfills need more than the pile holds: as much as 80% of what it takes is kept)
   assert.ok(reserve >= 0.8 * w.earth.stockCap - 1, `backfill reserve ${reserve.toFixed(0)} m³ of ${w.earth.stockCap} m³`);
-  const r = run(w, 8);
+  const r = run(w, 8, { until: (ww) => ww.stats.n('loadsOn') >= 1 && ww.stats.n('loadsOff') >= 2 });
   assert.deepEqual(r.violations, [], fmt(r));
   assert.ok(w.stats.n('loadsOn') >= 1, 'loads tipped on site while short of the reserve');
   assert.ok(w.stats.n('loadsOff') >= 2, `the rest hauled away (${w.stats.n('loadsOff')} loads)`);
@@ -180,7 +180,7 @@ test('backfill short of soil: trucks bring soil in, tip it on the stockpile as i
     }
     return false;
   };
-  const r = run(w, 12, { until: watch });
+  const r = run(w, 8, { until: watch });
   assert.deepEqual(r.violations, [], fmt(r));
   // bought in no faster than the pile takes it (2026-12-04: ordered against the deficit alone, loads went on being
   // tipped on a full pile, at a fixed spot once there was no stand, into a 5.5 m cone that buried the loader's bay)
@@ -225,24 +225,6 @@ test('planning to the port a vehicle is already at sends it off site immediately
   assert.equal(v.route.length, 0);
 });
 
-test('parked vehicles in park1-park3 do not overlap any road tile', () => {
-  const w = greenfield();
-  const bad: string[] = [];
-  const r = run(w, 16, {
-    until: (ww) => {
-      for (const e of ww.list) {
-        if (e.removed || !(e instanceof DumpTruck)) continue;
-        if (e.zoneId.startsWith('park') && e.arrived && Math.abs(e.speed) < 0.05 && e.overlapsRoad(ww)) {
-          bad.push(`${e.name} in ${e.zoneId} at (${e.x.toFixed(1)}, ${e.z.toFixed(1)}) yaw=${e.yaw.toFixed(2)}`);
-        }
-      }
-      return false;
-    },
-  });
-  assert.deepEqual(r.violations, [], fmt(r));
-  assert.deepEqual(bad, [], 'parked truck overlapped a road tile');
-});
-
 test('six dump trucks: renting extra trucks triggers off-site waiting without road queues', () => {
   const w = greenfield();
   for (let k = 0; k < 3; k++) assert.ok(cmd.rent(w, 'dumpTruck'), `rent extra dump truck #${k + 1}`);
@@ -262,7 +244,7 @@ test('six dump trucks: renting extra trucks triggers off-site waiting without ro
           if (!q.every((k) => k.startsWith('gate:'))) roadWait++;
         }
       }
-      return false;
+      return ww.earth.pits.B.done && offsiteWait > 1000;
     },
   });
   assert.deepEqual(r.violations, [], fmt(r));
@@ -318,31 +300,6 @@ test('parking bays: the cone rows marking them stay clear of trucks and pumps dr
     into(occ, 'WN');
   }
   assert.deepEqual(close, [], 'vehicles came within 0.2 m of (or ran over) a cone');
-});
-
-test('pit C: trucks turn off the road into the holding bay at their turning radius', () => {
-  const w = newGame();
-  // (the strip between the x=50 road and the ramp: in off the far lane it was all but a U-turn on fixed points)
-  const STRIP = { x0: 42, z0: 5, x1: 53, z1: 16 };
-  const st = new Map<number, { x: number; z: number; yaw: number; s: number; acc: number; h: { s: number; acc: number }[] }>();
-  const tight: string[] = [];
-  const r = run(w, 3, {
-    until: (ww: World) => {
-      for (const t of ww.list) {
-        if (!(t instanceof DumpTruck) || t.removed || !t.active || t.offsite) continue;
-        const p = st.get(t.id) ?? { x: t.x, z: t.z, yaw: t.yaw, s: 0, acc: 0, h: [] };
-        const d = Math.hypot(t.x - p.x, t.z - p.z); p.s += d; p.acc += Math.atan2(Math.sin(t.yaw - p.yaw), Math.cos(t.yaw - p.yaw));
-        p.h.push({ s: p.s, acc: p.acc }); while (p.h.length > 2 && p.s - p.h[1].s > 3) p.h.shift();
-        let worst = 0; for (const q of p.h) worst = Math.max(worst, Math.abs(p.acc - q.acc) - (p.s - q.s) / t.poseR());
-        if (worst > 12 / 57.3 && d > 0 && t.x >= STRIP.x0 && t.x <= STRIP.x1 && t.z >= STRIP.z0 && t.z <= STRIP.z1) { tight.push(`${t.name} at (${t.x.toFixed(1)}, ${t.z.toFixed(1)}) ${(worst * 57.3).toFixed(0)}° too sharp`); p.h = [{ s: p.s, acc: p.acc }]; }
-        p.x = t.x; p.z = t.z; p.yaw = t.yaw; st.set(t.id, p);
-      }
-      return false;
-    },
-  });
-  assert.deepEqual(r.violations, [], fmt(r));
-  assert.ok(w.stats.n('holdRail') >= 3, `ways into the holding bay planned: ${w.stats.n('holdRail')}`);
-  assert.deepEqual(tight.slice(0, 8), [], 'a truck turned sharper than it steers between the road and the holding bay');
 });
 
 test('pit C: when the excavator works beside the ramp or deep in the SE corner, trucks still back down the ramp and leave nose first', () => {

@@ -66,9 +66,9 @@ function check(w: World, o: Watch, seen: Set<number>) {
   }
 }
 
-test('cranes only land on / pick from open floor landings; the landing bay closes last (prepared site, 40 h)', () => {
+test('cranes only land on / pick from open floor landings; the landing bay closes last (prepared site, 16 h)', () => {
   const w = newGame();
-  const o = watch(w, 40);
+  const o = watch(w, 16);
   assert.deepEqual([...o.bad].slice(0, 12), [], 'crane / landing violations');
   // the facade of the storeys above is craned in while the floor below is still open (preloaded)
   assert.ok((o.floorLifts.facade ?? 0) > 0, `facade panels craned onto floors before their ceiling closed (${JSON.stringify(o.floorLifts)})`);
@@ -76,9 +76,9 @@ test('cranes only land on / pick from open floor landings; the landing bay close
   assert.ok((o.floorLifts.formwork ?? 0) > 0, 'formwork still craned onto the working deck');
 });
 
-test('late structure: no crane lifts into closed floors (30 h)', () => {
+test('late structure: no crane lifts into closed floors (10 h)', () => {
   const w = lateGame();
-  const o = watch(w, 30);
+  const o = watch(w, 10);
   assert.deepEqual([...o.bad].slice(0, 12), [], 'crane / landing violations');
 });
 

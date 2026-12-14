@@ -95,7 +95,9 @@ After each change, the type check and the **related tests** are enough; you do n
 
 ```bash
 npm run typecheck            # type check (src + tools)
-npm test                     # core regression tests (tools/test/*.test.ts; about 27 minutes running 6 files at a time, with the time per file listed at the end)
+npm test                     # core regression tests (60 files, excluding multi-day soak/fuzz tests; about 5.5 minutes at 6 parallel, with the time per file listed at the end)
+npm run test:long            # multi-day soak and randomised stress tests (lifecycle*, commands-priority, robustness-random-*)
+npm run test:all             # core + long regression tests (all 66 files)
 npm run check                # types + render logic + determinism + core tests
 npm run test:browser         # needs npm run dev first: load path, worker picking/hover, render budget, flicker (paused multi-frame pixel comparison), z-fighting
 node --experimental-strip-types tools/test/boomcheck.ts 400 green   # measure placing boom / crane boom clipping

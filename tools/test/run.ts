@@ -1,6 +1,8 @@
-// The core test suite (npm test): every tools/test/*.test.ts, or the files given, several at a time, the longest
-// first (docs/PERFORMANCE.md T3), then how long each file took (T2).
-//   node --experimental-strip-types --no-warnings tools/test/run.ts [files...] [--test-name-pattern=...]
+// The test suite runner:
+//   npm test           — default core suite (excludes multi-day soak / fuzz files in LONG_FILES)
+//   npm run test:long  — long-running multi-day lifecycle, priority soak and random-player stress tests (--long)
+//   npm run test:all   — every tools/test/*.test.ts file (--all)
+//   node --experimental-strip-types --no-warnings tools/test/run.ts [files...] [--long|--all] [--test-name-pattern=...]
 // TEST_CONCURRENCY: how many files run at once (default 6).
 //
 // The order comes from how long each file took last time: tools/test/.out/durations.json (this machine's last runs,
@@ -20,12 +22,26 @@ type Durations = { files: Record<string, number> };
 const read = (f: string): Durations | null => (existsSync(f) ? (JSON.parse(readFileSync(f, 'utf8')) as Durations) : null);
 const rel = (f: string) => path.relative(dir, f);
 
+/** Multi-day soak and randomised stress tests; run via `npm run test:long` or `npm run test:all`. */
+export const LONG_FILES = new Set([
+  'lifecycle.test.ts',
+  'lifecycle-prepared.test.ts',
+  'lifecycle-saveload.test.ts',
+  'commands-priority.test.ts',
+  'robustness-random-1.test.ts',
+  'robustness-random-2.test.ts',
+]);
+
 const args = process.argv.slice(2);
+const longOnly = args.includes('--long');
+const allFiles = args.includes('--all');
 const patterns = args.filter((a) => a.startsWith('--test-name-pattern=')).map((a) => a.slice('--test-name-pattern='.length));
 const named = args.filter((a) => !a.startsWith('--'));
 const files = named.length
   ? named.map((f) => path.resolve(f))
-  : readdirSync(dir).filter((f) => f.endsWith('.test.ts')).map((f) => path.join(dir, f));
+  : readdirSync(dir)
+    .filter((f) => f.endsWith('.test.ts') && (allFiles || (longOnly ? LONG_FILES.has(f) : !LONG_FILES.has(f))))
+    .map((f) => path.join(dir, f));
 
 const last = read(LAST), known: Record<string, number> = { ...read(SEED)?.files, ...last?.files };
 const took = (f: string) => known[rel(f)] ?? Infinity;

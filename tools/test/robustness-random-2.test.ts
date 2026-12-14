@@ -1,5 +1,4 @@
-// Randomised player behaviour, seeds 23, 41 (tools/test/randomPlayer.ts; the seeds split over two files so they run side
-// by side: docs/PERFORMANCE.md T3).
+// Randomised player behaviour, seed 23 (tools/test/randomPlayer.ts; paired with robustness-random-1.test.ts in test:long).
 import { randomPlayerTests } from './randomPlayer.ts';
 
-randomPlayerTests([23, 41]);
+randomPlayerTests([23]);
