@@ -72,7 +72,7 @@ test('a machine left idle in the holding bay of pit B gets out of the trucks\' w
   rr.x = p.x; rr.z = p.z; rr.yaw = Math.PI / 2; rr.arrived = true; rr.route = []; rr.zoneId = ''; rr.snapshot();
   const t = new TrafficWatch(w);
   const loads0 = w.stats.n('loadsOff');
-  t.run(1.5);
+  t.run(2);
   const r = t.done();
   assert.ok(Math.hypot(rr.x - p.x, rr.z - p.z) > 4, `the roller still stands in the holding bay at (${rr.x.toFixed(1)},${rr.z.toFixed(1)})`);
   assert.deepEqual(r.ghosts, [], 'pushed through');

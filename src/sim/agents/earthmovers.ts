@@ -1,6 +1,6 @@
 import type { World } from '../world.ts';
 import type { Task } from '../tasks.ts';
-import { Vehicle, V_FREE, keepRight, onRoad, rerouteOffroad, vehicleMask, type Chunk } from '../vehicle.ts';
+import { Vehicle, V_FREE, V_REV, keepRight, onRoad, rerouteOffroad, vehicleMask, type Chunk } from '../vehicle.ts';
 import type { Entity } from '../entity.ts';
 import { numSig, planPose, bodyFits, bodyRig, type PoseRig, type PosePlan } from '../posePlan.ts';
 import { maneuver, ROAD } from '../maneuver.ts';
@@ -1615,6 +1615,18 @@ export class Loader extends Vehicle {
    * (Vehicle.drive asks only after a few seconds: walking past, they are gone by then).
    */
   protected override blockedBy(w: World, b: Entity): boolean {
+    if (b.kind === 'worker' && this.route[this.ci] && !this.route[this.ci].rev) {
+      const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+      const dx = b.x - this.x, dz = b.z - this.z, vf = dx * fx + dz * fz, vl = Math.abs(dx * fz - dz * fx);
+      if (vf > 0 && vf < this.halfL + 1.5 && vl < this.halfW + 1.2) {
+        const bx = this.x - fx * 3, bz = this.z - fz * 3;
+        if (w.nav.passable(bx, bz, 1) && w.nav.los(this.x, this.z, bx, bz, 1)) {
+          this.makeRoom({ p: [this.x, this.z, bx, bz], rev: true, vmax: V_REV, ev: [], len: 3, san: true });
+          this.si = 0;
+          return true;
+        }
+      }
+    }
     roundPeople = !(b instanceof Vehicle);
     try { return this.reroute(w); } finally { roundPeople = false; }
   }

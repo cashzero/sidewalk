@@ -76,7 +76,7 @@ test('gate: a truck turning in off the far lane stays in its lane until near the
   const w = newGame();
   const g = GATE_TILES[0], gx = tileCx(g.i), zc = -54;
   // clear other street traffic and gate locks so the probe truck turns in unobstructed
-  for (const e of w.list) if (e.kind === 'car') e.x = 400;
+  for (const e of w.list) if (e.kind === 'car') { e.x = 400; w.locks.releaseAll(e.id); }
   for (const k of [`gate:${g.i},${g.j}`, `gate:${g.i},${g.j}:turn`]) { const l = w.locks.m[k]; if (l) { l.holders = []; l.queue = []; } }
   const truck = vehicles(w, ['dumpTruck'])[0] as Vehicle & { spawnAt(w: World, port: string): void; drive(w: World, dt: number): boolean };
   truck.spawnAt(w, 'NE');
@@ -98,7 +98,7 @@ test('gate: a truck turning in off the far lane stays in its lane until near the
 test('gate: non-crossing inbound (from west) and outbound (to east) right turns pass simultaneously without colliding (T26)', () => {
   const w = newGame();
   const g = GATE_TILES[0], key = `gate:${g.i},${g.j}:turn`;
-  for (const e of w.list) if (e.kind === 'car' || (e.kind !== 'dumpTruck' && Math.abs(e.x - 22) < 12 && e.z < -20)) e.x = 400;
+  for (const e of w.list) if (e.kind === 'car' || (e.kind !== 'dumpTruck' && Math.abs(e.x - 22) < 12 && e.z < -20)) { e.x = 400; w.locks.releaseAll(e.id); }
   for (const k of [`gate:${g.i},${g.j}`, key]) { const l = w.locks.m[k]; if (l) { l.holders = []; l.queue = []; } }
   const vs = vehicles(w, ['dumpTruck']) as (Vehicle & { spawnAt(w: World, port: string): void; drive(w: World, dt: number): boolean })[];
   const inW = vs[0], outE = vs[1];

@@ -14,7 +14,7 @@ import { paced, runPaced, type PlanMemo } from './maneuver.ts';
  *  gate) and its road direction there, not reserved by a wide machine going the other way when it is taken
  *  (wideAgainst). `seg`: all the stretches a wide machine reserves at once, `acq` the first (takeWide; docs/TRAFFIC.md
  *  T28). */
-export interface LockEv { s: number; acq?: string; cap?: number; rel?: string; hold?: number; done?: boolean; clr?: number[]; out?: string; od?: number; seg?: WideSeg[] }
+export interface LockEv { s: number; acq?: string; cap?: number; rel?: string; hold?: number; done?: boolean; clr?: number[]; clr2?: number[]; out?: string; od?: number; seg?: WideSeg[] }
 /** A site-road stretch a wide machine reserves (LockEv.seg): its lock, the road direction it goes along it in, and the
  *  junction it comes into it through ('' for none: it sets off on it, or comes onto it off a zone). */
 export interface WideSeg { key: string; dir: number; via: string }
@@ -163,13 +163,19 @@ function turnLeg(w: World, A: Pose, B: Pose, rig: PoseRig, tangentFirst = false)
     }
     return null;
   };
+  // reject 360°+ loop-the-loop detours (e.g. a tight corner turn swinging out into an adjacent pit)
+  const sane = (legs: Chunk[] | undefined) => {
+    if (!legs?.length) return null;
+    let L = 0; for (const c of legs) L += c.len;
+    return L <= Math.hypot(B.x - A.x, B.z - A.z) * 1.9 + 6 ? legs : null;
+  };
   // (a turn at a junction: in its lane as long as it can, the shortest way swinging out early across the others)
-  if (tangentFirst) { const l = tangent(); if (l) return l; }
+  if (tangentFirst) { const l = sane(tangent() ?? undefined); if (l) return l; }
   const one = planPose(w, A, [B], rig, { ...o, quick: true });
-  if (one?.exact) return one.legs;
-  if (!tangentFirst) { const l = tangent(); if (l) return l; }
+  if (one?.exact) { const l = sane(one.legs); if (l) return l; }
+  if (!tangentFirst) { const l = sane(tangent() ?? undefined); if (l) return l; }
   const p = planPose(w, A, [B], rig, { ...o, direct: true });
-  return p?.exact ? p.legs : null;
+  return p?.exact ? sane(p.legs) : null;
 }
 /** How far car `v` on the street has to go before its front reaches a gateway where another vehicle turns (holds the
  *  gate's turn lock, gatewayRect), if it is heading for it along the street and not in it already; 99 if none. */
@@ -293,18 +299,29 @@ const BAY_HL = 5.4, BAY_HW = 1.45;
 /** Rig `rig` with vehicle `v`'s body kept off the bays beside the road (where vehicles stand to work) other than those
  *  of zones `own` (where it is going, or leaving): a turn at a junction swept over one is no way to go. */
 function offBays(rig: PoseRig, v: Vehicle, own: string[]): PoseRig {
-  const bays = ZONES.filter((z) => !z.inner && !own.includes(z.id)).map((z) => ({ x: z.pose.x, z: z.pose.z, bx: Math.sin(z.pose.yaw), bz: Math.cos(z.pose.yaw) }));
+  const bays: { x: number; z: number; bx: number; bz: number; hl: number }[] = [];
+  for (const z of ZONES) {
+    if (z.inner || own.includes(z.id)) continue;
+    bays.push({ x: z.pose.x, z: z.pose.z, bx: Math.sin(z.pose.yaw), bz: Math.cos(z.pose.yaw), hl: BAY_HL });
+    const e0 = z.entries[0];
+    if (z.holdLock && e0?.hold !== undefined && e0.hold > 0) {
+      const hp = e0.pts[e0.hold], prev = e0.pts[e0.hold - 1];
+      const dx = hp.x - prev.x, dz = hp.z - prev.z, L = Math.hypot(dx, dz) || 1;
+      // mixer holding bays hold 8.8 m mixers (halfL 4.4), not 10 m flatbeds
+      bays.push({ x: hp.x, z: hp.z, bx: dx / L, bz: dz / L, hl: 4.5 });
+    }
+  }
   const rear = v.rearExtent() - 0.2, front = v.halfL - 0.2, n = Math.ceil((rear + front) / 0.5), hw = v.halfW - 0.1;
   const keep = (p: Pose) => {
     const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
     for (let bi = 0; bi < bays.length; bi++) {
       const b = bays[bi];
-      if (Math.abs(p.x - b.x) + Math.abs(p.z - b.z) > rear + front + BAY_HL + BAY_HW + 2) continue;
+      if (Math.abs(p.x - b.x) + Math.abs(p.z - b.z) > rear + front + b.hl + BAY_HW + 2) continue;
       for (let k = 0; k <= n; k++) for (let qi = 0; qi < 3; qi++) {
         // (across the body: −hw, 0, hw, in that order)
         const q = qi === 0 ? -hw : qi === 1 ? 0 : hw;
         const sa = -rear + ((rear + front) * k) / n, dx = p.x + fx * sa + fz * q - b.x, dz = p.z + fz * sa - fx * q - b.z;
-        if (Math.abs(dx * b.bx + dz * b.bz) < BAY_HL && Math.abs(dx * b.bz - dz * b.bx) < BAY_HW) return false;
+        if (Math.abs(dx * b.bx + dz * b.bz) < b.hl && Math.abs(dx * b.bz - dz * b.bx) < BAY_HW) return false;
       }
     }
     return true;
@@ -497,11 +514,18 @@ function heldByWide(w: World, v: Vehicle): boolean {
   return wideHeld(w, seg, v, -1, fx, fz);
 }
 /** Whether a vehicle other than `v` stands (or creeps) in rect `r` ([x0, z0, x1, z1]: the way out of a junction it is
- *  to pass through, as far as it needs to stand clear of it, LockEv.clr): it would stop in the junction behind it. */
-function boxBusy(w: World, r: number[], v: Vehicle): boolean {
+ *  to pass through, as far as it needs to stand clear of it, LockEv.clr): it would stop in the junction behind it.
+ *  When `allSpeeds` is true (LockEv.clr2: the approach lane in front of a bay exiting into a junction), moving vehicles
+ *  approaching along that lane also count so the exiting vehicle yields instead of stealing the junction ahead of them. */
+function boxBusy(w: World, r: number[], v: Vehicle, allSpeeds = false): boolean {
   for (const e of w.list) {
-    if (!(e instanceof Vehicle) || e === v || e.removed || !e.active || e.kind === 'car' || Math.abs(e.speed) > 1) continue;
+    if (!(e instanceof Vehicle) || e === v || e.removed || !e.active || e.kind === 'car') continue;
+    if (!allSpeeds && Math.abs(e.speed) > 1) continue;
     const fx = Math.sin(e.yaw), fz = Math.cos(e.yaw);
+    if (allSpeeds && r.length >= 5 && Math.abs(e.speed) > 1) {
+      const d = r[4];
+      if (fx * DX[d] + fz * DZ[d] < 0.5) continue;
+    }
     for (const a of [-e.rearExtent(), 0, e.halfL]) {
       const x = e.x + fx * a, z = e.z + fz * a;
       if (x >= r[0] && x <= r[2] && z >= r[1] && z <= r[3]) return true;
@@ -535,7 +559,10 @@ const ROUNDERS = new Set(['mixer', 'dumpTruck', 'flatbed']);
 /** Seconds the one behind has been held up before a visitor queuing in its way goes round the block (after its own
  *  blockedBy chance at 4 s). */
 const GO_ROUND_AFTER = 6;
-const merging = (v: { route: Chunk[]; ci: number }) => { const c = v.route[v.ci]; return !!c && !c.rev && Math.abs(c.vmax - V_FREE) < 0.01; };
+const merging = (v: { route: Chunk[]; ci: number; held: string[] }) => {
+  const c = v.route[v.ci];
+  return !!c && !c.rev && (Math.abs(c.vmax - V_FREE) < 0.01 || (!!c.yaw && c.vmax < V_SITE - 0.01 && !v.held.some((k) => k.startsWith('junc:') || k.endsWith(':turn'))));
+};
 export const onRoad = (v: { route: Chunk[]; ci: number }) => { const c = v.route[v.ci]; return !!c && c.vmax >= V_SITE - 0.01; };
 
 /** Over this many metres a way across the site eases into (and out of) the right-hand lane of a road it follows. */
@@ -765,14 +792,14 @@ export class Vehicle extends Entity {
     if (ev.seg) return takeWide(w, ev, this);
     const may = !checks ? !wideAgainst(w, ev, this) : (!key.endsWith(':turn') || (!gatewayBusy(w, key, this) && !gateTurnConflict(w, key, this)))
       && (!key.startsWith('wide:') || !wideSegBusy(w, key, this))
-      && (!ev.clr || !boxBusy(w, ev.clr, this)) && !wideAgainst(w, ev, this);
+      && (!ev.clr || !boxBusy(w, ev.clr, this)) && (!ev.clr2 || !boxBusy(w, ev.clr2, this, true)) && !wideAgainst(w, ev, this);
     if (!may) { if (key.startsWith('junc:')) w.locks.unqueue(key, this.id); return false; }
     return w.locks.acquire(key, this.id, ev.cap ?? 1);
   }
   /** A short leg `leg` to drive first, aside or back out of another's way. Partway along a planned manoeuvre, that
    *  manoeuvre starts afresh from wherever the leg leaves it (Chunk.s cleared: looked at again, and planned again from
    *  there if it stands off its start, as on starting one), not on along it from where it was (docs/TRAFFIC.md T28). */
-  private makeRoom(leg: Chunk) {
+  protected makeRoom(leg: Chunk) {
     const cur = this.route[this.ci];
     if (cur?.yaw && cur.s !== undefined) { delete cur.s; delete cur.off; }
     this.route.splice(this.ci, 0, leg);
@@ -1159,7 +1186,7 @@ export class Vehicle extends Entity {
     const look = Math.max(3.5, (this.speed * this.speed) / (2 * this.decel) + 2.5) + late;
     const mayTake = (ev: LockEv) => (!ev.acq!.endsWith(':turn') || (!gatewayBusy(w, ev.acq!, this) && !gateTurnConflict(w, ev.acq!, this)))
       && (!ev.acq!.startsWith('wide:') || !wideSegBusy(w, ev.acq!, this))
-      && (!ev.clr || !boxBusy(w, ev.clr, this))
+      && (!ev.clr || !boxBusy(w, ev.clr, this)) && (!ev.clr2 || !boxBusy(w, ev.clr2, this, true))
       && w.locks.acquire(ev.acq!, this.id, ev.cap ?? 1);
     let stop = 99, why = '';
     // the junctions' locks, as drive's (a street leg has none to be held at, like a gate's)
@@ -1242,15 +1269,57 @@ export class Vehicle extends Entity {
   private heldUp(w: World, dt: number): boolean {
     this.blockT += dt;
     const b: Entity | undefined = this.blocker ? w.ent(this.blocker) : undefined;
-    const mutual = b && (b as Vehicle).blockT > 6 && ((b as Vehicle).blocker === this.id || this.id < b.id);
+    const bv = b instanceof Vehicle ? b : undefined;
+    // mutual wait: direct nose-to-nose (b blocked by this) or a genuine wait cycle (this -> b -> ... -> this, lowest id
+    // breaks a 3+ cycle); never a plain rear-end queue where b is blocked by someone else ahead
+    let mutual = false;
+    if (bv && bv.blockT > 6) {
+      if (bv.blocker === this.id) mutual = true;
+      else {
+        let cur: Vehicle | undefined = bv, minId = this.id;
+        for (let hop = 0; hop < 8 && cur && cur.blockT > 6; hop++) {
+          if (cur.id < minId) minId = cur.id;
+          if (cur.blocker === this.id) { mutual = this.id === minId; break; }
+          const nxt: Entity | undefined = cur.blocker ? w.ent(cur.blocker) : undefined;
+          cur = nxt instanceof Vehicle ? nxt : undefined;
+        }
+      }
+    }
     // standing still: a vehicle at the end of its route (whatever its speed field last said: one that has arrived no
     // longer drives, so it keeps the last speed it had), or one not moving that is not itself held up in traffic; a
     // person standing about
-    const parked = !!b && (b instanceof Vehicle ? b.arrived || (b.speed < 0.05 && b.lastWait !== 'traffic') : b.speed < 0.05);
-    // nosing out of a site area onto a road and stuck nose to nose with road traffic, OR meeting a wide tracked
-    // machine head on on a site road (T6): the wheeled vehicle pulls aside onto open shoulder or backs off to clear it
-    const bv = b as Vehicle | undefined;
-    if (mutual && bv && !this.tracked && ((this.blockT > 8 && merging(this) && onRoad(bv)) || (this.blockT > 5 && bv.halfW >= 1.55))) {
+    const parked = !!b && (bv ? bv.arrived || (bv.speed < 0.05 && bv.lastWait !== 'traffic') : b.speed < 0.05);
+    // lock-inversion yield (P6): if our blocker is waiting for a junction lock that we already hold while we are still
+    // well clear of that junction (e.g. took it leaving a bay, and a road truck arrived ahead of us), hand the lock back
+    // so the vehicle in front of us clears the junction first, then re-acquire it
+    if (bv && this.blockT > 2) {
+      const want = bv.pendingAcq();
+      if (want.startsWith('junc:') && this.held.includes(want)) {
+        const [ji, jj] = want.slice(5).split(',').map(Number);
+        if (Math.hypot(this.x - tileCx(ji), this.z - tileCz(jj)) > 10) {
+          this.releaseLock(w, want);
+          // re-arm the acquisition event on our current chunk so we wait cleanly and re-acquire once bv passes
+          let ev: LockEv | undefined;
+          for (const c of this.route) { const f = c.ev.find((e) => e.acq === want); if (f) { ev = f; break; } }
+          const cur = this.route[this.ci];
+          if (cur) {
+            const sAt = cur.yaw ? (cur.s ?? 0) : this.cs;
+            if (ev) {
+              ev.done = false;
+              if (!cur.ev.includes(ev)) cur.ev.push({ ...ev, s: sAt });
+              else ev.s = Math.max(ev.s, sAt);
+            } else cur.ev.push({ acq: want, s: sAt });
+          }
+          this.blockT = 0;
+          return true;
+        }
+      }
+    }
+    // nosing out of a site area onto a road and stuck nose to nose with road traffic (including a vehicle finishing a
+    // road junction turn), OR meeting a wide tracked machine head on on a site road (T6): pull aside or back off
+    const bvOnRoad = !!bv && (onRoad(bv) || (!!bv.route[bv.ci]?.yaw && w.isRoadAt(bv.x, bv.z) && !merging(bv)));
+    const meOnRoad = onRoad(this) || (!!this.route[this.ci]?.yaw && w.isRoadAt(this.x, this.z) && !merging(this));
+    if (mutual && bv && !this.tracked && ((this.blockT > 8 && merging(this) && bvOnRoad) || (this.blockT > 5 && bv.halfW >= 1.55))) {
       const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
       if (bv.halfW >= 1.55) {
         // try pulling 1.8 m to the right onto passable shoulder so the wide machine passes cleanly
@@ -1276,18 +1345,37 @@ export class Vehicle extends Entity {
     // (gone round the same one three times without getting clear of where it first was: no more of that, it waits —
     // a new way that only leads back up to it would hold the clock back for ever)
     if (this.rrBy !== b?.id || Math.hypot(this.x - this.rrX, this.z - this.rrZ) > REROUTE_CLEAR) { this.rrBy = 0; this.rrN = 0; }
-    if (bv && this.rrN < REROUTE_MAX && ((parked && this.blockT > 4 && this.blockT - dt <= 4) || (mutual && !parked && sec(6))) && this.blockedBy(w, bv)) {
-      if (!this.rrN) { this.rrBy = bv.id; this.rrX = this.x; this.rrZ = this.z; }
+    if (b && this.rrN < REROUTE_MAX && ((parked && sec(4)) || (mutual && !parked && sec(6))) && this.blockedBy(w, b)) {
+      if (!this.rrN) { this.rrBy = b.id; this.rrX = this.x; this.rrZ = this.z; }
       this.rrN++; this.blockT = 0;
       return true;
     }
-    const theyBackOff = mutual && bv && !bv.tracked && ((merging(bv) && onRoad(this)) || this.halfW >= 1.55);
+    const theyBackOff = mutual && bv && !bv.tracked && ((merging(bv) && meOnRoad) || this.halfW >= 1.55);
     // the last resort: through it. Nose to nose, after 10 s; anything else (a vehicle standing still is often only
     // stopped for a while: a truck being loaded, an excavator between stands), after 28 s. Behind one waiting its
-    // turn for a lock this one does not hold, it is queuing behind it and waits its own turn: through it only as late
-    // as QUEUED_FORCE, well after the one ahead, stuck, has gone on through (DEADLOCK_FORCE; docs/TRAFFIC.md T28). One
-    // waiting for a lock this one holds is waiting for it, a mutual wait yet to be ruled on: as before.
-    const queued = !!bv && !bv.arrived && bv.wait === bv.lastWait && QUEUE_WAITS.has(bv.lastWait) && !this.held.includes(bv.pendingAcq());
+    // turn for a lock this one does not hold (or queued behind such a vehicle), it is queuing behind it and waits its
+    // own turn: through it only as late as QUEUED_FORCE, well after the one ahead, stuck, has gone on through
+    // (DEADLOCK_FORCE; docs/TRAFFIC.md T28). One waiting for a lock this one holds is waiting for it, a mutual wait yet
+    // to be ruled on: as before.
+    let queued = false;
+    if (bv && !bv.arrived) {
+      let cur: Vehicle | undefined = bv;
+      for (let hop = 0; hop < 8 && cur && !cur.arrived; hop++) {
+        if (cur.wait === cur.lastWait && QUEUE_WAITS.has(cur.lastWait)) {
+          queued = !this.held.includes(cur.pendingAcq());
+          break;
+        }
+        if (cur.wait !== 'traffic' || !cur.blocker || cur.blocker === this.id) break;
+        const nxt: Entity | undefined = w.ent(cur.blocker);
+        cur = nxt instanceof Vehicle ? nxt : undefined;
+      }
+    }
+    // when the vehicle ahead just got its lock after we waited >28 s behind it in queue, give it time to pull away
+    // instead of ghosting through it on the very step its wait clears (T35)
+    if (!queued && !mutual && this.blockT - dt > 28) this.blockT = 20;
+    else if (!queued && !mutual && bv && !bv.arrived && !bv.wait && !bv.blocker && Math.abs(bv.speed) > 0.05
+      && (this.moveDir * bv.moveDir * (Math.sin(this.yaw) * Math.sin(bv.yaw) + Math.cos(this.yaw) * Math.cos(bv.yaw)) > 0.3)
+      && this.blockT > 24) this.blockT = 24;
     if (queued ? this.blockT > QUEUED_FORCE : ((this.blockT > 10 && mutual && !theyBackOff) || this.blockT > 28)) { this.ghostT = 3.5; this.blockT = 0; w.stats.count('deadlock'); }
     return false;
   }
@@ -1947,12 +2035,12 @@ export class Vehicle extends Entity {
   /** A turn at a junction or corner of the site roads (siteJunction) at road tile `kc` along `tiles`: planned at its
    *  turning radius from up to three straight tiles before it to up to three after (turnLeg), so that it swings no wider
    *  than it must and comes out of it square in its lane. Null: not a turn there, or none planned. */
-  private juncTurn(w: World, tiles: [number, number][], pts: V2[], pi: number[], dirs: number[], kc: number): GateTurn | null {
+  private juncTurn(w: World, tiles: [number, number][], pts: V2[], pi: number[], dirs: number[], kc: number, minK0 = 1): GateTurn | null {
     if (kc + 1 >= tiles.length) return null;
     const din = dirs[kc], dout = dirs[kc + 1];
     if (din === dout || ((din + 2) & 3) === dout) return null;
     let k0 = kc;
-    while (k0 - 1 >= 1 && kc - (k0 - 1) <= 3 && dirs[k0 - 1] === din) k0--;
+    while (k0 - 1 >= minK0 && kc - (k0 - 1) <= 3 && dirs[k0 - 1] === din) k0--;
     let k1 = kc;
     for (let c = kc + 1; c <= Math.min(kc + 3, tiles.length - 2) && dirs[c] === dout && dirs[c + 1] === dout; c++) k1 = c;
     if (k0 === kc || k1 === kc) return null;
@@ -2125,9 +2213,28 @@ export class Vehicle extends Entity {
       sched(relAt, Math.min(2, tiles.length - 1), `junc:${i},${j}`);
     }
     let zoneEv = entry?.ev ?? [];
+    const safeHold = (k: number, skip?: GateTurn) => {
+      if (k > 1 && dirs[k - 1] === dirs[k]
+        && !siteJunction(w, tiles[k - 1][0], tiles[k - 1][1])
+        && !GATE_TILES.some((g) => Math.abs(g.i - tiles[k - 1][0]) + Math.abs(g.j - tiles[k - 1][1]) <= 3)
+        && ![...turns.values()].some((o) => o !== skip && k - 1 > o.k0 && k - 1 <= o.k1)) return k - 1;
+      return k;
+    };
     for (const kc of juncs) {
-      const key = `junc:${tiles[kc][0]},${tiles[kc][1]}`, ev = { acq: key, clr: this.juncClear(tiles, pts, tp, dirs, kc), ...this.juncOut(w, tiles, dirs, kc) };
+      const key = `junc:${tiles[kc][0]},${tiles[kc][1]}`;
       const early = fromZone && kc <= 3;
+      // for a bay exiting into a junction's approach (kc >= 1), also check the approach lane between the exit merge
+      // and the junction so an exiting vehicle does not steal the junction lock over a vehicle ahead of it on the road
+      let clr2: number[] | undefined;
+      if (early && exit && !exit.inner && kc >= 1) {
+        const d = dirs[kc], px = -DZ[d], pz = DX[d];
+        const pe = exit.pts[exit.pts.length - 1];
+        const jx = tileCx(tiles[kc][0]) - DX[d] * 2, jz = tileCz(tiles[kc][1]) - DZ[d] * 2;
+        const xs = [pe.x - DX[d] * 24 + px * -1.3, pe.x - DX[d] * 24 + px * 1.3, jx + px * -1.3, jx + px * 1.3];
+        const zs = [pe.z - DZ[d] * 24 + pz * -1.3, pe.z - DZ[d] * 24 + pz * 1.3, jz + pz * -1.3, jz + pz * 1.3];
+        clr2 = [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs), d];
+      }
+      const ev: Omit<LockEv, 's'> = { acq: key, clr: this.juncClear(tiles, pts, tp, dirs, kc), ...(clr2 ? { clr2 } : {}), ...this.juncOut(w, tiles, dirs, kc) };
       if (exitTurn && kc === exitTurn.junc) {
         if (exit?.inner) sched(acqAt, 0, ev); else start.push(ev);
         const { li, s } = pastJunction(exitTurn.legs, tiles[kc][0], tiles[kc][1], dirs[kc + 1], 2 + this.rearExtent() + 0.5);
@@ -2137,17 +2244,23 @@ export class Vehicle extends Entity {
       // (the zone's locks first, where its way in sets off just past this junction)
       const evs = entry && !toPort && kc === kl && kl >= tiles.length - 2 ? (zoneEv = [], [...entry.ev, ev]) : [ev];
       if (entryTurn && kc === entryTurn.junc) {
-        if (early) start.push(...evs); else for (const e of evs) sched(acqAt, entryTurn.k0, e);
+        if (early) start.push(...evs); else for (const e of evs) sched(acqAt, safeHold(entryTurn.k0, entryTurn), e);
         continue;
       }
-      const t = this.juncTurn(w, tiles, pts, tp, dirs, kc);
+      const t = this.juncTurn(w, tiles, pts, tp, dirs, kc, fromZone && !exit?.inner && kc <= 2 ? 0 : 1);
       if (t && ![...turns.values()].some((o) => t.k0 <= o.k1 && o.k0 <= t.k1)) {
         turns.set(t.k0, t);
-        if (early) start.push(...evs); else for (const e of evs) sched(acqAt, t.k0, e);
+        // hold short of the junction turn's sweep by one tile when straight approach room exists, so a waiting
+        // vehicle's front bumper stays clear of an oncoming vehicle finishing its turn out of the junction (T38)
+        if (early) start.push(...evs); else for (const e of evs) sched(acqAt, safeHold(t.k0, t), e);
         const { li, s } = pastJunction(t.legs, tiles[kc][0], tiles[kc][1], dirs[kc + 1], 2 + this.rearExtent() + 0.5);
         t.legs[li].ev.push({ rel: key, s });
       } else {
-        if (early) start.push(...evs); else for (const e of evs) sched(acqAt, Math.max(0, kc - 2), e);
+        // straight through a junction: also hold back up to 3–4 tiles short of the junction when straight approach room
+        // exists, so a long vehicle waiting to cross does not poke its nose into another vehicle's junction turn (T38)
+        let ak = Math.max(0, kc - 2);
+        ak = safeHold(safeHold(ak));
+        if (early) start.push(...evs); else for (const e of evs) sched(acqAt, ak, e);
         sched(relAt, Math.min(kc + 2, tiles.length - 1), key);
       }
     }
@@ -2233,7 +2346,7 @@ export class Vehicle extends Entity {
         rb.event({ rel: `gate:${i},${j}` }, 7, false, 3);
       }
       for (let c = 0; c < count; c++) {
-        if (!skip) rb.add(pts[pi].x, pts[pi].z, false, vmax);
+        if (!skip || (turn && k === turn.k0 && c === 0)) rb.add(pts[pi].x, pts[pi].z, false, vmax);
         pi++;
       }
       pi0 = pi;

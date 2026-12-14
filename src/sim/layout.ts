@@ -238,10 +238,10 @@ export const ZONES: ZoneDef[] = [
   layBy('unload2', '卸貨區 2', 'x', -18, 4, -1, 4.6),
   layBy('mcYard', '吊車站（材料場）', 'z', 22, -29, 1, -4.8, { pre: 10, post: 10 }),
   layBy('mcCrane', '吊車站（塔吊旁）', 'x', -18, 2, 1, 6.2, { pre: 12, post: 12 }),
-  layBy('pumpA', '泵浦站 A', 'x', -18, -24, 1, 5.2),
+  layBy('pumpA', '泵浦站 A', 'x', -18, -22, 1, 5.2),
   // (its holding bay 1 m further off R2 than the bay: clear of the tail of a mixer turning round on R2 beside it on its
-  // way out)
-  layBy('mixA', '混凝土車位 A', 'x', -18, -34.1, -1, -5.2, { hold: 'ahead', holdAt: 17, holdOff: 1 }),
+  // way out; pumpA/mixA sit at -22/-32.1 so the holding bay at -49.1 stays clear of R5 southbound turning into R2)
+  layBy('mixA', '混凝土車位 A', 'x', -18, -32.1, -1, -5.2, { hold: 'ahead', holdAt: 17, holdOff: 1 }),
   layBy('pumpB', '泵浦站 B', 'x', 38, -42, -1, 4.4),
   layBy('mixB', '混凝土車位 B', 'x', 38, -31.9, 1, -4.4, { hold: 'side' }),
   layBy('pumpC', '泵浦站 C', 'z', 50, 14, 1, 5.0),
@@ -250,10 +250,10 @@ export const ZONES: ZoneDef[] = [
   layBy('mixD', '混凝土車位 D', 'x', 38, 18.1, 1, -4.6, { hold: 'ahead', holdAt: 18 }),
   // (5 m off the road centre: at 4.6 m an excavator travelling along the road could not pass it;
   // the approach starts on the road — a 14 m one began off it, so no route led to the stand)
-  // (backed in from past it, `over`: a mobile crane — 9 m turning radius — comes off the R4 corner two tiles short of
-  // it, too close for the bend across onto it nose first, and the inside of the corner is pit B; it cannot stand
-  // further south, its 12 m body clear of laydownB's area. docs/SCENE.md 6.4)
-  layBy('mcB', '吊車站 B', 'z', -58, 23, -1, 5.0, { pre: 4.5, over: 13 }),
+  // (backed in from past it, `over`: a mobile crane — 9 m turning radius — needs three straight tiles south of the
+  // R4/R5 corner (11,30) for juncTurn to clear its 9 m radius before mcB's entry starts on tile (11,26); it cannot
+  // stand further south, its 12 m body clear of laydownB's area. docs/SCENE.md 6.4)
+  layBy('mcB', '吊車站 B', 'z', -58, 23, -1, 5.0, { pre: 0, over: 13 }),
   // three non-overlapping parking bays around R2/R3, each with >= 11 m approach/exit (longer than
   // truck turnR) and 5.4 m lateral offset so parked bodies sit well clear of the road tiles and off R4
   layBy('park1', '停車位 1', 'z', 50, -5, -1, 5.4, { pre: 12, post: 11 }),
