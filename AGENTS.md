@@ -1,105 +1,109 @@
-# AGENTS.md — 看工地 Sidewalk
+# AGENTS.md — Sidewalk (看工地)
 
-給在此專案工作的 AI 代理與開發者的規範。用途與操作方式見 `README.md`；建置、測試、效能與架構總覽見 `docs/DEVELOPMENT.md`；本檔記錄**必須遵守的原則**與工作方式。
+Rules for AI agents and developers working on this project. For what it is and how to use it, see `README.md`. For building, testing, performance and the architecture overview, see `docs/DEVELOPMENT.md`. This file records the **principles that must be followed** and how we work.
 
-相關文件：
-- `docs/DEVELOPMENT.md`：建置與網址參數、時間尺度、測試架構與診斷工具、TODO、效能實測與量測工具、架構總覽（原 README 的技術內容）。
-- `docs/ANIMATION.md`：每台機具與每種工人動作的動畫清單、完成度評分與 TODO（修改動畫時同步更新；門檻檢查為 `tools/test/renderbudget.mjs`）。
-- `docs/VEHICLE_MODELS.md`：以 Blender 重做高品質車輛模型的計畫與 TODO。
-- `docs/TRAFFIC.md`：土方車輛動線的目標原則（只在等候地點等、先預約再出發、坑口叫車、一位一主、作業不壓車道）、現行的通道與排隊規則（含預拌車等候位）、人車與機具互動（被擋住時的讓開／繞行／倒退順序、排隊車開出工地繞一圈的場外繞行、閒置不擋路）、量測工具 `tools/test/haulprobe.ts` 與 `trafficwatch.ts` 的基準數字、測試 `tools/test/traffic.test.ts`，以及各待處理問題的根因與建議修法。
-- `docs/EARTHWORK.md`：土方系統 — 高度場地形操作與通行性（土本身會改變車輛能否通行）、土方堆置區與表面鎖、裝載機從坡腳正面鏟土、回填站位與購土、外運裝車的 V 形往返、土方機具的分級動線（避開作業區，沒路才穿過）、等待原因、測試 `tools/test/backfill.test.ts` 與已知缺口。
-- `docs/SCENE.md`：場景設計 — 使用者自訂建物（棟數、樓層、平面配置）、引擎自動配置工地的目標與規則，現有 Demo 工地的配置、寫死清單與設計失誤（停車位做成路邊停車格），以及分階段 TODO。
-- `docs/UI.md`：介面設計 — 觀看為主的定位、設計原則、新版面（單一頂端列、按需出現的檢視卡片與資訊抽屜、像玩模型的沙盒操作）、要攤開給人看的模擬內部資訊、經濟改為只記成本，以及分階段 TODO（修改介面時同步更新；門檻檢查為 `tools/test/renderbudget.mjs`）。
-- `docs/FOUNDATION.md`：基礎工程（開挖、擋土、基樁、PC 墊底、地梁、筏基、回填）的現況缺口、目標工序與 TODO。
-- `docs/TOWER_CRANE.md`：塔吊 — 三種型式（獨立式、外附著式、內爬式，依附建物為主）、組立／頂升加節／附著／爬升／拆除的可見施工鏈、塔吊高度跟著建物長高的規則、每個工地只有一台塔吊、移動式吊車的新定位（組立與拆除塔吊），以及分階段 TODO；量測工具為 `tools/test/liftprobe.ts`。
-- `docs/INTERIOR.md`：建築垂直交通與室內空間重設計 — 核心筒（雙跑 RC 安全梯、永久電梯井、主管道間、屋突）、四棟建築與 B1／1F／標準層用途分區、單一真理來源 `src/sim/interior.ts`、逐件機電與裝修施工鏈、永久電梯安裝運轉、臨時施工電梯／樓梯塔退場封門、剖視觀看與渲染預算，以及分階段 TODO。
-- `docs/PERFORMANCE.md`：模擬效能（`src/sim`）— 每步耗時基線、瀏覽器快轉卡頓的根因（砂石車等的單次同步路徑規劃，原 2–7 秒，P1、P2 後約 1 秒）、穩態熱點、測試吞吐量與建場時間，以及分階段改善 TODO；量測工具為 `tools/test/simprof.ts`。
-- `docs/RENDER.md`：渲染引擎的效能基線（draw call 分布、CPU 端更新耗時）、已知的效能與正確性問題，以及分階段改善 TODO（修改渲染架構、合併幾何或後處理時同步更新；門檻檢查為 `tools/test/renderbudget.mjs`）。
+Related documents:
+- `docs/DEVELOPMENT.md`: building and URL parameters, time scale, test structure and diagnostic tools, TODO, measured performance and measurement tools, architecture overview (the technical content that used to be in the README).
+- `docs/ANIMATION.md`: the list of animations for every machine and every kind of worker action, completeness ratings and TODO (update it whenever you change an animation; the threshold check is `tools/test/renderbudget.mjs`).
+- `docs/VEHICLE_MODELS.md`: specification, triangle budgets and levels of detail (LOD) of the Blender models for the 13 site machines (construction hoist included) and 6 city vehicle types (all in use), and TODO (LOD2 for the machines that still lack it).
+- `docs/TRAFFIC.md`: target principles for earthmoving vehicle routes (wait only in waiting bays, reserve before setting off, trucks called from the pit entry, one owner per spot, work never blocks a lane); the current lane and queuing rules (including the mixer waiting bays); how people, vehicles and machines interact (the order of making way, going around and backing up when blocked; the off-site detour, where a queuing truck drives out and around the block; idle units never in the way); baseline figures from the measurement tools `tools/test/haulprobe.ts` and `trafficwatch.ts`; the test `tools/test/traffic.test.ts`; and the root cause and suggested fix for each open problem.
+- `docs/EARTHWORK.md`: the soil system — height-field terrain operations and passability (the soil itself changes whether vehicles can get through), the soil stockpile area and its face locks, the loader scooping head-on from the toe of the pile, backfill positions and bought-in soil, the V-shaped shuttle for loading soil to be hauled off site, tiered routing for earthmoving machines (avoid work areas, cross them only when there is no other way), wait reasons, the test `tools/test/backfill.test.ts` and known gaps.
+- `docs/SCENE.md`: scene design — user-defined buildings (number of buildings, floors, floor plans), goals and rules for the engine to lay out the site automatically, the current Demo site's layout, what is hard-coded, design mistakes (parking bays built as roadside parking, trucks having to turn round inside the shallow pits B and D), the surrounding city blocks (visuals only), and a phased TODO.
+- `docs/UI.md`: interface design — watching comes first, design principles, the layout (a single top bar, inspection cards and an information drawer that appear on demand, sandbox controls that feel like playing with a model), the simulation internals to lay open to the viewer, the switch to recording costs only, and a phased TODO (update it whenever you change the interface; the threshold check is `tools/test/renderbudget.mjs`).
+- `docs/FOUNDATION.md`: foundation work (excavation, earth retention, piles, blinding concrete, ground beams, raft, backfill) — target sequence, implementation notes and TODO. Stages 1–3 are done; only optional items remain (setting out, gravel bed, basement waterproofing).
+- `docs/TOWER_CRANE.md`: the tower crane — three types (freestanding, tied to the building, internal climbing, with the building-supported types preferred), the visible work chain for erecting, jacking up and adding mast sections, tying in, climbing and dismantling, the rule that the crane grows with the building, one tower crane per site, the role of the mobile crane (erecting and dismantling the tower crane; it can also be rented in the sandbox), and a phased TODO. P1–P4 are done; P5 (choosing type and position in the automatic site layout) and the known issues remain. The measurement tool is `tools/test/liftprobe.ts`.
+- `docs/INTERIOR.md`: redesign of vertical circulation and interior space — the core (double-flight RC safety stairs, permanent elevator shafts, main service risers, rooftop structures), zoning of the four buildings and of B1 / 1F / typical floors, the single source of truth `src/sim/interior.ts`, piece-by-piece work chains for services and finishes, installing and running the permanent elevators, removing the temporary construction hoist and stair towers and closing their openings, the cutaway view and render budget, and a phased TODO. Stages 0–3 are done; stage 4 (optional extras) remains.
+- `docs/PERFORMANCE.md`: simulation performance (`src/sim`) — baseline time per step, the root cause of stutter when fast-forwarding in the browser (single synchronous route plans for tipper trucks and others, originally 2–7 s; planning is now spread over several steps, so the slowest step takes 24–38 ms) and how the main loop is paced, including time-lapse mode above 16×, steady-state hot spots, test throughput and site setup time, and a phased TODO of improvements. The measurement tool is `tools/test/simprof.ts`.
+- `docs/RENDER.md`: performance baseline of the rendering engine (draw call distribution, CPU-side update time), known performance and correctness problems, and a phased TODO of improvements (update it whenever you change the rendering architecture, geometry merging or post-processing; the threshold check is `tools/test/renderbudget.mjs`).
 
-## 專案目標
+## Project goals
 
-以 three.js 建構的即時 3D 工程沙盒：開啟後工地由任務系統、資源系統與狀態機自主運作，建築依實際施工活動一個構件一個構件成形。
+A real-time 3D construction sandbox built with three.js. Once opened, the site runs itself through its task system, resource system and state machines, and the buildings take shape one element at a time as the actual work is done.
 
-- **最主要的目的是讓使用者觀看微縮模型施工**，不是讓使用者扮演工地主任。
-- **使用者可以操作沙盒，目的是樂趣**，像運轉 N 規火車模型：增減機具與人力、規劃道路與堆置區、換個鏡頭跟著看。不要求照排程運行，但使用者想這樣玩也不阻止：優先順序與作業政策都可調。
+- **The main purpose is to let the user watch a miniature model being built**, not to have the user play the site manager.
+- **The user can operate the sandbox, and the purpose of that is fun**, like running an N-scale model railway: add or remove machines and workers, plan roads and storage pads, switch cameras and follow along. Running to a schedule is not required, but a user who wants to play that way is not stopped: priorities and work policies can both be adjusted.
 
-**核心追求是「看得到的施工過程」**。細節動畫不是潤飾，而是本沙盒的主要價值。介面也依此設計：預設盡可能簡潔；點開時要有足夠細節，把模擬內部算出來的東西攤開給人看（在做什麼、為什麼在等、等了多久、被誰擋住、接下來要做什麼），不讓資訊藏在計算裡。規格見 `docs/UI.md`。
+**The core pursuit is a construction process you can see.** Detailed animation is not polish; it is the main value of this sandbox. The interface follows the same idea: as simple as possible by default, but with enough detail once opened to lay out what the simulation has worked out internally (what is being done, why someone is waiting, how long they have waited, who is blocking them, what comes next), so that no information stays hidden in the computation. The specification is in `docs/UI.md`.
 
-## 硬性原則
+## Hard rules
 
-1. **施工過程必須可見，不可「移到定點 → 瞬間完成」。**
-   - 每個工序都要有連續的可見鏈：取料 → 搬運/吊運 → 放置/施作 → 構件狀態逐步變化。
-   - 機具的作業要畫出實際內容：挖斗裝土、土倒進車斗、車斗逐漸堆滿；混凝土經布料桿流出、樓板逐步澆滿；吊鉤下真的掛著材料；工人手上真的拿著東西。
-   - 新增或修改任何任務/代理時，都要檢查這條鏈，缺的部分視為 bug，不是待優化項目。
-   - 澆置面在開始澆置前必須清空：該層吊料口上的剩料先吊回材料場，清空才准開始澆置；澆置到養護完成之間不吊放材料（`src/sim/landing.ts` `deckHold`，`tools/test/pour.test.ts`）。
-2. **不可瞬移。** 任何實體的位置在相鄰模擬步之間都必須連續。
-   - 機具租用從地圖邊緣路口開進來；退租先在原地收機（布料桿、吊臂收回、支撐腳收起），再開到路口才移除。
-   - 工人上下電梯、上下樓梯都要走過去，不可直接設座標。
-   - `tools/test/hire.test.ts` 逐步檢查位置跳動。
-3. **不可穿模。**
-   - 泵浦車布料桿、移動式吊車吊臂與吊物要避開已施工的結構，查詢用 `src/sim/skyline.ts`，量測用 `tools/test/boomcheck.ts`。
-   - 車輛通過的開口（工地大門等）要以最寬車輛加轉彎餘裕設計。
-   - 吊車只能在「下方已有樓板、上方淨空」的樓層備料區（吊料口）下鉤取放貨，判斷用 `src/sim/landing.ts`。樓層封板後才要用的材料（外牆板）要在上一層樓板封住吊料口前先吊進來；吊料口所在開間是該層樓板模板最後施作的。封板樓層只靠人工經施工電梯/樓梯搬運（拆模後的模板周轉、預先進料不足的部分、機電與磚料）。`tools/test/landing.test.ts` 逐步檢查。
-   - 人要站在實際存在的面上（電梯停靠平台、樓板、鷹架）。
-   - 場內道具（廢料斗、砂堆、電纜盤、模板堆、照明塔等）都是人車的 blocker（`layout.ts` `PROP_FOOT`），不可放在道路、車輛轉角與迴轉的掃掠範圍、或車位與作業區的進出路線上（`tools/test/props.test.ts`）。
-4. **不模擬燃油。** 機具沒有油量、加油任務或燃油採購。
-5. **只有自然瓶頸。** 等待都來自實際資源限制，例如單一塔吊、坡道、卸貨區、泵浦車、模板周轉、天候，不加隨機強制事件。瓶頸必須合理：若某個環節因模型簡化而不合常理地卡住，例如時間尺度讓電梯一趟要幾十分鐘，要修模型，不是接受它。
-6. **決定性。**
-   - 模擬只能用種子亂數（`w.rng`），`src/sim` 內禁止 `Math.random()`。
-   - 相同種子逐位元相同；存檔→讀檔後續跑必須與原世界完全一致。
-   - 實體欄位會直接 JSON 序列化：只能放有限數值、字串、陣列與純物件，不可用 `Infinity`、`NaN` 或函式。
-   - 衍生資料要麼每次從狀態即時算出，要麼存成欄位，不可依賴未序列化的快取。
-7. **經濟：不設預算上限，只記成本。**
-   - 任何沙盒操作都不因錢不夠而失敗；所有支出依分類與日期記帳，讓人看得到「這樣玩花了多少」；沒有工程款收入。「預算不足」不是工地的自然瓶頸（見原則 5）。
-   - 成本紀錄在 `Inventory`：`cost`（累計）、`spent`（分類）、`daily`（每日分類）、`ledger`（$1,000 以上的大筆支出與品項）；付款一律經過 `inv.pay()`。
-   - 保留的規則：機具最短租期半天（4 小時）；工資以日薪計；機具與人力的增減都要有實際進場／離場過程。
-8. **看整體規格，不只最後一個要求。** 核心模擬優先於畫面潤飾；天候影響（強風停吊等）列為 TODO。
-9. **不可 z-fighting（閃爍）。** 任何兩個網格都不可有共面、重疊的面：薄的部件要離開底下的面至少 2–3 cm，或縮短到剛好相接不重疊；移動中的物體（下降中的外牆板、吊物、手臂）不可穿過已安裝部件所在的平面。新增幾何時，要逐一比對該處既有的面（樓板頂、外架踏板、外牆面、堆置區、地面與車道）。常見陷阱：兩個方塊以同一個端點/頂面收尾（交叉的梁在柱頭、模板與混凝土同頂、欄杆與平台同長、綁帶與棧板同寬）。
-   - 驗證：`node tools/test/coplanar.mjs` 必須 PASS（掃描整個場景同向、共面且重疊的三角形）。固定鏡頭的多幀比對看不到 z-fighting：鏡頭不動時它是穩定的，只有鏡頭移動才會閃。
-   - 比 1 像素細的部件（吊繩、吊帶）用 `kit.ts` 的 `minWidth()` 維持至少約 1.3 像素寬，否則移動時會斷續閃爍。
-   - 兩個人不可站在同一點（身體互相穿模）：等候區、午休區用 `claimSpot` 認領站位，工作點用 `freeSpot` 錯開，閒置時 `stepAside`。
-10. **場景**：目前以 Demo 場景（進行中工地）為主；場景選擇的擴充延後到核心機制完善之後。
-11. **介面觀看優先。**
-    - 預設只留最少的介面，把畫面讓給工地；細節點開才出現。
-    - 點開的細節要能回答：在做什麼、為什麼在等、等了多久、被誰擋住、接下來要做什麼。
-    - 介面說明狀況，不給「你應該租更多車」這類指令。
-    - 沙盒操作要像玩模型：直接、馬上看得到結果。
-    - 規格與 TODO 見 `docs/UI.md`。
+1. **The construction process must be visible. Never "move to the spot → instantly done".**
+   - Every step needs a continuous visible chain: pick up the material → carry or lift it → place or apply it → the element's state changes gradually.
+   - Draw what the machine's work actually involves: the bucket fills with soil, the soil tips into the truck bed, the bed gradually fills up; concrete flows out of the placing boom and the slab slowly fills; material really hangs from the hook; workers really hold things in their hands.
+   - Whenever you add or change a task or agent, check this chain. A missing part is a bug, not something to optimize later.
+   - The surface to be poured must be clear before the pour starts: leftover material in that floor's landing bay is first lifted back to the materials yard, and only then may the pour begin. No material is lifted onto it between the start of the pour and the end of curing (`src/sim/landing.ts` `deckHold`, `tools/test/pour.test.ts`).
+2. **No teleporting.** The position of every entity must be continuous between consecutive simulation steps.
+   - Rented machines drive in from the junction at the edge of the map. When a rental ends, the machine first stows where it stands (placing boom and crane boom retracted, outriggers up), then drives to the junction, and only then is removed.
+   - Workers walk to, onto and off elevators and stairs; never set their coordinates directly.
+   - `tools/test/hire.test.ts` checks for position jumps at every step.
+3. **No clipping.**
+   - The pump truck's placing boom, the mobile crane's boom and suspended loads must stay clear of structure already built. Query with `src/sim/skyline.ts`; measure with `tools/test/boomcheck.ts`.
+   - Openings that vehicles pass through (the site gate and so on) must be designed for the widest vehicle plus turning clearance.
+   - Cranes may only lower the hook to set down or pick up loads in a floor staging area (landing bay) with a slab below and clear air above, as decided by `src/sim/landing.ts`. Material needed only after a floor is closed over (façade panels) must be lifted in before the slab above seals the landing bay, and the bay containing the landing bay is the last part of that floor's slab formwork to be built. Floors already closed over are supplied only by hand, by construction hoist or stairs (reused formwork after stripping, whatever was not brought in ahead in sufficient quantity, building services material and bricks), and everything still needed after the tower crane has been dismantled goes up the same way. `tools/test/landing.test.ts` checks this at every step.
+   - People must stand on surfaces that really exist (hoist landing platforms, floor slabs, stairs, scaffolding, the tower crane's platforms).
+   - Props on site (waste skips, sand piles, cable drums, formwork stacks, lighting towers and so on) are blockers for people and vehicles (`layout.ts` `PROP_FOOT`). They must not be placed on roads, within the swept area of vehicle corners and turnarounds, or on the routes in and out of parking bays and work areas (`tools/test/props.test.ts`).
+4. **Fuel is not simulated.** Machines have no fuel level, refueling tasks or fuel purchases.
+5. **Only natural bottlenecks.** Every wait comes from an actual resource limit, such as the single tower crane, the ramp, the unloading bays, the pump truck, formwork reuse or the weather. Do not add random forced events. Bottlenecks must be reasonable: if a simplification in the model makes some part of the site get stuck implausibly, for example when the time scale makes one hoist trip take tens of minutes, fix the model rather than accept it.
+6. **Determinism.**
+   - The simulation may only use seeded random numbers (`w.rng`); `Math.random()` is forbidden in `src/sim`.
+   - The same seed gives bit-identical results, and a run continued after save → load must match the original world exactly.
+   - Entity fields are serialized directly to JSON: they may hold only finite numbers, strings, arrays and plain objects, never `Infinity`, `NaN` or functions.
+   - Derived data must either be computed from state every time or be stored in a field; it must not depend on an unserialized cache.
+7. **Economy: no budget limit, only a record of costs.**
+   - No sandbox action fails for lack of money. All spending is recorded by category and date, so people can see how much this way of playing cost. There is no contract income. "Not enough budget" is not a natural bottleneck of the site (see rule 5).
+   - Cost records live in `Inventory`: `cost` (running total), `spent` (by category), `daily` (by category per day) and `ledger` (large expenses of $1,000 or more, with the item). Every payment goes through `inv.pay()`.
+   - Rules that stay: the minimum machine rental is half a day (4 hours); wages are paid by the day; adding or removing machines and workers must involve an actual arrival or departure.
+8. **Look at the whole specification, not just the latest request.** The core simulation comes before visual polish. Of the weather effects, high winds stop the cranes and heavy rain stops pours and slows work; the effect of rain on excavation and roads is still on the TODO list.
+9. **No z-fighting (flicker).** No two meshes may have coplanar, overlapping faces. Thin parts must sit at least 2–3 cm off the face beneath them, or be shortened so that they just meet without overlapping. Moving objects (a façade panel being lowered, a suspended load, an arm) must not pass through the plane of parts already installed. When adding geometry, compare it one by one with the faces already there (slab tops, scaffold decks, façade surfaces, storage pads, the ground and lanes). Common trap: two boxes that end at the same endpoint or top face (crossing beams at a column head, formwork flush with the top of the concrete, a railing as long as its platform, a strap as wide as its pallet).
+   - Verification: `node tools/test/coplanar.mjs` must PASS (it scans the whole scene for triangles that face the same way, are coplanar and overlap). Comparing several frames from a fixed camera does not reveal z-fighting: it is stable while the camera is still and only flickers when the camera moves.
+   - Draw parts thinner than 1 pixel (crane ropes, slings, chains) with `ScreenRope` / `ScreenRopes` from `kit.ts`, which keep them at a stable width on screen; otherwise they flicker on and off as they move.
+   - Two people must never stand on the same point (bodies inside each other): waiting and lunch areas claim positions with `claimSpot`, work points are spread out with `freeSpot`, and idle workers use `stepAside`. Walking people avoid each other through `src/sim/crowd.ts` (`tools/test/crowd.test.ts`).
+10. **Scenes**: for now the focus is the Demo scene (active construction site). Expanding the choice of scenes is postponed until the core mechanics are complete.
+11. **In the interface, watching comes first.**
+    - Keep only the minimum interface by default and give the screen to the site; details appear only when clicked open.
+    - The opened details must answer: what is being done, why someone is waiting, how long they have waited, who is blocking them and what comes next.
+    - The interface explains the situation. It does not give instructions like "you should rent more trucks".
+    - Sandbox controls should feel like playing with a model: direct, with results you can see at once.
+    - The specification and TODO are in `docs/UI.md`.
 
-## 架構邊界
+## Architecture boundaries
 
-- `src/sim/`：純模擬，不得 import `three` 或任何 `src/render`、`src/ui` 模組，必須能在 Node 執行。
-- `src/render/`：讀取模擬狀態並內插繪製，不可修改模擬狀態。
-- `src/ui/`：DOM 介面；使用者的沙盒操作透過 `World` 的方法下達（如 `deployMachine`、`offHire`、`hireWorker`）。介面上的說明（在做什麼、為什麼在等、等多久、被誰擋住、排第幾、接下來）由 `src/ui/explain.ts` 從模擬狀態唯讀推導，不得另存狀態；需要的原始資料若模擬沒有記，就在模擬加可序列化的欄位（如 `Entity.waitSince`、事件的 `e`/`b`/`x`/`z`），不要在介面端猜。
-- 模擬時步固定 20 Hz（`SIM_DT`）；1 模擬秒 = 15 遊戲秒（`TS = 4` 模擬秒 / 遊戲分鐘）。實體動作（走路、車輛、電梯、吊車、挖斗）用真實速度與模擬秒；工項時間、養護、交期、工資、租期等遊戲時間一律用 `w.gm`（遊戲分鐘），不要直接拿 `w.t` 比較遊戲時間。
-- 貨物在車斗與堆置區上的位置由 `src/sim/cargo.ts` 統一定義，模擬（堆高機取放）與渲染共用，不可各自寫死座標。
-- 鋼筋的每一件（版筋網的墊塊、鋼筋、馬椅；柱主筋與箍筋；牆筋；樑主筋與肋筋）的位置、組立順序、工人站位與 A 字梯踏階由 `src/sim/rebar.ts` 統一定義，模擬（工人跟著進度移動）與渲染（畫出已放下的件）共用。
-- 模板的每一件（筏基側模、柱模、地下室牆模、樑模與樓板模的夾板、背枋／龍骨、柱箍與垂直／斜撐）的位置、組拆順序、木工站位與 A 字梯踏階由 `src/sim/formwork.ts` 統一定義，模擬與渲染共用。
-- 外架的每一件（1F 底座調整座、門型架、交叉拉桿、防滑鋼踏板、黃色踢腳板、雙層安全護欄、壁連座）的位置、由下而上搭設與由上而下拆除順序、普工站位與完工退回建築物內側由 `src/sim/scaffold.ts` 統一定義，模擬與渲染共用。
-- 深基坑擋土橫板的每一片木板（間距、H 型鋼翼緣槽定位、木楔、滑入動畫、坑邊木板堆置區與普工站位）由 `src/sim/lagging.ts` 統一定義，模擬與渲染共用。
+- `src/sim/`: pure simulation. It must not import `three` or any module from `src/render` or `src/ui`, and it must run in Node.
+- `src/render/`: reads the simulation state and draws it with interpolation. It must not modify the simulation state.
+- `src/ui/`: the DOM interface. The user's sandbox actions are issued through methods on `World` (such as `deployMachine`, `offHire`, `hireWorker`). Explanations in the interface (what is being done, why someone is waiting, for how long, who is blocking them, their place in the queue, what comes next) are derived read-only from the simulation state by `src/ui/explain.ts`, which must not keep state of its own. If the simulation does not record the raw data you need, add a serializable field to the simulation (such as `Entity.waitSince`, or `e`/`b`/`x`/`z` on events) rather than guessing in the interface.
+- The simulation step is fixed at 20 Hz (`SIM_DT`), and 1 simulation second = 15 game seconds (`TS = 4` simulation seconds per game minute). Physical movement (walking, vehicles, hoists, cranes, buckets) uses real speeds and simulation seconds. Game time (work durations, curing, delivery times, wages, rental periods) always uses `w.gm` (game minutes); do not compare game time against `w.t` directly.
+- The position of goods on truck beds and storage pads is defined in one place, `src/sim/cargo.ts`, shared by the simulation (forklift pick-up and set-down) and rendering. Neither may hard-code its own coordinates.
+- For every piece of rebar (spacers, bars and bar chairs of slab mats; main bars and ties of columns; wall bars; main bars and stirrups of beams), the position, assembly order, worker positions and stepladder steps are defined in one place, `src/sim/rebar.ts`, shared by the simulation (workers move along with progress) and rendering (draws the pieces already placed).
+- For every piece of formwork (raft edge forms, column forms, basement wall forms, and the panels, studs/joists, column clamps and vertical/raking shores of beam and slab forms), the position, assembly and stripping order, carpenter positions and stepladder steps are defined in one place, `src/sim/formwork.ts`, shared by the simulation and rendering.
+- For every piece of scaffolding (adjustable base jacks at 1F, portal frames, cross braces, non-slip steel planks, yellow toe boards, double guardrails, wall ties), the position, the order of erection from the bottom up and dismantling from the top down, the general laborers' positions and their retreat inside the building when done are defined in one place, `src/sim/scaffold.ts`, shared by the simulation and rendering.
+- The sweep path and height field of every concrete pour (blinding, ground beams, the two raft layers, beams, slabs) are defined in one place, `src/sim/pour.ts`, shared by the simulation and rendering.
+- The cores, stairs, permanent elevators, slab openings and every piece of building services and finishes (position, installation order, worker positions) are defined in one place, `src/sim/interior.ts`, shared by the simulation and rendering.
+- The geometry of the tower crane (mast sections, jacking cage, platforms, ties, climbing frames and loose parts) is defined in one place, `src/sim/craneGeometry.ts`, shared by the simulation and rendering. Its position, type and tie plan are site data (`World.site`, `src/sim/craneSite.ts`), not hard-coded.
+- Every timber board of the deep pit's lagging (spacing, seating in the H-pile flange slots, wedges, slide-in animation, the board storage area beside the pit and the general laborers' positions) is defined in one place, `src/sim/lagging.ts`, shared by the simulation and rendering.
 
-## 開發慣例
+## Development conventions
 
-- TypeScript `strict` + `erasableSyntaxOnly`：不用 `enum`、namespace、constructor 參數屬性。工具腳本以 Node 26 `--experimental-strip-types` 直接執行 `.ts`。
-- 介面文字用繁體中文；程式碼識別字與註解用英文。
-- 不新增相依套件，除非有充分理由。
-- DOM 監聽一律掛在該物件的 `AbortController` 上，並在 `dispose()` 中解除（讀檔或新工地時會重建 UI、相機、渲染器）。
+- TypeScript `strict` + `erasableSyntaxOnly`: no `enum`, namespaces or constructor parameter properties. Tool scripts run `.ts` files directly with Node 26 `--experimental-strip-types`.
+- Interface text is written in the source as Traditional Chinese and passed through `t()` (with arguments) or `display()` (names and messages from the simulation) in `src/i18n/`. Every new string needs a row there with all seven languages (Traditional Chinese, English, Spanish, German, French, Japanese, Simplified Chinese; `tools/test/i18n.test.ts`). The interface defaults to the browser's language, then English.
+- Code identifiers and comments are written in English. `README.md`, `AGENTS.md` and `docs/DEVELOPMENT.md` are in English; the other documents in `docs/` are in Traditional Chinese.
+- Do not add dependencies without a good reason.
+- Always attach DOM listeners through the owning object's `AbortController` and remove them in `dispose()` (the UI, camera and renderer are rebuilt when a save is loaded or a new site is started).
 
-## 驗證
+## Verification
 
-每次修改後跑型別檢查與**相關測試**即可，不需要每次改動都跑完整測試套件；僅在影響範圍廣的大幅改動（例如跨多系統或新增完整工程階段）才跑完整套件（`npm test` / `npm run check`）。
+After each change, the type check and the **related tests** are enough; you do not need to run the full test suite every time. Run the full suite (`npm test` / `npm run check`) only for large changes with a wide reach, such as changes across several systems or a whole new construction phase.
 
 ```bash
-npm run typecheck            # 型別檢查（src + tools）
-npm test                     # 核心回歸測試（tools/test/*.test.ts，同時跑 6 個檔約 27 分鐘，結尾列出各檔耗時）
-npm run check                # 型別 + 渲染邏輯 + 決定性 + 核心測試
-npm run test:browser         # 需先 npm run dev：讀檔路徑、工人點選/hover、閃爍（暫停多幀逐像素比對）
-node --experimental-strip-types tools/test/boomcheck.ts 400 green   # 布料桿/吊臂穿模量測
+npm run typecheck            # type check (src + tools)
+npm test                     # core regression tests (tools/test/*.test.ts; about 27 minutes running 6 files at a time, with the time per file listed at the end)
+npm run check                # types + render logic + determinism + core tests
+npm run test:browser         # needs npm run dev first: load path, worker picking/hover, render budget, flicker (paused multi-frame pixel comparison), z-fighting
+node --experimental-strip-types tools/test/boomcheck.ts 400 green   # measure placing boom / crane boom clipping
 ```
 
-- 測試不只跑固定初始情境：用 `tools/test/kit.ts` 的場景產生器（`greenfield`、`newGame`、`progress`…）建立不同起點。`run()` 每步檢查不變量與死鎖。
-- 新行為要有對應測試，至少要能觀察到效果。修 bug 時先寫能重現的檢查，再修。
-- 畫面驗證用真實 GPU 截圖（WSLg）：
-  `GPU=1 node tools/shot.mjs "?hour=10&notilt=1" out.png 5000 1200 800 "__cstr.renderer.rig.focus(x,z,zoom)"`
-  截圖後實際看圖確認，不要只看數字。
-- 診斷工具在 `tools/test/`：`explore.ts`、`diag.ts`、`lockprof.ts`、`matflow.ts`、`routes.ts`、`divergence.ts` 等，用途見 `docs/DEVELOPMENT.md`「測試架構」。
+- Tests do not only run the fixed starting scenario: use the scene generators in `tools/test/kit.ts` (`greenfield`, `newGame`, `progress`…) to create different starting points. `run()` checks invariants and deadlocks at every step.
+- New behavior needs a matching test that at least observes its effect. When fixing a bug, first write a check that reproduces it, then fix it.
+- Verify visuals with screenshots from a real GPU (WSLg; without `GALLIUM_DRIVER=d3d12`, a non-interactive shell silently falls back to software rendering):
+  `GALLIUM_DRIVER=d3d12 GPU=1 node tools/shot.mjs "?hour=10&notilt=1" out.png 5000 1200 800 "__cstr.renderer.rig.focus(x,z,zoom)"`
+  Then actually look at the screenshot; do not rely on the numbers alone.
+- Diagnostic tools are in `tools/test/`: `explore.ts`, `diag.ts`, `lockprof.ts`, `matflow.ts`, `routes.ts`, `divergence.ts` and others. For what each one does, see "Test structure" in `docs/DEVELOPMENT.md`.

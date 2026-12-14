@@ -1,171 +1,235 @@
-# 開發者文件
+# Developer guide
 
-建置、時間尺度、測試、效能與架構。用途與操作方式見 `README.md`；開發時必須遵守的原則見 `AGENTS.md`。
+Building, time scale, testing, performance and architecture. For what the project is and how to use it, see `README.md`. For the principles you must follow when developing, see `AGENTS.md`.
 
-## 執行與建置
+## Running and building
 
 ```bash
 npm install
 npm run dev        # http://localhost:5173
-npm run build      # 產出 dist/
+npm run build      # outputs dist/
 ```
 
-網址參數：`?scenario=active|greenfield|late`（起始場景）、`?observer=1`（開啟時收起全部介面，等同按 `H`）、`?q=low|medium|high`（畫質）、`?hour=20`（快轉到指定時刻）、`?speed=16`、`?notilt=1`。
+URL parameters: `?scenario=active|greenfield|late` (starting scenario), `?crane=tied|climb|free` (tower crane type), `?observer=1` (start with the whole interface hidden, same as pressing `H`), `?q=low|medium|high` (image quality), `?hour=20` (fast-forward to the given time of day; ignored if it has already passed that day), `?speed=16`, `?notilt=1` (tilt-shift off), `?tv=1|0` (force TV mode on or off).
 
-**時間尺度**：1 模擬秒 = 15 遊戲秒（`TS = 4` 模擬秒/遊戲分鐘）。走路、車輛、電梯、吊車、挖斗等實體動作以真實速度進行；工項時間、養護、交期、工資等以遊戲時間計。1× 時一個遊戲日約 96 分鐘，倍速 1/4/16/32/64×。
+Every push to `master` builds the app and publishes it to GitHub Pages (`.github/workflows/pages.yml`): <https://cashzero.github.io/sidewalk/>. The app itself builds with Node 22.12 or later; the tool scripts and tests need Node 26.
 
-無頭驗證（Node 26 直接執行 TypeScript）：
+**Time scale**: 1 simulation second = 15 game seconds (`TS = 4` simulation seconds per game minute). Physical movement such as walking, vehicles, hoists, cranes and buckets runs at real speed; work durations, curing, delivery times, wages and so on are counted in game time. At 1× a full game day takes about 96 minutes; with the default policy of fast-forwarding 8× outside working hours (06:30–21:30), about 65 minutes. Speeds are 1/4/16/32/64×. When a device cannot keep up, the interface shows the speed actually reached (`src/core/framePacer.ts`).
+
+Headless verification (Node 26 runs TypeScript directly):
 
 ```bash
-npm test                 # 核心回歸測試（tools/test/*.test.ts，tools/test/run.ts 同時跑 6 個檔、最久的先跑，約 27 分鐘；結尾列出各檔耗時）
-npm run check            # 型別檢查 + 渲染邏輯 + 決定性 + 核心測試
-npm run simtest -- 240   # 模擬 240 遊戲小時並輸出進度、瓶頸、事件
-npm run determinism      # 同種子決定性 + 存讀檔續跑一致性
-npm run commands         # 沙盒操作快速煙霧測試
+npm test                 # core regression tests (tools/test/*.test.ts; tools/test/run.ts runs 6 files at a time, longest first, about 27 minutes; the time per file is listed at the end)
+npm test -- tools/test/haul.test.ts   # only the given files; TEST_CONCURRENCY changes how many run at once
+npm run check            # type check + render logic + determinism + core tests
+npm run simtest -- 240   # simulate 240 game hours and print progress, bottlenecks and events
+npm run determinism      # same-seed determinism + consistency when continuing from a save
+npm run commands         # quick smoke test of the sandbox actions
 ```
 
-## 測試架構
+## Test structure
 
-測試不只跑固定的初始情境，而是用可組合的場景產生器（`tools/test/kit.ts`）建立不同起點，並在每一步檢查不變量：
+The tests do not only run the fixed starting scenario. They use composable scene generators (`tools/test/kit.ts`) to create different starting points, and check invariants at every step:
 
-| 檔案 | 內容 |
+| File | What it covers |
 |---|---|
-| `lifecycle.test.ts` | 空地開工 12 天（開挖 → 筏基 → 各層結構 → 外牆 → 裝修，B 棟需完工、C/D 開挖完成、A 棟回填與結構樓層）。其餘的生命週期情境各自一檔，好讓執行腳本同時跑（`docs/PERFORMANCE.md` T3）：`lifecycle-prepared.test.ts`（進行中工地 8 天）、`lifecycle-saveload.test.ts`（開挖中與結構中的存讀檔、主結構後期 2 天） |
-| `commands.test.ts` | 每個沙盒操作都要有可觀察的效果：租用每種機具、退租、招募/解僱每個工種（解僱者走出工地才消失）、堆置區、道路、作業區域、手動訂購、夜間施工、土方外運。優先順序（以工時衡量，兩次 72 小時）在 `commands-priority.test.ts` |
-| `hoist-queue.test.ts` | 午休結束的人潮在施工電梯停靠平台上依序錯開站位等候，不重疊、不跳動 |
-| `rebar.test.ts` | 各類鋼筋逐件組立、不縮放；綁鋼筋工人逐步跟著進度移動與爬梯、站到位才放件、彼此不重疊、用完收梯；爬梯中存讀檔一致 |
-| `economy.test.ts` | 只記成本：不因金額拒絕任何操作、支出依分類與每日加總一致、沒有收入、存讀檔保留紀錄、舊存檔（預算與收入）讀入後換算 |
-| `explain.test.ts` | 介面說明：排隊的車指出鎖、順位與持有者；等待時間從開始等算起；工作包的前置工序與養護倒數；最近動態 |
-| `nav-overlay.test.ts` | 可通行網格分類、區域與選取對象路徑點的資料；圖層只讀不改模擬 |
-| `haul.test.ts` | 土方運輸：C 坑坡道同時只有一台砂石車、等候車不停在路上、坑口一帶不穿越其他車；開挖土方預設外運；保留回填土時土方堆只收到回填需求量；回填缺土時購土運入 |
-| `backfill.test.ts` | 土方堆、回填與外運（規則見 `docs/EARTHWORK.md`）：錄自空地開工第 4 天的土堆、攤平的薄層、推土機停在土堆上都能從坡腳鏟、A 棟餘寬回填完成；鏟不起來的薄土膜改購土；無土可鏟時裝載機掛著任務以 `noSoil` 等候；亂數傾倒／整理／鏟土後入口與待命位保持可通行；外運裝到 55%；全程無空斗出車、無退回直線、堆置區與場內非道路無穿越；裝載機到達土面、車斗與卸土點時偏角不超過 5°、不原地轉向；存讀檔逐位元相同 |
-| `traffic.test.ts` | 人車與機具互動（`docs/TRAFFIC.md`「人車與機具互動」）：空地開挖、A 棟回填中、Demo 結構期三個場景每 0.25 模擬秒檢查：閒置的人與機具不站在道路、作業區或等候中車輛的路上；沒有車穿越車或人；人不在車身內；在路上等候的車不擋住要通過的車。另有構造案例：閒置機具停在 B 坑等候位會讓開、沒有車穿過它；預拌車位 A–D 的下一台預拌車停在車位旁的等候位（不上道路、不擋出場），前一台開走後倒車入位；在路上排隊的預拌車在有車要通過時開出工地繞一圈（場外繞行）再回來排。仍未達成的目標標為 todo（照跑、回報，不讓套件失敗） |
-| `site-gate.test.ts` | 工地只有一個出入口：路網只在大門跨出工地；人車只從大門（含旁邊的工人閘門）穿過圍籬；出場車輛都經過洗車台；舊存檔的東門路網格讀檔時移除 |
-| `hire.test.ts` | 每種機具租用後從路口開進來、退租時先收機（布料桿、吊臂、支撐腳）再開出去，全程逐步檢查位置不跳動 |
-| `pace.test.ts` | 分攤到多步的規劃（`docs/PERFORMANCE.md` P6）：Demo 兩遊戲小時內，等規劃的車原地不動、等待原因是 `plan`（規劃路線中），在 `PACE_MAX` 內規劃完；每步檢查的姿態不超過 `PLAN_BUDGET` 加一次展開；搜尋做到一半存讀檔，兩份續跑逐位元相同；繞牆的搜尋分成很多步做（中間存讀檔、重建搜尋樹）找到的路與一次做完完全相同 |
-| `posememo.test.ts` | 記住搜尋過的機動（`docs/PERFORMANCE.md` P7）：搜到的路第二次照走、路上多了東西就重新搜；搜不到的在周圍沒變時不重搜、規劃條件變了就重搜；Demo 場景三遊戲小時內有取用、不超過 48 筆、存檔只有有限數值，存讀檔後續跑逐位元相同 |
-| `reedsshepp.test.ts` | Reeds–Shepp 候選路徑改在暫存陣列裡逐條算（`docs/PERFORMANCE.md` M1）之後，呼叫端看到的不變：每條路徑的終點在目標上、依長度排序、最短長度等於第一條；先問別的再問，答案相同；檢查函式裡再問路徑不影響外層 |
-| `framepacer.test.ts` | 瀏覽器主迴圈的步數分配（`src/core/framePacer.ts`，`docs/PERFORMANCE.md` L1），以假時鐘模擬：跟得上時每一步都跑、達到的倍速等於所選的；跟不上時每幀的模擬不超過預算加一步、幀長穩定、欠下的時間不超過一幀、實際倍速如實下降；單一很慢的一步之後不會連續幾幀猛追；暫停時不跑也不累積；夜間 ×8 時實際倍速仍以所選的倍速為單位；縮時模式（R1）：16× 以上模擬用掉較長一幀剩下的時間，64× 幀不超過 66.7 ms（15 fps）、32× 不超過 33 ms，16× 以下每一幀與之前相同，顯示卡受限時用閒置時間，慢的一步之後幀不變長，貴的一段由後面便宜的步補回來（欠帳留 8 幀） |
-| `landing.test.ts` | 吊車只在下方有樓板、上方淨空的樓層吊料口下鉤取放貨，吊鉤不進入已施工結構；吊料口開間最後封；外牆板在封板前預先吊進；開場時封板樓層已有預先進的外牆板 |
-| `pour.test.ts` | 混凝土圓筆刷澆置的掃掠、跨格停漿與澆置班跟筆；平面澆置（PC 墊底、筏基、樓板）只在澆置面清空後開始：Demo 的 B 棟筏基綁筋剩下的鋼筋先吊回材料場，澆置與養護期間該層吊料口上沒有任何材料 |
-| `props.test.ts` | 場內道具（廢料斗、砂堆、電纜盤、模板堆、棧板、照明塔、護欄、三角錐等）的占地都是人車的 blocker；不在道路格上、離任何車位與作業區的進出路線至少 1.8 m；Demo 與空地兩個場景各 6 小時沒有車身或工人進入道具（大門的洗車台與護欄除外，見 `docs/TRAFFIC.md` T15）；地面道具彼此不重疊，散放的材料道具與材料場料堆都與工地軸線平行，料堆間隙至少 0.4 m（`docs/SCENE.md` 6.5） |
-| `towercrane.test.ts` | 外附著式塔吊頂升加節、8F 邊梁預埋板與附著、安裝隊爬梯上下與離場、停吊與連續位移、頂升中存讀檔一致、D6 外架不被補孔卡住、D8 塔吊與移動式吊車起重量表 |
-| `robustness.test.ts` | 斷料後自動恢復。多種子隨機操作 3 天（不變量、無死鎖、存讀檔逐位元一致）在 `robustness-random-1.test.ts`（種子 11、37）與 `robustness-random-2.test.ts`（種子 23、41），操作序列在 `randomPlayer.ts` |
-| `delivery.test.ts` | 材料車只有在材料場預留得到這車的位置時才出車：某種材料的料堆滿了，它的訂單留在供應商，其他材料照常進場卸貨，卸貨區不被占著（`docs/TRAFFIC.md` T30）；舊存檔裡卸不下的車重新綁帶、連同車上的料離場並重新排單；每種材料的材料場放得下兩車，兩車磚卸到兩堆；整車訂貨（空位不足一車不訂、足一車訂整車，T31）；沒有第二堆磚的舊存檔讀檔後補上、移位的料堆歸位，存讀檔一致 |
-| `crowd.test.ts` | 人與人避讓（`src/sim/crowd.ts`）：對向靠右、交叉時的先後、同向跟在後面、繞過站著的人、室內安全梯上下錯車與並排起步不互等、外部梯塔單行；Demo 4 小時與空地到午休的重疊與硬穿上限、午休圍坐 |
-| `excavator-clip.test.ts` | 挖土機動臂、斗桿、挖斗不穿地形：深坑 1 小時與空地淺坑 8 小時逐步檢查，產量不低於下限 |
-| `tools/rendertest.ts` | 無縫紋理週期性、車轍層幾何，並與真實模擬中的車輛軌跡交叉比對 |
-| `tools/test/loadpath.mjs`、`pickcheck.mjs`（`npm run test:browser`，需開發伺服器） | 瀏覽器中 存檔 → 讀檔 → 新工地 後輸入只處理一次；游標靠近工人（12 px 內）時有高亮與名稱提示、點擊選中正確的人 |
-| `tools/test/flicker.mjs`（`npm run test:browser` 的一部分，需 GPU） | 暫停模擬、固定鏡頭，四個視角各連續 8 幀必須逐像素一致（只抓每幀變化的雜訊；z-fighting 在鏡頭不動時是穩定的，這裡看不到） |
-| `tools/test/renderbudget.mjs`（`npm run test:browser` 的一部分，無頭） | 渲染預算：各子系統與每台車的 draw call、陰影 pass、材質數、shader program 數不得超過門檻（門檻只降不升，見 `docs/RENDER.md`）；three 的陰影 PCF 雜訊修補與 N8AO 雜訊修補必須仍然生效 |
-| `tools/test/coplanar.mjs`（`npm run test:browser` 的一部分，無頭） | z-fighting 檢查：掃描整個場景所有網格的三角形，找出朝向相同、在同一平面（1 mm 內）且實際重疊的面（不同物件或不同顏色），每 2 遊戲小時檢查一次；必須 PASS。檢查本身在 `coplanar-audit.mjs`，Node 測試也能直接呼叫；合併過的網格以 `geometry.userData.parts` 分辨原本的每一件 |
-| `environment-merge.test.ts` | 環境合併（`docs/RENDER.md` 階段 1）：環境的 draw call、陰影、三角面與材質門檻；頂點色齊全；環境內沒有共面；烘色前後漫射色相等；城市立面網格與 shader 修補的插入點 |
-| `building-incremental.test.ts` | 建築增量更新（`docs/RENDER.md` 階段 3）：逐步更新的建築視圖與新建的視圖逐位元相同（結構、外牆與裝修、基樁與開挖三個場景，含剖視切換）；只靠鄰近構件狀態改變的構件會重畫；混凝土養護變色的 shader 修補有套上、算式與原本的顏色相同 |
-| `terrain-view.test.ts` | 地形網格（階段 3）：法線與 `computeVertexNormals()` 逐位元相同；地形變動後只重寫並上傳變動的列，結果與新建的網格相同 |
-| `cargo-instances.test.ts` | 材料實例化（階段 3）：堆置區每個單元都在 `cargo.ts` 的位置上；draw call 固定，庫存變動不產生新幾何；車上貨物共用單元幾何並釋放舊的實例緩衝區 |
-| `tools/test/panflicker.mjs`（量測，需 GPU） | 鏡頭移動造成的閃爍：`MODE=pan` 整數像素平移後與位移後的首幀比對、`MODE=zoom` 微量縮放比對畫面中央、`MODE=sun` 鏡頭不動只推進太陽角度 |
-| `tools/test/boomcheck.ts`（量測） | 泵浦車布料桿、移動式吊車吊臂與吊物是否穿過已施工結構，依階段統計穿模秒數 |
+| `lifecycle.test.ts` | 12 days from an empty site (excavation → raft → structure floor by floor → façade → finishes; B must be completed, C/D must finish excavation, A must reach backfill and structural floors). The other lifecycle scenarios each have their own file so that the runner can run them at the same time (`docs/PERFORMANCE.md` T3): `lifecycle-prepared.test.ts` (8 days of the active site) and `lifecycle-saveload.test.ts` (save/load during excavation and during structure, and 2 days of the late structural phase) |
+| `commands.test.ts` | Every sandbox action must have an observable effect: renting each kind of machine, ending rentals, hiring and dismissing each trade (dismissed workers disappear only after walking off the site), storage pads, roads, work areas, manual orders, night work, hauling soil off site. Priorities (measured in work hours, two 72-hour runs) are in `commands-priority.test.ts` |
+| `hoist-queue.test.ts` | The crowd returning from lunch waits on the construction hoist's landing platform in order, in staggered positions, without overlapping or jumping |
+| `rebar.test.ts` | Every kind of rebar is assembled piece by piece, never scaled up; steel fixers move and climb ladders step by step with the progress, place a piece only once they are in position, do not overlap each other, and put the ladder away when done; save/load while on a ladder is consistent |
+| `economy.test.ts` | Costs only: no action is refused because of money, spending by category and by day adds up, there is no income, save/load keeps the records, and old saves (with budget and income) are converted when loaded |
+| `explain.test.ts` | Interface explanations: a queuing vehicle names the lock, its place in the queue and the holder; waiting time counts from when the wait began; a work package's preceding steps and curing countdown; recent activity |
+| `nav-overlay.test.ts` | Classification of the navigability grid, data for zones and the selected object's waypoints; the layers only read the simulation and never change it |
+| `haul.test.ts` | Soil haulage: only one tipper truck on pit C's ramp at a time, waiting trucks do not stop on the road, no passing through other vehicles around the pit entry; excavated soil is hauled off site by default; when backfill is kept, the stockpile receives only the amount backfilling needs; when backfill runs short, soil is bought in |
+| `backfill.test.ts` | Stockpile, backfill and hauling off site (rules in `docs/EARTHWORK.md`): a stockpile recorded on day 4 of an empty-site start, a thin spread layer, and a dozer parked on the pile can all still be scooped from the toe, and the backfill around building A is completed; thin films that cannot be scooped are replaced by bought-in soil; with no soil to scoop, the loader keeps its task and waits with `noSoil`; after random dumping, shaping and scooping, the entrances and standby positions stay passable; trucks hauling off site are loaded to 55%; no truck ever leaves with an empty bed, the dozer pushes tipped loads up the pile and hands the face to a truck between passes, grading spoil is kept clear of roads and bays, no straight-line fallback, no passing through others in the stockpile area or off the site roads; the loader is no more than 5° off when it reaches the soil face, truck bed or dump point, and never turns on the spot; save/load is bit-identical |
+| `traffic.test.ts` | How people, vehicles and machines interact (`docs/TRAFFIC.md`, section 「人車與機具互動」, "How people, vehicles and machines interact"): three scenes (empty-site excavation, backfilling at building A, Demo structural phase) are checked every 0.25 simulation seconds: idle people and machines do not stand on roads, in work areas or in the path of waiting vehicles; no vehicle passes through a vehicle or a person; nobody is inside a vehicle body; vehicles waiting on the road do not block vehicles that need to pass. There are also constructed cases: an idle machine parked in pit B's waiting bay makes way, and no vehicle passes through it; the next mixer for bays A–D stops in the waiting bay beside the mixer bay (off the road, not blocking the way out) and reverses in after the one ahead leaves; a mixer queuing on the road drives off site and around the block (off-site detour) when another vehicle needs to pass, then rejoins the queue. Goals not yet met are marked todo (they still run and are reported, but do not fail the suite) |
+| `site-gate.test.ts` | The site has only one entrance: the road network leaves the site only at the gate; people and vehicles cross the hoarding only through the gate (including the workers' gate beside it); every vehicle leaving goes through the wheel wash; the east gate's road tiles in old saves are removed on load |
+| `hire.test.ts` | After rental, every kind of machine drives in from the junction; when the rental ends, it stows first (placing boom, crane boom, outriggers) and then drives out. Every step is checked for position jumps |
+| `pace.test.ts` | Planning spread over several steps (`docs/PERFORMANCE.md` P6): over two game hours of the Demo, a vehicle waiting for a plan stays where it is, its wait reason is `plan` (planning a route), and planning finishes within `PACE_MAX`; the poses checked per step do not exceed `PLAN_BUDGET` plus one expansion; when saved and loaded halfway through a search, both copies continue bit-identically; a search around a wall split over many steps (with a save/load in the middle and the search tree rebuilt) finds exactly the same route as one done in a single go |
+| `posememo.test.ts` | Remembering maneuvers already searched (`docs/PERFORMANCE.md` P7): a route found before is followed again the second time, and searched again if something new is in the way; a failed search is not repeated while the surroundings stay the same, and is repeated when the planning conditions change; over three game hours of the Demo the memory is used, holds no more than 48 entries and is saved with finite numbers only, and the run after save/load is bit-identical |
+| `reedsshepp.test.ts` | What callers see stays the same after Reeds–Shepp candidate paths were changed to be computed one by one in scratch arrays (`docs/PERFORMANCE.md` M1): every path ends at the goal, paths are sorted by length, and the shortest length equals the first path; asking again after asking something else gives the same answer; asking for paths again inside the check function does not affect the outer call |
+| `framepacer.test.ts` | How the browser's main loop allocates steps (`src/core/framePacer.ts`, `docs/PERFORMANCE.md` L1), simulated with a fake clock. When it can keep up: every step runs and the achieved speed equals the selected one. When it cannot: simulation per frame does not exceed the budget plus one step, frame length is stable, the time owed does not exceed one frame, and the actual speed drops and is reported honestly. After a single very slow step, it does not chase hard over several frames. When paused, nothing runs and nothing accumulates. With ×8 at night, the actual speed is still expressed in terms of the selected speed. Time-lapse mode (R1): above 16×, the simulation uses the time left in a longer frame; a frame at 64× does not exceed 66.7 ms (15 fps) and at 32× does not exceed 33 ms; at 16× and below every frame is the same as before; when the graphics card is the limit, idle time is used; frames do not get longer after a slow step; an expensive stretch is made up by the cheap steps that follow (debt is kept for 8 frames) |
+| `landing.test.ts` | Cranes lower the hook to set down or pick up loads only in a floor landing bay with a slab below and clear air above, and the hook never enters structure already built; the bay containing the landing bay is closed last; façade panels are lifted in before the floor is closed over; floors already closed over at the start have façade panels brought in ahead |
+| `pour.test.ts` | The sweep of the round concrete brush, pausing across grid cells, and the pour crew following the brush; flat pours (blinding, raft, slabs) start only once the surface is clear: in the Demo, rebar left over from tying building B's raft is first lifted back to the materials yard, and nothing lies in that floor's landing bay during the pour and curing |
+| `props.test.ts` | The footprints of site props (waste skips, sand piles, cable drums, formwork stacks, pallets, lighting towers, barriers, cones and so on) are all blockers for people and vehicles; they are not on road tiles and are at least 1.8 m from the routes in and out of any parking bay or work area; over 6 hours each in the Demo and the empty site, no vehicle body or worker enters a prop (except the wheel wash and barriers at the gate, see `docs/TRAFFIC.md` T15); ground props do not overlap each other, loose material props and the materials yard stacks are all parallel to the site axes, and stacks are at least 0.4 m apart (`docs/SCENE.md` 6.5) |
+| `towercrane.test.ts` | The tied tower crane jacks itself up and adds sections, embedded plates in the 8F edge beam and tie-in, the erection crew climbing up and down the ladder and leaving, suspended lifting and continuous movement, D6 scaffolding not held up by hole patching, D8 load charts of the tower crane and mobile crane; on an empty site, the foundation, piece-by-piece erection by a mobile crane and the crane then jacking itself up; the reach check of the three crane types; internal climbing with floor openings and closing them afterwards; dismantling of the tied and internal-climbing cranes; save/load while jacking, erecting, climbing and dismantling is bit-identical |
+| `robustness.test.ts` | Automatic recovery after running out of material. Three days of random actions with several seeds (invariants, no deadlock, bit-identical save/load) are in `robustness-random-1.test.ts` (seeds 11 and 37) and `robustness-random-2.test.ts` (seeds 23 and 41), with the action sequences in `randomPlayer.ts` |
+| `delivery.test.ts` | A materials truck is dispatched only when space for its load can be reserved in the materials yard: when one material's stacks are full, its order stays with the supplier while other materials still arrive and unload, and the unloading bays are not held up (`docs/TRAFFIC.md` T30); trucks in old saves that cannot unload are strapped down again and leave with their load, and the order is rescheduled; the materials yard has room for two truckloads of each material, and two truckloads of bricks are unloaded onto two stacks; whole-truck orders (no order when there is less than a truckload of space, a full truckload when there is enough, T31); old saves without the second brick stack get it added on load, stacks that had been shifted go back into place, and save/load is consistent |
+| `crowd.test.ts` | People avoiding people (`src/sim/crowd.ts`): keeping right when meeting head-on, who goes first when crossing, following when going the same way, going around people who are standing; passing on the indoor safety stairs and starting side by side without waiting for each other, one-way external stair towers; limits on overlapping and forced passing over 4 hours of the Demo and from an empty site to lunch, and sitting in a circle at lunch |
+| `excavator-clip.test.ts` | The excavator's boom, stick and bucket do not cut through the terrain: 1 hour in the deep pit and 8 hours in a shallow pit on an empty site, checked at every step, with output no lower than the minimum |
+| `excavator-stuck.test.ts` | The excavator never stalls on what its own digging left around it (`docs/EARTHWORK.md` §9): it drives down off a mound or out of a pocket, and tips its bucket even when the pit wall or a bank is in the way |
+| `shallow-dig.test.ts` | Digging order of the shallow pits (`docs/EARTHWORK.md` §1): pit A lane by lane with the trucks lined up on undug ground, pits B and D in bands from the far side back; when boxed in, the excavator waits with a reason, then climbs down once and digs on |
+| `foundation.test.ts` | The foundation chain (`docs/FOUNDATION.md` stages 1–3): shallow excavation, compaction, blinding, piles and pile-head trimming, ground beams, raft side forms and backfill, soldier piles and lagging in deep pit C; the drilling rig folds its mast before leaving; old saves load |
+| `formwork.test.ts` | Every kind of formwork goes up and comes off piece by piece at full size and in physical order, with the carpenters walking and climbing ladders along with it; level of detail; save/load while on a ladder |
+| `scaffold.test.ts`, `scaffold-lod.test.ts` | Scaffolding goes up strictly from the bottom and comes down strictly from the top, piece by piece, with bundles lowered by crane and nobody standing on thin air; save/load while dismantling; triangle counts and switching of the three levels of detail |
+| `interior.test.ts` | Cores, stairs, permanent elevators and interior fit-out (`docs/INTERIOR.md`): no conflicts between cores and floor openings, services and finishes put in piece by piece, workers walking the interior stairs, commissioning and riding the permanent elevators, removing the external stair towers and construction hoist and closing the openings, bit-identical save/load |
+| `turning.test.ts` | Vehicles turn at their own turning radius, planned on the way (`docs/TRAFFIC.md`): gate, site junctions and corners, bays, the forklift in front of a stack, the roller onto its lanes; one vehicle at a time through a junction, and no vehicle stands in one |
+| `vehicle-work.test.ts`, `flatbed-gate.test.ts` | Work details of the machines: slings, tie-downs, truck side gates, the stationary pump line, mixer wash-out, the dozer's ripper, the forklift at a pallet, vertical hoisting and aligning loads in the air |
+| `*-model.test.ts`, `excavator-bucket.test.ts`, `vehicle-lod.test.ts` | Blender models of the 13 site machines (construction hoist included), the 6 city vehicle types and the workers (`docs/VEHICLE_MODELS.md`): triangle budgets, joints, pins and contact points matching the simulation, and switching levels of detail without flipping back and forth |
+| `autoplay.test.ts`, `camera-view.test.ts`, `camera-touch.test.ts` | The auto camera (takes turns, only shows subjects really at work, does not change the simulation), the four corner viewpoints and reset, and touch gestures (tap, pan, pinch, twist, tilt) with the top view |
+| `i18n.test.ts` | Every message has all seven languages with the same arguments; switching languages also translates live messages and text from old saves; detecting the browser's language |
+| `tv.test.ts` | Recognizing TV browsers and the `?tv=` override; moving the focus with a D-pad |
+| `tools/rendertest.ts` | Seamless textures tile correctly, wheel-rut layer geometry, cross-checked against vehicle tracks from a real simulation |
+| `tools/test/loadpath.mjs`, `pickcheck.mjs` (`npm run test:browser`, needs the dev server) | In the browser, input is handled only once after save → load → new site; when the cursor is near a worker (within 12 px) there is a highlight and a name tooltip, and clicking selects the right person |
+| `tools/test/flicker.mjs` (part of `npm run test:browser`, needs a GPU) | With the simulation paused and the camera fixed, 8 consecutive frames from each of four views must be identical pixel by pixel (this only catches noise that changes every frame; z-fighting is stable while the camera is still, so it does not show up here) |
+| `tools/test/renderbudget.mjs` (part of `npm run test:browser`, headless) | Render budget: draw calls, shadow passes, number of materials and number of shader programs for each subsystem and each vehicle must not exceed the thresholds in the Demo and the late structural phase (thresholds only go down, never up, see `docs/RENDER.md`); the patches for three's shadow PCF noise and for N8AO noise must still be in effect |
+| `tools/test/coplanar.mjs` (part of `npm run test:browser`, headless) | z-fighting check: scans the triangles of every mesh in the scene for faces that point the same way, lie in the same plane (within 1 mm) and actually overlap (different objects or different colors), once every 2 game hours; it must PASS. The check itself is in `coplanar-audit.mjs` and can also be called directly from Node tests; merged meshes use `geometry.userData.parts` to tell the original pieces apart |
+| `environment-merge.test.ts` | Environment merging (`docs/RENDER.md` stage 1): limits on the environment's draw calls, shadows, triangles and materials; vertex colors are complete; no coplanar faces within the environment; the diffuse color is equal before and after color baking; the city façade mesh and the insertion points of the shader patch |
+| `building-incremental.test.ts` | Incremental building updates (`docs/RENDER.md` stage 3): a building view updated step by step is bit-identical to a newly built one (three scenes: structure, façade and finishes, piles and excavation, including cutaway switching); elements that change only because a neighboring element's state changed are redrawn; the shader patch for the color change of curing concrete is applied, and its formula gives the same color as the original |
+| `terrain-view.test.ts` | Terrain mesh (stage 3): normals are bit-identical to `computeVertexNormals()`; after the terrain changes, only the changed rows are rewritten and uploaded, and the result is the same as a newly built mesh |
+| `cargo-instances.test.ts` | Material instancing (stage 3): every unit on a storage pad is at its `cargo.ts` position; the number of draw calls is fixed and stock changes create no new geometry; goods on vehicles share the unit geometry and release old instance buffers |
+| `tools/test/tvcheck.mjs` (run separately, needs the dev server) | TV mode in a real browser; `GPU=1` uses the native GPU |
+| `tools/test/panflicker.mjs` (measurement, needs a GPU) | Flicker caused by camera movement: `MODE=pan` pans by a whole number of pixels and compares with the shifted first frame, `MODE=zoom` zooms slightly and compares the center of the picture, `MODE=sun` keeps the camera still and advances only the sun angle |
+| `tools/test/ropecheck.mjs` (measurement, needs a GPU) | Whether the crane's hoist rope keeps a constant width on screen while the camera pans |
+| `tools/test/boomcheck.ts` (measurement) | Whether the pump truck's placing boom, the mobile crane's boom and suspended loads pass through structure already built, with the seconds of clipping counted per phase |
 
-`run()` 每一步檢查：任務生命週期不倒退、任務與執行者雙向一致、庫存不為負、工作包依相依順序、完成的工作包每個構件都有旗標、整體進度不倒退；並偵測死鎖（排隊等候的鎖持有者長時間不變、或行進中卻不動）。
+At every step, `run()` checks that the task lifecycle does not go backwards, tasks and the agents carrying them out agree in both directions, stock is never negative, work packages follow dependency order, every element of a completed work package has its flag, and overall progress does not go backwards. It also detects deadlocks (the holder of a queued-for lock does not change for a long time, or something that should be travelling does not move).
 
-診斷工具（`tools/test/`）：`explore.ts`（逐日進度/阻塞/等待）、`diag.ts`（卡住的機具在等什麼鎖、被誰擋）、`lockprof.ts`（鎖持有時間分解）、`matflow.ts`（材料流向快照）、`routes.ts`（失敗的路徑規劃）、`divergence.ts`（存讀檔第一個分歧欄位）、`simhash.ts`（每遊戲小時的存檔雜湊，比對兩份原始碼的結果是否逐位元相同）、`allocprof.ts`（每步配置多少記憶體、誰配置的）、`trace.ts` / `pitcheck.ts` / `mccheck.ts`、`liftprobe.ts`（各吊車的吊次、忙碌率，以及移動式吊車的吊運塔吊是否也吊得到；見 `docs/TOWER_CRANE.md`）、`envprobe.ts`（不開瀏覽器，列出環境每個網格的 draw call、三角面與材質；見 `docs/RENDER.md`）、`viewprof.ts`（不開瀏覽器，量地形、建築、堆置區每次更新的 CPU 耗時與上傳量：`node --experimental-strip-types --no-warnings tools/test/viewprof.ts [demo|late|green] [小時]`；見 `docs/RENDER.md`）、`trafficwatch.ts`（`traffic.test.ts` 的檢查單獨跑一個場景並列出每一筆：`node --experimental-strip-types --no-warnings tools/test/trafficwatch.ts [green|backfill|demo] [小時]`；見 `docs/TRAFFIC.md`）、`walkprobe.ts`（工人互相穿過的次數，依行走、樓梯、站立分類，並列出時間、地點與兩人：`node --experimental-strip-types --no-warnings tools/test/walkprobe.ts [小時] [demo|green] [列出筆數]`；見 `docs/ANIMATION.md`「人與人」）、`excclip.ts`（挖土機動臂、斗桿、挖斗入土量測；見 `docs/EARTHWORK.md`）。
+Diagnostic tools (`tools/test/`):
 
+- `explore.ts`: progress, blockages and waits day by day.
+- `diag.ts`: which lock a stuck machine is waiting for and who is blocking it.
+- `lockprof.ts`: breakdown of lock holding time.
+- `matflow.ts`: snapshot of material flow.
+- `routes.ts`: failed route plans.
+- `divergence.ts`: the first field that diverges after save/load.
+- `simhash.ts`: hash of the save at every game hour, to compare whether two versions of the source give bit-identical results.
+- `allocprof.ts`: how much memory each step allocates, and who allocates it.
+- `trace.ts` / `pitcheck.ts` / `mccheck.ts`: one vehicle's controller state step by step / excavator and truck positions in a pit / the mobile crane's lift state.
+- `simprof.ts`: what a simulation step costs, by subsystem, the slowest steps, and the speed the browser's main loop would reach: `node --experimental-strip-types --no-warnings tools/test/simprof.ts [demo|green|late] [hours] [top] [render ms]`; see `docs/PERFORMANCE.md`.
+- `haulprobe.ts`: how excavation trucks queue around the pits, vehicles passing through each other, and waits on roads: `node --experimental-strip-types tools/test/haulprobe.ts [hours] [--log]`; see `docs/TRAFFIC.md`.
+- `bayexit.ts`: a truck and a pump leaving each parking bay for every destination; see `docs/SCENE.md`.
+- `leak.ts`: zone locks that are never handed back.
+- `geo.ts`: footprint, pit, zones and road tiles around a building, for layout work.
+- `liftprobe.ts`: number of lifts and busy rate of each crane, and whether the tower crane could also have reached the mobile crane's lifts; see `docs/TOWER_CRANE.md`.
+- `envprobe.ts`: without opening a browser, lists the draw calls, triangles and materials of every mesh in the environment; see `docs/RENDER.md`.
+- `viewprof.ts`: without opening a browser, measures the CPU time and upload size of each update of the terrain, buildings and storage pads: `node --experimental-strip-types --no-warnings tools/test/viewprof.ts [demo|late|green] [hours]`; see `docs/RENDER.md`.
+- `trafficwatch.ts`: runs the `traffic.test.ts` checks on a single scene and lists every finding: `node --experimental-strip-types --no-warnings tools/test/trafficwatch.ts [green|backfill|demo] [hours]`; see `docs/TRAFFIC.md`.
+- `walkprobe.ts`: how often workers pass through each other, grouped by walking, stairs and standing, with the time, place and the two people involved: `node --experimental-strip-types --no-warnings tools/test/walkprobe.ts [hours] [demo|green] [number to list]`; see `docs/ANIMATION.md`, section 「人與人」 ("People and people").
+- `excclip.ts`: measures how far the excavator's boom, stick and bucket cut into the soil; see `docs/EARTHWORK.md`.
 
 ## TODO
 
-- 介面下一階段：各棟成本分攤；鎖與排隊、材料流向的場景圖層（`docs/UI.md` §10）。
-- 天候影響：強風時塔吊/移動式吊車停止吊運、雨天影響開挖與道路（目前只有大雨暫停澆置與降低工效）。
-- 場景選擇擴充（更多場景、自訂起始進度、建築與地形配置）：目前以 Demo 場景為主，待核心機制完善後再推進。
-- 工期真實度：時間尺度修正後，A 棟一層結構約 1.3 遊戲日（實際約 7–10 天），工項時間（`WPS.dur`）待依實際工率調整。
-- 封閉駕駛室（挖土機、推土機、裝載機、吊車）的駕駛可見度；吊車掛貨時貨物與吊鉤的位置連續性。
-- 陰影細節（非優先）：PCF 柔化陰影在鏡頭平移、縮放時邊緣仍有閃動（`panflicker.mjs`：柔化半徑 3 約 9k px/步，硬陰影約 450 px/步，原因未明；陰影範圍已對齊陰影貼圖格、雜訊已改為依世界座標）；太陽角度移動時細桿件陰影的閃動。環境光遮蔽（N8AO）的雜訊在縮放、旋轉時仍會重新排列（平移已固定）。
-- 行人避讓：工人走路時會互相穿過（站定時已不會重疊）。
-- 崗亭警衛目前是渲染端的人物（隨柵欄動作），不在人力名冊與工資內。
+The open items of each system are in its own document (`docs/`). Items across systems, or with no document of their own:
 
-## 效能（GTX 1050 Ti 實測）
+- Next stage of the interface: cost split per building; scene layers for locks and queues and for material flow; automated interface checks (`docs/UI.md` §10).
+- Weather: rain does not yet affect excavation and roads. Already in place: the tower crane and mobile crane stop lifting at a wind of 13 m/s or more, and jacking, tying and dismantling the tower crane stop at 8.3 m/s; heavy rain blocks pours and slows pumping; rain lowers productivity.
+- More scenario choices (custom buildings, starting progress and automatic site layout; `docs/SCENE.md`, including the choice of tower crane type and position, `docs/TOWER_CRANE.md` P5): for now the focus is the Demo scene, and this will move forward once the core mechanics are complete.
+- Realistic construction time: the last figure for one structural floor of building A was about 1.3 game days (about 7–10 days in reality). It has not been measured again since, because the tower crane problem below stops the Demo first. Work durations (`WPS.dur`) still need to be adjusted to actual productivity.
+- People overlapping: walking people now avoid each other (`src/sim/crowd.ts`), but a few forced passes and some work positions that are too close together remain (`docs/ANIMATION.md`, section 「已觀測的 bug（待修）」, "Observed bugs (to fix)").
+- **The tower crane can wait forever for a rigger** when the rigging point lies on ground workers cannot reach. In the default Demo scene this happens about 31 game hours after the start, and the buildings then run out of material; it also stops building B at 30% in the 12-day empty-site test (`docs/TOWER_CRANE.md` §10, known issues).
+- Shadow detail (not a priority): the edges of PCF soft shadows still shimmer while the camera pans and zooms (`panflicker.mjs`: about 9k px/step with a softening radius of 3, about 450 px/step with hard shadows, cause unknown; the shadow frustum is already aligned to shadow map texels and the noise is now based on world coordinates); shadows of thin members shimmer as the sun angle moves. Ambient occlusion (N8AO) noise still rearranges itself when zooming and rotating (it is already fixed for panning).
+- The guard in the gatehouse is a render-side figure (moving with the barrier), not part of the crew list or wages.
 
-| 環境 | 解析度 | 高 | 中 | 低 |
+## Performance (measured on a GTX 1050 Ti)
+
+| Environment | Resolution | High | Medium | Low |
 |---|---|---|---|---|
-| Windows Edge（D3D11，建議） | 1600×900 | 59 fps | 56 fps | 60 fps |
-| 同上，解除 60 Hz 上限（`UNLIMITED=1`） | 1600×900 | 76 fps | 99 fps | 108 fps |
-| Windows Edge（D3D11） | 1920×1080 | 52 fps（16× 模擬速度 54 fps） | | |
-| WSLg Chromium（ANGLE→GL→Mesa d3d12） | 1600×900 | 29 fps | 32 fps | 37 fps |
+| Windows Edge (D3D11, recommended) | 1600×900 | 59 fps | 56 fps | 60 fps |
+| Same, without the 60 Hz cap (`UNLIMITED=1`) | 1600×900 | 76 fps | 99 fps | 108 fps |
+| Windows Edge (D3D11) | 1920×1080 | 52 fps (54 fps at 16× simulation speed) | | |
+| WSLg Chromium (ANGLE→GL→Mesa d3d12) | 1600×900 | 29 fps | 32 fps | 37 fps |
 
-Windows Edge 1600×900 的兩列為 2026-12-02 實測，其餘兩列為先前的數字。一般情況下幀率被 60 Hz 垂直同步封頂；解除上限後可看出每幀約 9 ms 花在提交約 1,000 次 draw call，高畫質另外多約 4 ms（分析與改善計畫見 `docs/RENDER.md`）。
-WSLg 的轉譯層每次 draw call 成本約為原生的 5–10 倍，建議在 Windows 端瀏覽器開啟 `http://localhost:5173`（mirrored 網路模式下可直接連線）。
-渲染上的主要手段：靜態零件依材質合併（`freeze` / `flattenStatic`）、車輪與履帶片用 InstancedMesh、建築構件全面實例化、N8AO（由深度重建法線，不需額外場景 pass）+ SMAA、陰影貼圖在鏡頭靜止時隔幀更新。
+The two Windows Edge rows at 1600×900 were measured on 2026-12-02; the other two rows are earlier figures. None of them has been measured again since the scenery was merged and the buildings, stacks and slings were changed to incremental updates and instancing (2026-12-03 and 12-11). Those changes cut the draw calls of the main pass from 687 to 464 in the Demo scene and the shadow pass from 639 to 427. Under WSLg (1400×900, high quality), the 12-11 changes took the frame rate at 1× from about 12 to 24 fps, and 64× now really reaches 33–40× in the Demo scene and 49–54× in the late structural phase (`docs/RENDER.md`).
 
-量測工具：
+In the 2026-12-02 measurement the frame rate was capped by 60 Hz vertical sync. Without the cap, about 9 ms per frame went to submitting roughly 1,000 draw calls (main and shadow passes), and high quality added about 4 ms more (analysis and improvement plan in `docs/RENDER.md`).
+
+Above 16×, the simulation may use the rest of a longer frame: down to 30 fps at 32× and 15 fps at 64× (time-lapse mode, `docs/PERFORMANCE.md` R1). A simulation step takes about 0.5 ms on average in the Demo.
+
+WSLg's translation layer makes each draw call cost about 5–10 times as much as it does natively. We recommend opening `http://localhost:5173` in a browser on the Windows side (in mirrored networking mode it connects directly).
+The main rendering techniques are: static parts merged by material (`freeze` / `flattenStatic`), InstancedMesh for wheels and track shoes, full instancing of building elements, storage pads and cargo, incremental updates that rewrite only what changed (terrain rows, building elements), two or three levels of detail for vehicles, workers, formwork and scaffolding, N8AO (normals reconstructed from depth, so no extra scene pass) + SMAA, and shadow maps updated every other frame while the camera is still.
+
+Measurement tools:
 
 ```bash
-GPU=1 node tools/shot.mjs "?q=high" out.png 6000 1600 900   # WSLg 真實 GPU（畫面外視窗）
-# 輸出的 renderer 若是 llvmpipe，表示 Mesa 沒選到 d3d12（非互動式 shell 不會讀 ~/.bashrc）：前面加 GALLIUM_DRIVER=d3d12
-node tools/winperf.mjs 'C:\Users\<你>\AppData\Local\Temp\cstr-edge-perf' '?q=high,?q=low' 1600 900   # Windows Edge（暫存設定檔，量完自動關閉）
-UNLIMITED=1 node tools/winperf.mjs '<同上>' '?q=high,?q=low' 1600 900   # 解除 60 Hz 上限，看真正的餘裕
-node tools/test/renderbudget.mjs --json                        # 各子系統 draw call、陰影、材質數與預算（docs/RENDER.md）
+GPU=1 node tools/shot.mjs "?q=high" out.png 6000 1600 900   # real GPU under WSLg (off-screen window)
+# If the reported renderer is llvmpipe, Mesa did not pick d3d12 (non-interactive shells do not read ~/.bashrc): prefix the command with GALLIUM_DRIVER=d3d12
+node tools/winperf.mjs 'C:\Users\<you>\AppData\Local\Temp\cstr-edge-perf' '?q=high,?q=low' 1600 900   # Windows Edge (temporary profile, closes itself when done)
+UNLIMITED=1 node tools/winperf.mjs '<same as above>' '?q=high,?q=low' 1600 900   # removes the 60 Hz cap to show the real headroom
+node tools/test/renderbudget.mjs --json                        # draw calls, shadows, material counts and budget per subsystem (docs/RENDER.md)
 ```
 
-`?perf` 相關數據可在主控台讀取 `window.__perf`（模擬、場景更新、提交、draw call 的移動平均）。
+In the console, `window.__perf` holds moving averages of frame time, simulation, scene update, submission, interface update, draw calls and triangles, and `window.__peak` their peaks.
 
-
-## 架構
+## Architecture
 
 ```
-src/sim/      模擬（完全不依賴渲染，可在 Node 執行）
-  world.ts         固定時步 20 Hz、時鐘、天氣、成本、統計、序列化
-  vehicle.ts       純追蹤路徑跟隨（前進/倒車）、鎖事件、路網 + 區域 + A* 路徑規劃
-  traffic.ts       空間雜湊、意圖取樣、衝突讓行、死結化解、市區車流
-  nav.ts           1 m 地面導航格（A*、斜坡/障礙/膨脹）與方向性道路格 A*
-  terrain.ts       高度場：開挖、傾倒（安息角鬆弛）、推土刀、壓實
-  building.ts      構件（柱/樑/板/筏基/擋土牆/外牆板/外架/裝修）與工序相依圖
-  construction.ts  工作包推進、構件任務產生、樓層備料需求、工程款
-  rebar.ts         鋼筋逐件配置（筏基 / 樓板版筋網、柱筋籠、牆筋、樑筋籠）、組立順序、工人站位與 A 字梯（模擬與渲染共用）
-  landing.ts       樓層吊料口狀態：下方有無樓板、上方是否已封（決定吊車吊運或人工經電梯搬運）
-  logistics.ts     採購、卸貨、吊運規劃與保留量、吊掛手、混凝土澆置作業、加油、停車
-  earthworks.ts    基坑開挖排序、挖機站位/裝車位、土方堆、整地、回填、使用者規劃的道路施工
-  tasks.ts         任務板：Pending → Assigned → Travelling → Preparing → Executing → Completing
-  agents/          工人、施工電梯、塔吊/移動式吊車、挖土機/砂石車/裝載機/推土機/壓路機、泵浦車/預拌車/材料車/堆高機/市區車
-src/render/   three.js 渲染（讀取模擬狀態並內插）
-  renderer.ts      正交等角相機、日夜光照、陰影、N8AO、SMAA、選取外框、移軸景深（隨縮放調整）、拾取
-  models/          階層式機具模型（關節、液壓缸、履帶片、吊鉤擺動）
-  buildingView.ts  以實例化網格依構件狀態繪製鋼筋、模板、支撐、濕/乾混凝土、外架、外牆、裝修
-  terrainView.ts   動態地形網格（土層色帶、碎石路、壓實、坑壁岩層），車轍磨耗層：機具實際行駛處逐漸壓出輪跡
-  textures.ts      無縫程序紋理（土粒、碎石、岩層、大尺度變化）
-  workers.ts       實例化工人與程序化動作（走、扛、綁筋、焊接、敲模、振動、吊掛、爬梯…）
-src/ui/       DOM 介面（頂部統計、左側工具、右側面板、底部排程/事件/時間）
+src/main.ts   starts the world, renderer and interface; main loop
+src/core/     fixed steps per frame (framePacer.ts), seeded random numbers (rng.ts), math helpers
+src/sim/      simulation (no dependency on rendering, runs in Node)
+  world.ts         fixed 20 Hz step, clock, weather, sandbox actions, statistics, serialization
+  config.ts        constants: time scale, rates, wages, rents, wind limits
+  scenario.ts      the starting scenarios
+  layout.ts        site layout: roads, buildings, zones, storage pads, props
+  entity.ts, tasks.ts, locks.ts   entity base; task board (Pending → Assigned → Travelling → Preparing → Executing → Completing); first-come, first-served locks
+  inventory.ts     cost record, storage locations and stock, orders
+  vehicle.ts       pure-pursuit path following (forward/reverse), lock events, right of way and deadlock release, road network + zones + A* route planning
+  maneuver.ts, posePlan.ts, reedsShepp.ts   maneuvers at the vehicle's turning radius to a position and heading
+  traffic.ts       spatial hash, intent sampling, conflict yielding, city traffic
+  crowd.ts         walking people avoiding each other
+  nav.ts           1 m ground navigation grid (A*, slopes/obstacles/inflation) and directional road-tile A*
+  terrain.ts       height field: excavation, dumping (angle-of-repose relaxation), dozer blade, compaction
+  earthworks.ts    pit excavation order, excavator positions/loading spots, stockpile, grading, backfill, building user-planned roads
+  building.ts      elements (columns/beams/slabs/raft/retaining walls/façade panels/scaffolding/finishes) and the work dependency graph
+  construction.ts  work package progress, element task creation, floor staging demand
+  logistics.ts     purchasing, deliveries, unloading, lift planning and reservations, riggers, concrete pours, parking
+  landing.ts       floor landing bay state: whether there is a slab below and whether it is closed over above (decides between crane lifting and carrying by hand via the hoist)
+  craneSite.ts, craneWorks.ts   tower crane: type, position and tie plan; erecting, jacking, tying, climbing and dismantling
+  skyline.ts       top of everything built so far, for boom clearance
+  Shared by simulation and rendering (position, order and worker positions of every piece):
+    cargo.ts, rebar.ts, formwork.ts, scaffold.ts, lagging.ts, pour.ts, interior.ts,
+    craneGeometry.ts, hoistGeometry.ts, earthmoverGeometry.ts, pileRigGeometry.ts
+  agents/          workers, construction hoist, permanent elevators, tower crane/mobile crane, excavator/loader/dozer/roller, drilling rig, pump truck/mixer truck/tipper truck/materials truck/forklift
+src/render/   three.js rendering (reads the simulation state and interpolates)
+  renderer.ts      orthographic camera, day/night lighting, shadows, N8AO, SMAA, selection outline, tilt-shift (adjusts with zoom), picking
+  camera.ts, autoplay.ts   camera control (mouse, keyboard, touch), viewpoints and top view; auto camera
+  models/          Blender models (public/models/*.glb) bound to the simulated joints, with levels of detail; procedural models while they load
+  buildingView.ts  draws rebar, formwork, shoring, wet/dry concrete, scaffolding, façade, services and finishes with instanced meshes according to element state, rewriting only what changed
+  pourMesh.ts      height-field surface of the concrete being poured
+  storeView.ts     material stacks on storage pads and floors
+  terrainView.ts   dynamic terrain mesh (soil layer bands, gravel roads, compaction, pit wall strata); wear.ts: wheel tracks gradually form where machines actually drive
+  environment.ts, city.ts, facade.ts   roads, hoarding and site facilities; the surrounding city blocks and their façade shader
+  workers.ts       instanced workers and procedural actions (walking, carrying, tying rebar, welding, hammering formwork, vibrating, rigging, climbing ladders…)
+  effects.ts       particles: dust, falling soil, welding sparks, exhaust, rain
+  navOverlay.ts, statusMarkers.ts   scene layers: navigability grid, zones, route; wait markers
+  kit.ts, textures.ts   palette, materials, geometry helpers and screen-space ropes; seamless procedural textures (soil grain, gravel, strata, large-scale variation)
+src/ui/       DOM interface: top bar, information drawer on the left, inspection card and legend on the right (ui.ts), explanations (explain.ts), recent activity (history.ts), labels (labels.ts), TV remote control (tv.ts)
+src/i18n/     interface text in seven languages
+tools/        tests and diagnostics (test/), screenshots and browser measurements, Blender model generators (blender/)
 ```
 
-設計重點：
+Design highlights:
 
-- **模擬優先、因果可追溯**：構件狀態只會因工人完成工作項或混凝土實際流入而改變；材料有實際位置與數量（材料場堆疊、樓層備料區、車斗、貨叉、吊鉤）。
-- **澆置前清空澆置面**：平面澆置（PC 墊底、筏基、樓板）的前置工序完成後，該層吊料口上剩下的材料（綁筋、組模的剩料）先吊回材料場（吊車吊不到時由普工搬），清空才開始澆置；從澆置到養護完成，該層吊料口不再吊放材料（`src/sim/landing.ts` `deckHold`，工作包等待原因 `deckClear`）。
-- **先進料再封板**：吊車只在上方淨空的樓層吊料口下鉤；樓層封板後才要用的外牆板在上一層樓板封住吊料口前先吊進來，吊料口所在開間最後封；封板樓層只靠工人經施工電梯/樓梯搬運（模板周轉、補料、機電與磚料）。
-- **自然瓶頸**：單一塔吊、單線坡道、施工電梯、卸貨區、泵浦車、預拌車派車間隔、模板周轉、燃油與天候都會造成排隊與等待；沒有任何隨機強制事件。
-- **決定性**：模擬只使用種子亂數；相同種子逐位元相同，存檔後續跑與原世界完全一致。
+- **Simulation first, with traceable cause and effect**: an element's state changes only because a worker finished a work item or concrete actually flowed in. Materials have real positions and quantities (stacks in the materials yard, floor staging areas, truck beds, forks, hooks).
+- **Clear the surface before pouring**: once the steps before a flat pour (blinding, raft, slab) are done, material left in that floor's landing bay (leftovers from tying rebar and setting formwork) is first lifted back to the materials yard (general laborers carry it when a crane cannot reach), and the pour starts only when the surface is clear. From the pour to the end of curing, nothing is lifted into that floor's landing bay (`src/sim/landing.ts` `deckHold`, work package wait reason `deckClear`).
+- **Bring material in before closing the floor**: cranes lower the hook only in floor landing bays with clear air above. Façade panels, which are needed only after the floor is closed over, are lifted in before the slab above seals the landing bay, and the bay containing the landing bay is closed last. Floors already closed over are supplied only by workers using the construction hoist or stairs (formwork reuse, top-ups, building services material and bricks).
+- **The tower crane is part of the work**: its foundation, erection by a mobile crane, jacking, ties or internal climbing, and dismantling are all visible work that takes time and stops lifting. After it has left, the remaining material is carried by hand.
+- **Natural bottlenecks**: the single tower crane, single-lane ramp, construction hoist, unloading bays, pump truck, mixer dispatch interval, formwork reuse and weather all cause queues and waits. There are no random forced events.
+- **Determinism**: the simulation uses only seeded random numbers. The same seed gives bit-identical results, and continuing from a save matches the original world exactly.
 
-## 起始場景細節
+## Starting scenarios in detail
 
-README 只放簡述；以下為各場景的完整起點（場景設計見 `docs/SCENE.md`）。
+The README gives only a short description. Below is the full starting point of each scenario (for scene design, see `docs/SCENE.md`).
 
-抽屜「存檔 → 開始新工地」可選三種起點（或用網址參數 `?scenario=`）：
+Under **Scenarios → Start a new site** in the drawer there are three starting points (or use the `?scenario=` URL parameter). The tower crane type is chosen there too (or with `?crane=`): externally tied (default), internal climbing or freestanding. Below is the default type.
 
-| 場景 | 起始日 | 內容 |
+| Scenario | Starting day | Contents |
 |---|---|---|
-| `active` Demo 場景：進行中工地（預設） | 第 124 天 | 見下方 |
-| `greenfield` 空地開工 | 第 1 天 | 四棟全部從零開始：開挖、整地、筏基到各層結構，機具與班組已進場 |
-| `late` 主結構後期 | 第 236 天 | A 棟結構升到第 11 層，外牆、機電與裝修逐層跟進、外架由下往上拆除；B 棟結構完成進入外牆 |
+| `active` Demo: active construction site (default) | Day 124 | See below |
+| `greenfield` Start from an empty site | Day 1 | All four buildings start from nothing: excavation, grading and raft through to the structure of each floor, with machines and crews already on site. No tower crane yet: its foundation is built first, then a mobile crane drives in to erect it |
+| `late` Late structural phase | Day 236 | Building A's structure has risen to the 11th floor, façade, building services and finishes follow floor by floor, and scaffolding is dismantled from the top down once the top floor is complete; the tower crane has 16 sections and one tie at 8F; building B's structure is complete and its façade has started; C and D are the same as in the Demo scene |
 
-預設的進行中工地：
+The default active site:
 
-- **A 棟住宅大樓**（12 層）：結構已完成至 5 樓，6 樓柱筋綁紮與柱模組立中，低樓層外牆與機電進行中，外架逐層拆除。
-- **B 棟附屬建築**：淺開挖完成，筏基鋼筋綁紮中；移動式起重機駐點 B 棟協助吊運。
-- **C 棟商場**：地下室基坑開挖約 55%，挖土機在坑底面向開挖面作業，砂石車經單車道坡道進出：下一台在坡道口旁、x=50 道路邊的等候位等前車出坑、回到路上後才下坡；開挖土方預設直接外運，回填時再購土。
-- **D 棟社區會館**：基地整地（推土機分道推平、壓路機壓實）→ 淺開挖。
-- 工地只有一個出入口：車輛大門與工人閘門並排、一座崗亭一位警衛；所有車輛都在此做門禁檢查進場、經洗車台出場。
-- 塔吊、施工電梯、泵浦車、預拌車、材料車與市區車流同時運作。
+- **Building A, residential tower** (12 floors): the structure is complete up to the 5th floor, column rebar and column formwork are being assembled on the 6th floor, façade, building services and finishes are under way on the lower floors, and scaffolding stands up to the 6th floor. The tower crane is tied to this building (10 sections at the start) and raises itself as it grows.
+- **Building B, annex**: shallow excavation and the blinding are complete and the raft rebar is being tied (half done).
+- **Building C, shopping center**: the basement pit is about 55% excavated. The excavator works on the pit floor, facing the excavation face, and tipper trucks go in and out by a single-vehicle ramp: the next truck waits in the waiting bay beside the ramp entry, next to the x=50 road, and goes down only after the truck ahead has left the pit and is back on the road. Excavated soil is hauled straight off site by default, and soil is bought in later for backfilling.
+- **Building D, community center**: site grading (the dozer levels lane by lane, the roller compacts) → shallow excavation.
+- The site has only one entrance: the vehicle gate and the workers' gate stand side by side, with one gatehouse and one guard. Every vehicle is checked here on the way in and goes through the wheel wash on the way out.
+- The tower crane, construction hoist, pump truck, mixer trucks, materials trucks and city traffic all run at the same time.
 
-## 介面圖層
+## Interface layers
 
-顯示選項的圖層：樓層剖視、可通行網格（1 m 導航格依可否通行與原因上色：可通行、道路格、大門、規劃中道路、車身邊界、地面起伏過大、障礙物）、區域（各區域進出路徑、等候位（坑口與預拌車）、佔用 / 容量）、路徑點（只畫目前選取的車輛或工人：剩下的路徑點，車輛另標沿途要取得與交還的鎖，工人另標換樓層）。這些圖層只讀模擬狀態，由 `src/render/navOverlay.ts` 繪製。
+Layers in the display options: floor cutaway; navigability grid (the 1 m navigation grid colored by whether it can be passed and why: passable, road tile, gate, planned road, vehicle body margin, ground too uneven, obstacle); zones (each zone's routes in and out, waiting bays (pit entries and mixers), occupancy / capacity); waypoints (only for the currently selected vehicle or worker: the remaining waypoints, plus the locks a vehicle will acquire and release along the way, or a worker's changes of floor). These layers only read the simulation state and are drawn by `src/render/navOverlay.ts`.
 
-介面說明（在做什麼、為什麼在等、被誰擋住）由 `src/ui/explain.ts` 從模擬狀態唯讀推導；介面設計見 `docs/UI.md`。
+The interface explanations (what is being done, why someone is waiting, who is blocking them) are derived read-only from the simulation state by `src/ui/explain.ts`. For the interface design, see `docs/UI.md`.

@@ -1,20 +1,22 @@
-# 看工地 Sidewalk
+# Sidewalk (看工地)
 
-名稱取自英文的 *sidewalk superintendent*：站在人行道圍籬外、從觀察孔看工地的路人。這個沙盒給你的就是這個角色。
+The name comes from *sidewalk superintendent*: the passer-by who stops on the sidewalk and watches a construction site through the peephole in the hoarding. That is the role this sandbox gives you.
 
-一座會自己蓋起來的 3D 微縮工地。打開之後，工人、塔吊、挖土機、砂石車、預拌車、泵浦車、堆高機各自上工，大樓一根柱、一片樓板地慢慢長出來。你不需要指揮任何人，只要看。
+It is a miniature 3D construction site that builds itself. Open it and the workers, tower crane, excavators, tipper trucks, mixer trucks, pump truck and forklifts get on with their jobs, and the buildings go up one column and one floor slab at a time. You don't have to direct anyone. Just watch.
 
-## 這是什麼
+## What it is
 
-- **看施工過程**：每個步驟都看得到。挖斗裝土、倒進砂石車斗；鋼筋一根根綁起來、模板一片片組上去；混凝土從泵浦車的布料桿流出，把樓板慢慢澆滿；塔吊吊鉤下真的掛著材料，工人手上真的拿著東西。
-- **看懂工地在想什麼**：點任何一個工人或一台機具，就會告訴你他在做什麼、為什麼在等、等了多久、被誰擋住、接下來要去哪裡。
-- **像玩模型一樣動手**：多租一台挖土機、多叫幾個工人、畫一條新路、圈一塊堆置區、調整先做哪一棟，馬上就能看到工地的反應。就像運轉模型火車，不必照進度表走，想照進度表玩也可以。
-- **只有真實的瓶頸**：只有一台塔吊、坡道只容一台車、施工電梯要排隊、模板要等拆了才能周轉、下大雨就停澆混凝土。所有等待都來自工地本身，沒有隨機發生的事件。
-- **不設預算，只記帳**：任何操作都不會因為錢不夠而失敗，但每一筆機具租金、工資和材料費都會記下來，讓你知道「這樣玩花了多少」。
+- **Watch the work happen**: every step is visible. Buckets fill with soil and empty into tipper trucks. Rebar is tied bar by bar, and formwork goes up panel by panel. Concrete flows from the pump truck's boom and slowly fills the slab. The crane hook really carries the material, and workers really hold what they are working with.
+- **See what the site is thinking**: click any worker or machine to find out what they are doing, why they are waiting, how long they have waited, who is in the way and where they are going next.
+- **Play with it like a model**: rent another excavator, call in a few more workers, draw a new road, mark out a storage pad or change which building comes first, and the site reacts right away. It is like running a model railway: you don't have to follow the schedule, but you can if you enjoy that.
+- **Only real bottlenecks**: there is one tower crane, the ramp takes one vehicle at a time, people queue for the construction hoist, formwork has to be stripped before it can be reused, heavy rain stops the pours and high winds stop the cranes. Every wait comes from the site itself. There are no random events.
+- **No budget, just a record of costs**: nothing you do fails for lack of money, but all equipment rental, wages and materials are recorded, so you can see what your way of playing cost.
 
-## 開始使用
+## Getting started
 
-需要 [Node.js](https://nodejs.org/) 22 以上，以及桌機版的 Chrome 或 Edge 瀏覽器（有獨立顯示卡會比較順）。
+To try it without installing anything, open <https://cashzero.github.io/sidewalk/>. A desktop version of Chrome or Edge with a dedicated graphics card runs most smoothly. Phones, tablets and TV browsers work too, as long as they support WebGL 2.
+
+To run it yourself, you need [Node.js](https://nodejs.org/) 22.12 or later.
 
 ```bash
 git clone https://github.com/cashzero/sidewalk.git
@@ -23,88 +25,101 @@ npm install
 npm run dev
 ```
 
-接著用瀏覽器開啟 <http://localhost:5173>，工地就會開始運作。
+Then open <http://localhost:5173> in your browser, and the site starts working.
 
-可以在網址後面加上選項，例如 `http://localhost:5173/?scenario=greenfield&observer=1`：
+You can add options to the URL, for example `http://localhost:5173/?scenario=greenfield&observer=1`:
 
-| 選項 | 說明 |
+| Option | Description |
 |---|---|
-| `?scenario=active` / `greenfield` / `late` | 選擇起始工地（見下方「起始場景」） |
-| `?observer=1` | 開啟時就收起全部介面，只看工地 |
-| `?q=low` / `medium` / `high` | 畫質 |
-| `?speed=4` | 開啟時的速度（1、4、16、32、64） |
-| `?tv=1` / `?tv=0` | 強制開啟／關閉電視模式；Google TV／Android TV 等可辨識的電視 User-Agent 會自動啟用 |
+| `?scenario=active` / `greenfield` / `late` | Choose the starting site (see [Starting scenarios](#starting-scenarios) below) |
+| `?crane=tied` / `climb` / `free` | Type of tower crane: tied to the building (default), climbing inside it, or freestanding |
+| `?observer=1` | Start with all controls hidden, showing only the site |
+| `?q=low` / `medium` / `high` | Image quality |
+| `?speed=4` | Starting speed (1, 4, 16, 32 or 64) |
+| `?tv=1` / `?tv=0` | Force TV mode on or off. It turns on automatically for recognizable TV user agents such as Google TV and Android TV |
 
-### Google TV 電視瀏覽器
+### Google TV browsers
 
-在支援 **WebGL 2** 的 Google TV 瀏覽器開啟網站即可。電視模式會放大介面、保留四邊 5% 安全距離，預設低畫質、關閉移軸景深，並將 3D 畫面限制在 1280×720 以內（介面仍使用螢幕原本解析度）。實際流暢度取決於電視晶片與瀏覽器，仍需在目標機種確認。
+Open the site in a Google TV browser that supports **WebGL 2**. TV mode enlarges the interface, keeps a 5% safe margin on all four sides, defaults to low image quality with the miniature blur (tilt-shift) off, and limits the 3D view to 1280×720 (the interface still uses the screen's full resolution). How smoothly it runs depends on the TV's chip and browser, so check it on the model you plan to use.
 
-自動判斷使用 User-Agent；若瀏覽器偽裝成桌面／手機，請加上 `?tv=1`。一般 Android 手機不會自動進入電視模式，也可用 `?tv=0` 明確關閉。
+Detection relies on the user agent. If the browser identifies itself as a desktop or phone, add `?tv=1`. Ordinary Android phones do not enter TV mode automatically, and `?tv=0` turns it off explicitly.
 
-| 遙控器 | 操作 |
+| Remote | Action |
 |---|---|
-| 方向鍵 | 在操作列、選單與資訊中移動焦點，長列表會隨焦點捲動 |
-| 確認／OK | 啟用目前選項 |
-| 返回 | 關閉選單、結束工具、取消選取或關閉抽屜；回到最外層後交回瀏覽器 |
-| 播放／暫停（若有） | 暫停／繼續施工 |
-| 「探索」後按方向鍵 | 移動鏡頭；確認鍵選取中央準星處的對象，返回回到操作列 |
-| 「鏡頭」選單 | 拉近／拉遠、旋轉、全景、跟隨與自動播放 |
-| 滑桿／下拉選項上按左／右 | 調整值；上／下移到其他控制項 |
+| Arrow keys | Move the focus through the control bar, menus and information; long lists scroll with the focus |
+| OK | Activate the current item |
+| Back | Close the menu, exit the tool, clear the selection or close the drawer; at the outermost level, control returns to the browser |
+| Play/Pause (if present) | Pause or resume work |
+| Arrow keys after choosing **Explore** | Move the camera; OK selects whatever is under the central reticle, and Back returns to the control bar |
+| **Camera** menu | Zoom in and out, rotate, follow, auto camera, time-lapse, overview, top view and corner viewpoints |
+| **Layers** menu | Floor cutaway, wait markers, routes, zones, navigability grid and surrounding buildings |
+| Left/Right on a slider or drop-down | Change the value; Up/Down moves to another control |
 
-規劃道路與放置堆置區也使用準星：選擇工具後，移動到目標位置再按確認，每次放置一格／一區，返回結束工具。
+Planning roads and placing storage pads also use the reticle: choose the tool, move to the target and press OK. Each press places one tile or one pad, and Back exits the tool.
 
-本機開發時，電視與電腦需連到同一網路；在電視輸入 Vite 顯示的 `Network` 網址，例如 `http://192.168.x.x:5173/`，不要輸入電視自己的 `localhost`。電腦防火牆需允許此連線。正式使用可將 `npm run build` 產生的 `dist/` 部署至靜態網站，讓電視開啟該網址。
+For local development, the TV and the computer must be on the same network. On the TV, enter the `Network` URL that Vite prints, for example `http://192.168.x.x:5173/`; `localhost` on the TV would point to the TV itself. The computer's firewall must allow the connection. For regular use, deploy the `dist/` folder produced by `npm run build` to a static host and open that URL on the TV.
 
-## 操作
+## Controls
 
-在左上方開啟資訊抽屜，點選地球圖示「語言」，即可切換繁體中文、簡體中文、English、Español、Deutsch、Français 或日本語。預設使用繁體中文，選擇會記在目前瀏覽器，切換後可繼續觀看同一個工地。
+The interface comes in English, Traditional Chinese, Simplified Chinese, Spanish, German, French and Japanese. It follows your browser's language and falls back to English. To change it, open the settings menu (the gear at the right end of the top bar) and choose **Language**. Your choice is remembered in this browser, and you can switch while watching without losing the current site.
 
-平常畫面上只有一條頂端列，其他資訊都是點了才出現。
+Normally the only thing on screen is a single top bar. Everything else appears when you click for it.
 
-| 操作 | 說明 |
+| Control | Action |
 |---|---|
-| 左鍵拖曳 / WASD | 平移 |
-| 右鍵拖曳 / Q E | 旋轉視角 |
-| 滾輪 / + − | 縮放 |
-| 左鍵點擊 | 選取工人、機具、建物或堆置區，右側會出現檢視卡片 |
-| 空白鍵 | 暫停／繼續 |
-| `[` `]` | 調整速度（1×–64×） |
-| `I` | 開關左側抽屜（資訊頁與沙盒操作） |
-| `H`（或 `O`） | 收起全部介面，只留工地 |
-| `F` | 鏡頭跟隨選取的對象 |
-| `,` `.` | 樓層剖視：一層層隱藏上方樓層，看到裡面在做什麼（也可以在「樓層」按鈕上滾動滾輪） |
-| `G` | 顯示哪裡可以通行（輪式車輛 → 履帶機具 → 人員 → 關閉） |
-| `Z` | 顯示各區域：進出路線、等候位、目前有誰在用；開著時也可以點選區域 |
-| `P` | 顯示選取的車輛或工人接下來要走的路線 |
-| `M` | 在等待中的機具與工人頭上標出等待原因 |
-| `2` / `3` / `1` | 規劃道路（拖曳）／放堆置區／回到選取 |
-| `Esc` | 依序關閉選單、結束建造工具、取消選取、關閉抽屜 |
+| Left-drag / WASD / arrow keys | Pan |
+| Right-drag / Shift-drag / Q E | Rotate the view; dragging up or down also tilts it |
+| Scroll wheel / + − | Zoom |
+| Left-click | Select a worker, machine, building or storage pad; an inspection card appears on the right |
+| Space | Pause/resume |
+| `[` `]` | Change speed (1×–64×) |
+| `I` | Open or close the left drawer (information pages and sandbox controls) |
+| `H` (or `O`) | Hide all controls and show only the site |
+| `F` | Follow the selected worker or machine with the camera |
+| `T` | Top view: look straight down at the site plan; press again to return |
+| `R` | Reset the camera angle (from the southeast, 35° down) |
+| `,` `.` | Floor cutaway: hide the upper floors one at a time to see the work inside (you can also scroll over the **Floors** button in the top bar) |
+| `G` | Show or hide where it is possible to pass; choose wheeled vehicles, tracked machines or people in the legend |
+| `Z` | Show the zones: access routes, waiting bays and who is using them now; zones can be clicked while this is on |
+| `P` | Show the route the selected vehicle or worker will take next |
+| `M` | Mark waiting machines and workers with the reason they are waiting |
+| `2` / `3` / `1` | Plan roads (drag) / place a storage pad / return to selecting |
+| `Esc` | In order: close the menu, exit the build tool, clear the selection, close the drawer |
 
-**頂端列**：左邊是抽屜按鈕和整體進度；中間是時鐘、天候和速度；右邊是鏡頭選單（跟隨、跟隨吊掛、自動播放、縮時、全景、四個角落的視角與重設角度、周邊建物、移軸景深、畫質）和顯示選項。
+On a touch screen, drag with one finger to pan and tap to select. With two fingers, pinch to zoom, twist to rotate, and drag up or down together to tilt. On a phone, the top bar folds its buttons into fewer menus and the default image quality is medium.
 
-**檢視卡片**：點選任何對象時出現在右側，分成「現在／為什麼／接下來／持有／最近」。點建物可以看各樓層進度，點樓層會直接剖開那一層；點堆置區可以看存量。卡片裡出現的名稱都能點，點了鏡頭就會移過去。
+**Top bar**: the drawer button and overall progress are on the left. The clock, weather and speed are in the middle; if your computer cannot keep up with the speed you chose, the speed actually reached is shown next to it. On the right are four menus:
 
-**左側抽屜**分成兩部分：
+- **Camera**: follow the selection, follow the crane hook, auto camera (cycles through the overview, active work and machinery), time-lapse (the overview at 64×), back to overview, top view, the four corner viewpoints and reset angle.
+- **Floors**: the floor cutaway, down to basement level.
+- **Layers**: wait markers, route, zones, navigability grid and surrounding buildings.
+- **Settings** (gear): image quality, miniature blur (tilt-shift), debug info, language and hide all controls.
 
-- **看**：進度、物流、交通、人機、等待、成本、事件。可以看到各棟施工到哪裡、材料在哪裡、誰在排隊、誰在等什麼、花了多少錢。
-- **玩**：機具（租用與退租）、人力（招募與解僱）、採購（訂材料、設定補貨點）、規劃（道路、堆置區、優先順序、夜間施工等政策）、存檔（存檔、讀檔、開新工地）。
+**Inspection card**: appears on the right when you select something. For a worker or machine it has the sections **Now / Why / Next / Recent**, with buttons to follow it, end its rental or dismiss the worker, and for a machine a choice of which building it works on. Click a building to see progress floor by floor, then click a floor to cut away to it. Click a storage pad to see its stock. Names on the card are links: click one and the camera moves there.
 
-新租的機具會從路口開進工地；退租時會先收好吊臂和支撐腳，再開出去。新招的工人從大門走進來，解僱的工人會走出工地才離開。
+**Left drawer**, in two parts:
 
-**時間**：1× 速度下，工地的一天大約是現實的 96 分鐘，最快可以加速到 64×。存檔會保存在這台電腦的瀏覽器裡。
+- **Info**: Progress, Logistics, Traffic (including who is waiting for what), Fleet (machines, crew and how their time is spent), Costs and Events. See how far each building has got, where the materials are, who is queuing and how much has been spent.
+- **Manage**: Equipment (rent and return), Crew (hire and dismiss), Supply (order materials, set reorder points), Planning (roads, storage pads, building priorities, and work policies such as night work and the mixer dispatch interval) and Scenarios (save, load, choose the tower crane type and start a new site).
 
-## 起始場景
+Newly rented machines drive in from the junction. When their rental ends, they first stow their booms and outriggers, then drive out. New workers walk in through the gate at the next shift, and dismissed workers walk off the site before they disappear.
 
-從抽屜的「存檔 → 開始新工地」選擇，或使用網址選項 `?scenario=`：
+**Time**: at 1×, one full day on site takes about 96 real minutes, and you can speed it up to 64×. Work runs from 06:30 to 21:30. By default the hours outside that are fast-forwarded 8×, which brings a day down to about 65 minutes; you can turn this off under **Planning → Work policies**. Saves are stored in this computer's browser.
 
-| 場景 | 內容 |
+## Starting scenarios
+
+Choose one in the drawer under **Scenarios → Start a new site**, or use the `?scenario=` URL option. You can also choose the type of tower crane there.
+
+| Scenario | What you get |
 |---|---|
-| 進行中工地（預設，第 124 天） | 四棟建築各在不同階段：12 層住宅大樓蓋到 5 樓；附屬建築在綁筏基鋼筋；商場正在挖地下室，砂石車一台接一台下坡道載土；社區會館正在整地 |
-| 空地開工（第 1 天） | 四棟全部從零開始：開挖、整地、基礎，再一層層往上蓋 |
-| 主結構後期（第 236 天） | 住宅大樓蓋到 11 樓，外牆、機電和裝修逐層跟上，外架由下往上拆除 |
+| Active construction site (default, day 124) | Four buildings at different stages: the 12-story residential tower is complete up to the 5th floor, with the 6th under way; the annex is having its raft rebar tied; the shopping center's basement is being dug, with one tipper truck after another going down the ramp for soil; the community center's site is being graded |
+| Empty site (day 1) | All four buildings start from nothing: excavation, grading, piles and foundations, then up floor by floor. The tower crane does not exist yet either: its foundation is poured first, then a mobile crane erects it |
+| Late structural phase (day 236) | The residential tower has reached the 11th floor, with façade, building services and finishes following floor by floor. The annex's structure is complete and its façade has started. Once the tower is topped out, the scaffolding comes down from the top |
 
-工地只有一個出入口。所有車輛都在大門接受門禁檢查後進場，經過洗車台再出場；塔吊、施工電梯、泵浦車、預拌車、材料車和外面馬路上的車流同時在跑。
+The tower crane raises itself as the building grows. When the buildings no longer need it, it is taken down piece by piece and trucked away.
 
-## 開發
+The site has only one entrance. Every vehicle is checked at the gate on the way in and goes through the wheel wash on the way out. The tower crane, construction hoist, pump truck, mixer trucks, materials trucks and the traffic on the streets outside are all running at the same time.
 
-建置、測試、效能與架構見 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)；開發原則見 [`AGENTS.md`](AGENTS.md)。
+## Development
+
+For building, testing, performance and architecture, see [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md). For the development principles, see [`AGENTS.md`](AGENTS.md).
