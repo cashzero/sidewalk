@@ -343,6 +343,17 @@ export const PAD_SIZE: Record<Material, [number, number]> = {
   rebar: [6.4, 2.2], formwork: [2.6, 2.6], facade: [3.2, 2.2], mep: [2.4, 2.4], blocks: [2.4, 2.4],
 };
 export const YARD_RECT: Rect = { x0: -6, z0: -40, x1: 15, z1: -24.5 };
+/**
+ * Where forklifts with nothing to do park (Forklift.park), in order of choice: the open ground between the rebar shed
+ * and the stacks, against the shed, so that the way round to the rebar stacks stays open beside them; more of them,
+ * south of the shed. Never in the aisle between the stacks: the riggers stand there at the loads, and one left across
+ * it, where it backed out of a stack, closed it — no rigger got to the stacks beyond, and the tower crane waited for
+ * good (docs/TRAFFIC.md T44).
+ */
+export const FORK_PARK: readonly (V2 & { yaw: number })[] = [
+  { x: -10.6, z: -36.8, yaw: 0 }, { x: -10.6, z: -41.2, yaw: 0 },
+  { x: -22.5, z: -27, yaw: Math.PI / 2 }, { x: -22.5, z: -24.4, yaw: Math.PI / 2 },
+];
 
 // ---------------------------------------------------------------- Static obstacles & props
 export interface PropDef { type: string; x: number; z: number; yaw: number; w?: number; d?: number; h?: number; v?: number }

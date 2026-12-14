@@ -1,6 +1,6 @@
 // Initial playable scenario: an urban residential project already in full swing.
 import { World } from './world.ts';
-import { BUILDINGS, initialRoads, initialPads, staticBlockers, bRect, PLOT_D_ROUGH, ZONES, YARD_RECT } from './layout.ts';
+import { BUILDINGS, FORK_PARK, initialRoads, initialPads, staticBlockers, bRect, PLOT_D_ROUGH, ZONES, YARD_RECT } from './layout.ts';
 import { Building, F, WPS, type WP, type WPKind } from './building.ts';
 import { SURF } from './terrain.ts';
 import { fbm } from '../core/rng.ts';
@@ -289,9 +289,7 @@ function progressedSite(seed: number, o: ProgressOpts): World {
   put(new Roller(), `${MACHINE_LABEL.roller} RR-1`, 'plotD', 3, 33, -Math.PI / 2);
   const pump = put(new PumpTruck(), `${MACHINE_LABEL.pump} PT-1`, 'pumpA');
   pump.rti = 22; pump.rtj = 16; pump.rdir = 0;
-  // (in the aisle between the formwork pads and the front row, nose to the delivery bays: it used to start at (8, -30),
-  // on the two mep pads)
-  const fl = put(new Forklift(), `${MACHINE_LABEL.forklift} FL-1`, 'yard', 8, -32.3, Math.PI / 2);
+  const fl = put(new Forklift(), `${MACHINE_LABEL.forklift} FL-1`, 'yard', FORK_PARK[0].x, FORK_PARK[0].z, FORK_PARK[0].yaw);
   fl.rti = 31; fl.rtj = 15; fl.rdir = 1;
   // a rebar delivery is being unloaded
   const fb = new Flatbed(); fb.mat = 'rebar'; fb.units = 4; fb.name = '平板貨車（鋼筋）'; w.add(fb);
@@ -383,7 +381,10 @@ export function greenfield(o: GreenOpts = {}): World {
     pileRig: (k) => placeMachine(w, new PileRig(), `${MACHINE_LABEL.pileRig} PR-${k + 1}`, 'pitA', -43 - k * 5, 2, Math.PI / 2),
     pump: (k) => { const p = placeMachine(w, new PumpTruck(), `${MACHINE_LABEL.pump} PT-${k + 1}`, ['pumpA', 'pumpD', 'pumpC'][k] ?? 'pumpA'); p.rti = 22; p.rtj = 16; p.rdir = 0; return p; },
     mobileCrane: (k) => { const z = ['mcCrane', 'mcYard', 'mcB'][k] ?? 'mcCrane'; const mc = placeMachine(w, new MobileCrane(), `${MACHINE_LABEL.mobileCrane} MC-${k + 1}`, z); mc.home = z; mc.state = 'ready'; mc.out = 1; return mc; },
-    forklift: (k) => placeMachine(w, new Forklift(), `${MACHINE_LABEL.forklift} FL-${k + 1}`, 'yard', 8 - k * 4.5, -32.3, Math.PI / 2),
+    forklift: (k) => {
+      const p = FORK_PARK[k] ?? { x: 8 - (k - FORK_PARK.length) * 4.5, z: -32.3, yaw: Math.PI / 2 };
+      return placeMachine(w, new Forklift(), `${MACHINE_LABEL.forklift} FL-${k + 1}`, 'yard', p.x, p.z, p.yaw);
+    },
   };
   for (const k of Object.keys(make) as (keyof Fleet)[]) for (let i = 0; i < (fl[k] ?? 0); i++) make[k](i);
   w.traffic.prepare(w);

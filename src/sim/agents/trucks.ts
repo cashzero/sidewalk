@@ -4,6 +4,7 @@ import type { Task } from '../tasks.ts';
 import { Vehicle, type CityLook } from '../vehicle.ts';
 import { numSig, bodyFits, bodyRig, type PoseRig } from '../posePlan.ts';
 import { NAV, NW, NH } from '../nav.ts';
+import type { Entity } from '../entity.ts';
 import { padRect } from '../layout.ts';
 import { angleDiff, approach, clamp, inRect } from '../../core/math.ts';
 import type { Material } from '../config.ts';
@@ -11,7 +12,7 @@ import { MAT_CODE } from './cranes.ts';
 import type { Store } from '../inventory.ts';
 import { craneJibCeiling, skylineProfile, skylineScope } from '../skyline.ts';
 import { BED, FORK_CAP, FORK_LOAD_DY, FORK_REACH, bedUnit, padUnit, padSide, topOfLastStack, type UnitPos } from '../cargo.ts';
-import { PAD_SIZE, zoneById } from '../layout.ts';
+import { FORK_PARK, PAD_SIZE, zoneById } from '../layout.ts';
 
 // ===================================================================== Concrete pump truck
 export const PUMP_FOLDED_REAR = 8.03;
@@ -568,7 +569,7 @@ export class Forklift extends Vehicle {
     this.j = [0, 0, 0.15, 0, 0, 0];
   }
   canTake(_w: World, t: Task) { return t.type === 'unload' || t.type === 'transfer'; }
-  onAssign(_w: World, t: Task) { this.phase = 'go'; this.poseTries = 0; t.state = 'assigned'; }
+  onAssign(_w: World, t: Task) { this.phase = 'go'; this.poseTries = 0; this.parkI = -1; t.state = 'assigned'; }
   override available(w: World) { return this.active && this.taskId === 0 && w.isWorkTime(); }
   /** Its manoeuvres are planned at a forklift's tight turning radius (src/sim/posePlan.ts): it comes to stand square in
    *  front of a load lined up, never turning on the spot there. */
@@ -681,8 +682,34 @@ export class Forklift extends Vehicle {
     this.stateT += dt;
     const t = this.taskId ? w.tasks.get(this.taskId) : undefined;
     if (t) this.work(w, t, dt);
-    else { this.ignoreId = 0; this.fork = approach(this.fork, 0.15, dt * 0.5); this.tilt = approach(this.tilt, 0, dt * 0.16); if (!this.arrived) this.drive(w, dt); this.setState('idle'); this.wait = ''; }
+    else { this.ignoreId = 0; this.fork = approach(this.fork, 0.15, dt * 0.5); this.tilt = approach(this.tilt, 0, dt * 0.16); if (!this.arrived) this.drive(w, dt); else this.park(w); this.setState('idle'); this.wait = ''; }
     this.j[2] = this.fork; this.j[3] = this.tilt; this.j[4] = MAT_CODE(this.loadMat); this.j[5] = this.loadUnits;
+  }
+  /** The parking place it is on its way to or having its way worked out to (index in FORK_PARK; -1 none). */
+  parkI = -1;
+  /** Nothing to do, and standing where it finished its last job (backed out of a stack across the yard's aisle, beside
+   *  a truck's bay): after a few seconds off to the first free parking place, out of everybody's way (docs/TRAFFIC.md,
+   *  T44). No way to it: it looks again half a minute later. */
+  private park(w: World) {
+    if (this.leaving || this.stateT < 5) return;
+    if (!this.planMemo) this.parkI = -1;   // (got there, or gone off on a job half way)
+    if (this.parkI < 0) {
+      if ((w.tick + this.id) % PARK_LOOK !== 0) return;
+      const at = (v: { x: number; z: number }, p: { x: number; z: number }, d: number) => Math.hypot(v.x - p.x, v.z - p.z) < d;
+      if (FORK_PARK.some((p) => at(this, p, 1))) return;
+      // (free: no other vehicle's body near it, and no other forklift on its way there)
+      const others = w.list.filter((e): e is Vehicle => e instanceof Vehicle && e !== this && !e.removed && e.active);
+      this.parkI = FORK_PARK.findIndex((p, i) => !others.some((o) => at(o, p, this.halfL + o.halfL + 0.5) || (o instanceof Forklift && o.parkI === i)));
+      if (this.parkI < 0) return;
+    }
+    const ok = this.planPaced(w, { zone: 'yard', target: { ...FORK_PARK[this.parkI] } });
+    if (ok === null) return;
+    if (ok) { w.stats.count('forkPark'); this.stateT = 0; } else { this.stateT = -25; this.parkI = -1; }
+  }
+  /** In the way of someone (a person on foot, another machine) with nothing to do: off to a parking place at once. */
+  override makeWay(_w: World, _by: Entity) {
+    if (this.taskId || !this.arrived || this.leaving || this.stateT < 0) return;
+    this.stateT = Math.max(this.stateT, 5);
   }
   /** Stand-off point in front of a target: the forks clear of the load by APPROACH_GAP. */
   private standOff(p: { x: number; z: number; dx: number; dz: number }, extra: number) {
@@ -891,6 +918,8 @@ const APPROACH_GAP = 1.5;
  *  turns about a point beside that axle, its tail swinging round — about 0.4 m at its centre; a little wider here
  *  (wide enough to swing round in one go from beside a truck into an aisle between the stacks). */
 const FORK_R = 0.8;
+/** A forklift with nothing to do looks into whether it is parked out of the way every this many steps (1 s). */
+const PARK_LOOK = 20;
 /** Height of a carried load's bottom above the fork height value (mast base + fork thickness). */
 
 // ===================================================================== City car (ambient traffic)

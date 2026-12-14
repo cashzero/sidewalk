@@ -17,13 +17,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { greenfield, newGame, STEPS_PER_HOUR } from './kit.ts';
+import { lateGame } from '../../src/sim/scenario.ts';
 import { SIM_DT } from '../../src/sim/config.ts';
 import { display } from '../../src/i18n/index.ts';
 import { WAIT_LABEL } from '../../src/ui/labels.ts';
 import { DumpTruck, Loader } from '../../src/sim/agents/earthmovers.ts';
 import { CityCar, Flatbed, Forklift, Mixer, PumpTruck } from '../../src/sim/agents/trucks.ts';
 import { TrafficWatch, backfillSite, type TrafficReport } from './trafficwatch.ts';
-import { zoneById } from '../../src/sim/layout.ts';
+import { FORK_PARK, zoneById } from '../../src/sim/layout.ts';
 import type { World } from '../../src/sim/world.ts';
 import { V_FREE, V_REV, DEADLOCK_FORCE, type Chunk, type Vehicle } from '../../src/sim/vehicle.ts';
 import type { PourJob } from '../../src/sim/logistics.ts';
@@ -480,4 +481,80 @@ test('mixC and pumpC stand at least 0.9 m clear of R3 southbound trucks (T12) an
   pt.placeInZone('pumpB');
   assert.ok(w.logistics.parkPump(pt), 'idle pump plans away from pumpB');
   assert.notEqual(pt.destZone, 'pumpB', 'idle pump does not stay parked on pumpB before B backfill is done');
+});
+
+/** The yard with one labourer sent to rig a load at the formwork stack pad5, and a forklift left with nothing to do
+ *  right across the aisle on the way there, as it backed out of a stack (T44). */
+function riggerBehindForklift() {
+  const w = greenfield({ crew: { rebar: 0, carpenter: 0, concrete: 0, laborer: 1, facade: 0, mep: 0 }, fleet: { excavator: 0, dumpTruck: 0, pileRig: 0, pump: 0, mobileCrane: 0, forklift: 1, loader: 0, bulldozer: 0, roller: 0 } });
+  const fl = w.list.find((e) => e.kind === 'forklift') as Forklift, wk = w.workers()[0];
+  Object.assign(fl, { x: 4.9, z: -32.3, yaw: Math.PI, arrived: true, route: [] }); fl.snapshot();
+  Object.assign(wk, { x: 9, z: -32.9, mode: 'g', steps: [], state: 'idle', taskId: 0 }); wk.snapshot();
+  // (a lift nobody takes — marked as one off a truck, or it would be called off with no crane about: the rigger goes
+  // to its load and waits for the hook there)
+  const lift = w.tasks.add(w, { type: 'lift', prio: 0, kinds: [], x: 1.8, z: -35.9, zone: '', b: '', label: 'test', d: { from: { type: 'store', id: 'pad5' }, to: { type: 'store', id: 'pad5' }, mat: 'formwork', units: 1, unload: true } });
+  w.logistics.onLiftAssigned(lift);
+  const rig = w.tasks.list().find((t) => t.type === 'rig')!;
+  return { w, fl, wk, rig };
+}
+
+test('a forklift with nothing to do does not stay across the yard aisle: it parks clear of it and the rigger gets to the load (T44)', () => {
+  const { w, fl, wk, rig } = riggerBehindForklift();
+  let t = 0;
+  for (; t < 45 && rig.state !== 'executing'; t += SIM_DT) w.step();
+  assert.equal(rig.state, 'executing', `the rigger is at the load within 45 s (the rigger is at ${wk.x.toFixed(1)}, ${wk.z.toFixed(1)}; the forklift at ${fl.x.toFixed(1)}, ${fl.z.toFixed(1)})`);
+  assert.equal(w.stats.n('walkForce'), 0, 'without going through it');
+  for (; t < 60 && !fl.arrived; t += SIM_DT) w.step();
+  assert.ok(FORK_PARK.some((p) => Math.hypot(fl.x - p.x, fl.z - p.z) < 1), `parked at one of its places (${fl.x.toFixed(1)}, ${fl.z.toFixed(1)})`);
+  // ... and stays there
+  const at = [fl.x, fl.z];
+  for (let k = 0; k < 20 * 30; k++) w.step();
+  assert.deepEqual([fl.x, fl.z], at);
+});
+
+test('someone on foot held up for good by a vehicle that does not move gets past it in the end (T44)', () => {
+  const { w, fl, wk, rig } = riggerBehindForklift();
+  fl.update = () => { fl.setState('idle'); };   // (broken down there)
+  for (let t = 0; t < 50; t += SIM_DT) {
+    w.step();
+    assert.ok(!w.traffic.inVehicle(wk.x, wk.z, 0), 'not through it while it may yet move');
+  }
+  for (let t = 0; t < 40 && rig.state !== 'executing'; t += SIM_DT) w.step();
+  assert.equal(rig.state, 'executing', `at the load in the end (the rigger is at ${wk.x.toFixed(1)}, ${wk.z.toFixed(1)})`);
+});
+
+test('the mask of stopped vehicles people go round is made with the margin asked for, whatever was asked for before it in the same step', () => {
+  const { w } = riggerBehindForklift();
+  w.step();
+  const n = (m: Uint8Array) => m.reduce((s, v) => s + v, 0);
+  const wide = n(w.traffic.workerMask(w, 0.7)), narrow = n(w.traffic.workerMask(w, 0.35));
+  assert.ok(narrow < wide, `${narrow} cells against ${wide}`);
+  assert.equal(n(w.traffic.workerMask(w, 0.7)), wide);
+});
+
+test('the tower crane is not kept waiting for its rigger: late structure phase, 6 h (T44)', () => {
+  const w = lateGame();
+  const tc = w.list.find((e) => e.kind === 'towerCrane')!;
+  let since = 0, worst = 0;
+  for (let s = 0; s < 6 * STEPS_PER_HOUR; s++) {
+    w.step();
+    since = tc.wait === 'noRigger' && w.isWorkTime() && !w.isLunch() ? since + SIM_DT : 0;
+    worst = Math.max(worst, since);
+  }
+  assert.ok(worst < 180, `longest wait for a rigger ${worst.toFixed(0)} s`);
+  assert.ok(w.stats.n('lifts') >= 3, `${w.stats.n('lifts')} lifts`);
+});
+
+test('a worker walking off out of a vehicle\'s way goes round what stands between, not through it (T46)', () => {
+  const { w, wk } = riggerBehindForklift();
+  // (on the way in past the wheel wash; the spot clear of the truck lies beyond the wash's spray frame)
+  Object.assign(wk, { x: 20.76, z: -38.43, steps: [{ k: 'g', pts: [30, -35.8] }], pi: 0 });
+  (wk as unknown as { stepOffTo(w: World, x: number, z: number, keepTrip: boolean): void }).stepOffTo(w, 28.3, -38.43, true);
+  const st = wk.steps[0] as { k: string; pts: number[] };
+  let x = wk.x, z = wk.z;
+  for (let k = 0; k < st.pts.length; k += 2) {
+    assert.ok(w.nav.los(x, z, st.pts[k], st.pts[k + 1], 0), `(${x.toFixed(1)}, ${z.toFixed(1)}) to (${st.pts[k].toFixed(1)}, ${st.pts[k + 1].toFixed(1)}) is open to walk on`);
+    x = st.pts[k]; z = st.pts[k + 1];
+  }
+  assert.deepEqual([x, z], [30, -35.8], 'and on to where the worker was going');
 });

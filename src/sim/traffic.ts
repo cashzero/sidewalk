@@ -132,11 +132,12 @@ export class Traffic {
   private tmp: Entity[] = [];
   private rPose: number[] = [];
 
-  private maskTick = -1;
+  private maskTick = -1; private maskPad = 0;
   private wMask: Uint8Array | null = null;
   /** Nav mask covering active stationary vehicles for pedestrian pathfinding (cached per tick). */
   workerMask(w: World, pad = 0.6): Uint8Array {
-    if (this.wMask && this.maskTick === w.t) return this.wMask;
+    // (kept for the step, for the margin it was made with: asked for with a narrower one, it used to come back as wide)
+    if (this.wMask && this.maskTick === w.t && this.maskPad === pad) return this.wMask;
     const caps: { ax: number; az: number; bx: number; bz: number; r: number }[] = [];
     for (const e of w.list) {
       if (!(e instanceof Vehicle) || e.removed || !e.active || e.offsite || e.kind === 'car' || e.kind === 'towerCrane' || e.kind === 'hoist') continue;
@@ -146,7 +147,7 @@ export class Traffic {
       caps.push({ ax: e.x - fx * rear, az: e.z - fz * rear, bx: e.x + fx * hl, bz: e.z + fz * hl, r: e.halfW });
     }
     this.wMask = w.nav.bodyMask(caps, pad);
-    this.maskTick = w.t;
+    this.maskTick = w.t; this.maskPad = pad;
     return this.wMask;
   }
   /** Active vehicle whose body (grown by `m` m) contains ground point (x, z), or null. */

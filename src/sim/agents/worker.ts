@@ -47,6 +47,10 @@ const REST_N = 5, REST_R = 1.0, REST_PITCH = 3.4;
 /** Distance from a group's middle at which people walk up to their place (m): outside the ring, clear of the next. */
 const REST_OUT = 1.7;
 const LABOR_WAIT = { x: -12.5, z: -24 };
+/** How long someone on foot is held up by a vehicle standing still before walking on past it regardless (s): one
+ *  parked with nothing to do; one at work (a truck being loaded, an excavator at its stand: they move on by
+ *  themselves, the longest seen after 270 s). */
+const WALK_FORCE = 60, WALK_FORCE_BUSY = 300;
 /** True if (x, z) is on a road tile or within `m` m of one (inside vehicle lateral overhang). */
 function nearRoad(w: World, x: number, z: number, m = 1.5): boolean {
   return w.isRoadAt(x, z) || w.isRoadAt(x + m, z) || w.isRoadAt(x - m, z) || w.isRoadAt(x, z + m) || w.isRoadAt(x, z - m);
@@ -300,6 +304,8 @@ export class Worker extends Entity {
             this.makeWay(w, blk);
             return false;
           }
+          // a machine parked there with nothing to do: asked to make way once a second, as vehicles do (heldUp)
+          if (stopped && this.pauseT >= 2 && Math.floor(this.pauseT) !== Math.floor(prevP)) blk.makeWay(w, this);
           // blocked by a stopped vehicle (or waited long enough): re-route around vehicles rather than walking through
           if (st.k === 'g' && (stopped ? (prevP < 0.1 && this.pauseT >= 0.1 || Math.floor(this.pauseT / 1.5) !== Math.floor(prevP / 1.5)) : (this.pauseT >= 2.5 && Math.floor(this.pauseT / 2) !== Math.floor(prevP / 2)))) {
             const gx = st.pts[st.pts.length - 2], gz = st.pts[st.pts.length - 1];
@@ -367,8 +373,13 @@ export class Worker extends Entity {
               return false;
             }
           }
-          // never step directly into a vehicle's body even after waiting
-          if (this.pauseT < 10 || w.traffic.inVehicle(nx, nz, stopped ? 0.08 : 0.35)) return false;
+          // never step directly into a vehicle's body even after waiting — but for the last resort: held up by one
+          // standing still for WALK_FORCE, with no way round and it not moving off, on past it regardless. Nothing may
+          // wait for good (a rigger who never got to the load kept the tower crane, and with it the whole site,
+          // waiting; docs/TRAFFIC.md T44)
+          const limit = blk.state === 'idle' ? WALK_FORCE : WALK_FORCE_BUSY, force = stopped && this.pauseT >= limit;
+          if (force && prevP < limit) w.stats.count('walkForce');
+          if (!force && (this.pauseT < 10 || w.traffic.inVehicle(nx, nz, stopped ? 0.08 : 0.35))) return false;
         } else this.pauseT = 0;
         const s = ns;
         this.x += (dx / d) * s; this.z += (dz / d) * s;
@@ -838,7 +849,10 @@ export class Worker extends Entity {
       const gx = cur.pts[cur.pts.length - 2], gz = cur.pts[cur.pts.length - 1];
       const tail = this.steps.slice(1);
       const leg2 = w.nav.find(x, z, gx, gz, 0, 14000, w.traffic.workerMask(w)) ?? w.nav.find(x, z, gx, gz, 0) ?? [{ x: gx, z: gz }];
-      const pts: number[] = [x, z];
+      // (straight there if nothing stands between, else round it: it led through the wheel wash, docs/TRAFFIC.md T46)
+      const leg1 = w.nav.los(this.x, this.z, x, z, 0) ? null : w.nav.find(this.x, this.z, x, z, 0);
+      const pts: number[] = [];
+      for (const p of leg1 ?? [{ x, z }]) pts.push(p.x, p.z);
       for (const p of leg2) pts.push(p.x, p.z);
       this.steps = [{ k: 'g', pts }, ...tail];
       this.pi = 0;

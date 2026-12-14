@@ -705,11 +705,12 @@ export class Vehicle extends Entity {
    */
   override makeWay(w: World, by: Entity) {
     if (!ROUNDERS.has(this.kind) || this.roundFor || this.offsite || !this.active || this.leaving || this.lastWait !== 'queue' || Math.abs(this.speed) > 0.05) return;
-    if (by instanceof Vehicle && by.blockT < GO_ROUND_AFTER) return;
+    // (not for someone on foot: they go round it)
+    if (!(by instanceof Vehicle) || by.blockT < GO_ROUND_AFTER) return;
     // (queuing on the road part of its route: one waiting in a holding bay, off the road on its way into a zone, is
     // where it should wait — even if a corner of it is over the road while it settles there)
     const mine = this.pendingAcq();
-    if (!mine || (by instanceof Vehicle && by.pendingAcq() === mine) || !onRoad(this) || !this.overlapsRoad(w)) return;
+    if (!mine || by.pendingAcq() === mine || !onRoad(this) || !this.overlapsRoad(w)) return;
     this.goRound(w, by);
   }
   /** The next lock its route still has to take (the one it queues for when held at it), or ''. */
